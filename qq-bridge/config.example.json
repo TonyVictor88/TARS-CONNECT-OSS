@@ -21,7 +21,7 @@
   },
   "deploy": {
     "autoUpdate": false,
-    "updateRepo": "<GITHUB_OWNER>/TARS-CONNECT-OSS",
+    "updateRepo": "TonyVictor88/TARS-CONNECT-OSS",
     "channel": "stable"
   },
   "socialV2": {

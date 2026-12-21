@@ -1,0 +1,22 @@
+name: OSS CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run OSS hygiene, desktop, updater & UI audits
+        run: |
+          node --test server/test-oss-hygiene.mjs server/test-desktop-control.mjs server/test-image-ocr-worker.mjs server/test-w214-plugins-hygiene.mjs server/test-w38-color-audit.mjs
+      - name: Run doctor self-check (non-blocking info)
+        run: node scripts/doctor.mjs --json || true

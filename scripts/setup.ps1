@@ -1,39 +1,67 @@
-﻿# TARS-CONNECT-OSS 一键初始化脚本（Windows PowerShell）
-# 不会覆盖已有的 qq-bridge/config.json 或 user-data/
+﻿# TARS-CONNECT-OSS 一键初始化与环境体检脚本（Windows PowerShell）
+# 承诺：绝不覆盖已有的 qq-bridge/config.json、user-data/ 或个人记忆！
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-Write-Host "=== TARS-CONNECT-OSS Setup ===" -ForegroundColor Cyan
+Write-Host "=== TARS-CONNECT-OSS v0.2.0 Setup ===" -ForegroundColor Cyan
 Write-Host "Root: $root"
 
-# 1. 检查 Node.js
-$nodeVer = node -v 2>$null
-if (-not $nodeVer) {
-  Write-Error "未检测到 Node.js，请先安装 Node.js >= 20：https://nodejs.org/"
+# 1. 严格检查 Node.js >= 24
+$nodeVerRaw = node -v 2>$null
+if (-not $nodeVerRaw) {
+  Write-Error "未检测到 Node.js，请先安装 Node.js >= 24：https://nodejs.org/"
   exit 1
 }
-Write-Host "Node.js: $nodeVer" -ForegroundColor Green
+$nodeMajor = [int](($nodeVerRaw -replace '^v','').Split('.')[0])
+if ($nodeMajor -lt 24) {
+  Write-Error "当前 Node.js 为 $nodeVerRaw，本项目需要 Node.js >= 24（直跑 TypeScript）。请升级：https://nodejs.org/"
+  exit 1
+}
+Write-Host "[OK] Node.js $nodeVerRaw" -ForegroundColor Green
 
 # 2. 创建用户数据隔离目录（更新器永不覆盖）
-foreach ($dir in @("user-data", "user-data\persona", "user-data\memory", "qq-bridge\state", "logs")) {
+foreach ($dir in @("user-data", "user-data\persona", "user-data\memory", "qq-bridge\state", "logs", ".rollback")) {
   $p = Join-Path $root $dir
   if (-not (Test-Path $p)) {
     New-Item -ItemType Directory -Path $p -Force | Out-Null
-    Write-Host "Created: $dir"
+    Write-Host "[OK] Created $dir"
   }
 }
 
-# 3. 初始化配置（仅当不存在时复制模板）
+# 3. 安全初始化 config.json（仅不存在时复制）
 $cfgPath = Join-Path $root "qq-bridge\config.json"
 $examplePath = Join-Path $root "qq-bridge\config.example.json"
 if (-not (Test-Path $cfgPath)) {
   Copy-Item $examplePath $cfgPath
-  Write-Host "Initialized qq-bridge\config.json from template. Please fill in bot.qq / bot.ownerQQ / llm.baseUrl." -ForegroundColor Yellow
+  Write-Host "[OK] Initialized qq-bridge\config.json from template (safe defaults: desktop/phone/voice OFF)." -ForegroundColor Yellow
 } else {
-  Write-Host "Existing qq-bridge\config.json preserved." -ForegroundColor Green
+  Write-Host "[OK] Existing qq-bridge\config.json preserved." -ForegroundColor Green
 }
 
-Write-Host "Setup complete!" -ForegroundColor Cyan
-Write-Host "Next steps:"
-Write-Host "  1. Edit qq-bridge\config.json with your Bot QQ, Owner QQ, and OpenAI-compatible LLM endpoint."
-Write-Host "  2. (Optional) Configure DeepSeek Harness / OneBot endpoint."
-Write-Host "  3. Check updates: node scripts/updater.mjs check --repo <owner/repo> --current 0.1.0"
+# 4. 安全初始化通用人设模板（仅不存在时复制）
+$personaPath = Join-Path $root "user-data\persona\instructions.md"
+$personaExample = Join-Path $root "user-data\persona\instructions.example.md"
+if ((Test-Path $personaExample) -and (-not (Test-Path $personaPath))) {
+  Copy-Item $personaExample $personaPath
+  Write-Host "[OK] Initialized user-data\persona\instructions.md from template." -ForegroundColor Yellow
+} else {
+  Write-Host "[OK] Existing persona preserved." -ForegroundColor Green
+}
+
+# 5. 可选依赖探测（不强求、不阻断）
+foreach ($tool in @("ffmpeg", "python", "git")) {
+  $found = Get-Command $tool -ErrorAction SilentlyContinue
+  if ($found) {
+    Write-Host "[OK] Optional tool: $tool -> $($found.Source)" -ForegroundColor Green
+  } else {
+    Write-Host "[WARN] Optional tool missing: $tool (不影响控制台基础启动)" -ForegroundColor DarkYellow
+  }
+}
+
+# 6. 运行 doctor 体检
+Write-Host ""
+Write-Host "Running doctor self-check..." -ForegroundColor Cyan
+node (Join-Path $root "scripts\doctor.mjs")
+Write-Host ""
+Write-Host "Setup complete! You can:" -ForegroundColor Cyan
+Write-Host "  - Double-click start.bat to launch the console (http://127.0.0.1:3210)"
+Write-Host "  - Or paste AGENT-SETUP.md into your own AI Agent to finish configuring automatically."

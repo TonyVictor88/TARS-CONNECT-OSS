@@ -1,8 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { isProtectedRelPath, compareSemver, migrateConfigDefaults } from '../scripts/updater.mjs';
+import {
+  isProtectedRelPath,
+  compareSemver,
+  migrateConfigDefaults,
+  applyExtractedDir,
+  rollbackFromBackup,
+} from '../scripts/updater.mjs';
+import { checkNodeVersion } from '../scripts/doctor.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -10,11 +18,10 @@ test('OSS-1: 仓库内零本机绝对路径与疑似 API Key 泄漏', () => {
   const leakRe = /(?:[A-Z]:\\\\Users\\\\[^\\"<>\s]+|sk-[a-zA-Z0-9]{20,})/i;
   const exts = new Set(['.js', '.mjs', '.ts', '.json', '.yml', '.yaml', '.md', '.ps1', '.css', '.html']);
   const hits = [];
-
   const allowlist = new Set([
     'test-oss-hygiene.mjs',
-    'self-memory-store.mjs', // 含通用路径过滤前缀 C:\Users\
-    'test-embodiment-bus.mjs', // 含假测试路径 C:\Users\test\secret.png
+    'self-memory-store.mjs',
+    'test-embodiment-bus.mjs',
   ]);
 
   function walk(dir) {
@@ -43,7 +50,7 @@ test('OSS-2: 联网更新器严格保护用户数据目录不被覆盖', () => {
 
 test('OSS-3: 版本比较与配置幂等迁移（不覆盖用户已有值）', () => {
   assert.equal(compareSemver('0.2.0', '0.1.9'), 1);
-  assert.equal(compareSemver('v0.1.0', '0.1.0'), 0);
+  assert.equal(compareSemver('v0.2.0', '0.2.0'), 0);
   assert.equal(compareSemver('0.1.0', '0.2.0'), -1);
 
   const migrated = migrateConfigDefaults(
@@ -56,8 +63,63 @@ test('OSS-3: 版本比较与配置幂等迁移（不覆盖用户已有值）', (
   assert.equal(migrated.socialV2.actionGate.allowPhone, false);
 });
 
-test('OSS-4: 开源必备文件齐全（LICENSE / .gitignore / config.example.json / setup.ps1）', () => {
-  for (const rel of ['LICENSE', '.gitignore', 'README.md', 'qq-bridge/config.example.json', 'scripts/setup.ps1', 'scripts/updater.mjs']) {
+test('OSS-4: 开源与新手体验必备文件齐全', () => {
+  for (const rel of [
+    'LICENSE',
+    '.gitignore',
+    'README.md',
+    'CHANGELOG.md',
+    'AGENT-SETUP.md',
+    'start.bat',
+    'stop.bat',
+    'qq-bridge/config.example.json',
+    'user-data/persona/instructions.example.md',
+    'scripts/setup.ps1',
+    'scripts/doctor.mjs',
+    'scripts/updater.mjs',
+    'scripts/pack-release.mjs',
+    '.github/workflows/oss-ci.yml',
+  ]) {
     assert.equal(fs.existsSync(path.join(ROOT, rel)), true, `缺少 ${rel}`);
   }
+});
+
+test('OSS-5: applyExtractedDir 跳过受保护文件并支持 rollback 回滚', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-upd-test-'));
+  const extDir = path.join(tmp, 'ext');
+  const tgtDir = path.join(tmp, 'tgt');
+  fs.mkdirSync(path.join(extDir, 'qq-bridge'), { recursive: true });
+  fs.mkdirSync(path.join(extDir, 'user-data', 'persona'), { recursive: true });
+  fs.mkdirSync(path.join(tgtDir, 'qq-bridge'), { recursive: true });
+  fs.mkdirSync(path.join(tgtDir, 'user-data', 'persona'), { recursive: true });
+
+  fs.writeFileSync(path.join(tgtDir, 'app.js'), 'v1');
+  fs.writeFileSync(path.join(tgtDir, 'qq-bridge', 'config.json'), '{"bot":{"name":"UserBot"}}');
+  fs.writeFileSync(path.join(tgtDir, 'user-data', 'persona', 'instructions.md'), 'my-persona');
+
+  fs.writeFileSync(path.join(extDir, 'app.js'), 'v2');
+  fs.writeFileSync(path.join(extDir, 'qq-bridge', 'config.json'), '{"bot":{"name":"OVERWRITE"}}');
+  fs.writeFileSync(path.join(extDir, 'user-data', 'persona', 'instructions.md'), 'evil-overwrite');
+
+  try {
+    const res = applyExtractedDir({ extractedDir: extDir, targetDir: tgtDir });
+    assert.equal(res.ok, true);
+    assert.equal(res.updatedCount, 1);
+    assert.equal(res.skippedProtected.length, 2);
+    assert.equal(fs.readFileSync(path.join(tgtDir, 'app.js'), 'utf8'), 'v2');
+    assert.equal(fs.readFileSync(path.join(tgtDir, 'qq-bridge', 'config.json'), 'utf8'), '{"bot":{"name":"UserBot"}}');
+    assert.equal(fs.readFileSync(path.join(tgtDir, 'user-data', 'persona', 'instructions.md'), 'utf8'), 'my-persona');
+
+    const rb = rollbackFromBackup({ backupDir: res.backupDir, targetDir: tgtDir });
+    assert.equal(rb.ok, true);
+    assert.equal(fs.readFileSync(path.join(tgtDir, 'app.js'), 'utf8'), 'v1');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('OSS-6: doctor checkNodeVersion 拦截 Node < 24', () => {
+  assert.equal(checkNodeVersion('20.18.0', 24).status, 'fail');
+  assert.equal(checkNodeVersion('22.12.0', 24).status, 'fail');
+  assert.equal(checkNodeVersion('24.1.0', 24).status, 'ok');
 });
