@@ -1,0 +1,138 @@
+{
+  "contract": "v1",
+  "id": "archive",
+  "name": "存档",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "legacy",
+  "stage": "P3",
+  "order": 6,
+  "icon": "archive",
+  "description": "持续备份批次与备份/校验/恢复",
+  "deps": [],
+  "featureIds": [
+    "continuityBackup"
+  ],
+  "permissions": [
+    "api:register:get",
+    "legacy:proxy:get",
+    "ui:render",
+    "api:register:post"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/archive",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/archive",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "create",
+      "family": "archive",
+      "label": "人格备份",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/archive",
+      "body": {
+        "action": "create"
+      },
+      "busyLabel": "备份中…",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "snapshot",
+      "family": "archive",
+      "label": "全量备份",
+      "style": "warn",
+      "method": "POST",
+      "path": "/api/archive",
+      "body": {
+        "action": "snapshot"
+      },
+      "confirm": "复制整份 vivian 瘦身归档（依赖/日志不复制），确认继续？",
+      "confirm2": true,
+      "busyLabel": "复制中…",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "verify",
+      "family": "archive",
+      "label": "校验",
+      "method": "POST",
+      "path": "/api/archive",
+      "body": {
+        "action": "verify"
+      },
+      "enableWhen": "selected",
+      "style": "ghost",
+      "multi": "multi"
+    },
+    {
+      "id": "restore",
+      "family": "archive",
+      "label": "恢复",
+      "style": "warn",
+      "method": "POST",
+      "path": "/api/archive",
+      "body": {
+        "action": "restore",
+        "confirm": true
+      },
+      "confirm": "用所选批次覆盖当前人格包，确认恢复？",
+      "confirm2": true,
+      "busyLabel": "恢复中…",
+      "enableWhen": "selected",
+      "multi": "multi"
+    },
+    {
+      "id": "delete",
+      "family": "archive",
+      "label": "删除",
+      "style": "danger",
+      "method": "POST",
+      "path": "/api/archive",
+      "body": {
+        "action": "delete",
+        "confirm": true
+      },
+      "confirm": "删除所选备份批次，不可恢复？",
+      "confirm2": true,
+      "enableWhen": "selected",
+      "multi": "multi"
+    },
+    {
+      "id": "export",
+      "family": "archive",
+      "label": "导出",
+      "method": "POST",
+      "path": "/api/archive",
+      "body": {
+        "action": "export"
+      },
+      "enableWhen": "selected",
+      "style": "ghost",
+      "multi": "multi"
+    },
+    {
+      "id": "continuitybackup",
+      "family": "continuitybackup",
+      "label": "持续备份",
+      "style": "ghost",
+      "method": "POST",
+      "path": "/api/archive",
+      "enableWhen": "always",
+      "multi": "single"
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

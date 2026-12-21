@@ -1,0 +1,39 @@
+{
+  "contract": "v1",
+  "id": "wd-tagger",
+  "name": "WD 图签器",
+  "version": "1.0.0",
+  "kind": "local",
+  "origin": "new",
+  "stage": "P2",
+  "order": 36,
+  "icon": "tag",
+  "description": "本地 ONNX 二次元/梗图角色图签器（按需热驻 + 空闲卸载 + dHash 缓存），辅助多模态认出角色与作品。",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    { "method": "GET", "path": "/api/wd-tagger/status", "readOnly": true },
+    { "method": "POST", "path": "/api/wd-tagger/config", "readOnly": false },
+    { "method": "POST", "path": "/api/wd-tagger/download", "readOnly": false },
+    { "method": "POST", "path": "/api/wd-tagger/download/cancel", "readOnly": false },
+    { "method": "POST", "path": "/api/wd-tagger/warmup", "readOnly": false },
+    { "method": "POST", "path": "/api/wd-tagger/unload", "readOnly": false },
+    { "method": "POST", "path": "/api/wd-tagger/tag", "readOnly": false }
+  ],
+  "actions": [
+    { "id": "config", "family": "wd-tagger", "label": "保存图签配置", "style": "ghost", "path": "/api/wd-tagger/config", "method": "POST", "enableWhen": "always", "multi": "single" },
+    { "id": "download", "family": "wd-tagger", "label": "下载模型", "style": "primary", "path": "/api/wd-tagger/download", "method": "POST", "enableWhen": "always", "multi": "single" },
+    { "id": "download-cancel", "family": "wd-tagger", "label": "取消下载", "style": "ghost", "path": "/api/wd-tagger/download/cancel", "method": "POST", "enableWhen": "always", "multi": "single" },
+    { "id": "warmup", "family": "wd-tagger", "label": "预热 Worker", "style": "ghost", "path": "/api/wd-tagger/warmup", "method": "POST", "enableWhen": "always", "multi": "single" },
+    { "id": "unload", "family": "wd-tagger", "label": "卸载 Worker", "style": "ghost", "path": "/api/wd-tagger/unload", "method": "POST", "enableWhen": "always", "multi": "single" },
+    { "id": "tag", "family": "wd-tagger", "label": "图片打标", "style": "primary", "path": "/api/wd-tagger/tag", "method": "POST", "enableWhen": "always", "multi": "single" }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

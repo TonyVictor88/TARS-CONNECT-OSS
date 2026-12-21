@@ -1,0 +1,145 @@
+/* motion.css — TARS-CONNECT 动效变量与工具类（与 ui/motion.js 配套）
+ *
+ * 数学形式与参数取值搬用自 LUMEN（https://github.com/Xulijun180/LUMEN，AGPL-3.0），
+ * 仅搬用数学形式与参数取值，未复制其源码；若后续引入其代码，须遵守 AGPL-3.0。
+ *
+ * 本文件只放两类内容：
+ *   1. --mo-* 变量：5 条 baked cubic-bezier 曲线 + 14 个运动令牌的时长近似值；
+ *   2. .mo-* 工具类：纯 CSS 入场 / 按压过渡。实时弹簧位置仍由 motion.js 积分器驱动。
+ *
+ * 口径对齐《界面-OLED发光屏-设计纲领》：
+ *   - 只 transition 具体属性（opacity / transform），禁用 transition: all；
+ *   - 无外投影、无渐变、无圆角卡片、无整页淡入；工具类只作用于被加类的元素；
+ *   - 时长变量为弹簧到 90% 位移的实测近似值（harness 采样：dt=1/60s，位移 100px）。
+ */
+
+:root {
+  /* ---- 曲线令牌（baked cubic-bezier，与 motion.js CURVES 一一对应） ---- */
+  --mo-curve-standard:  cubic-bezier(0.2, 0, 0, 1);
+  --mo-curve-decel:     cubic-bezier(0.05, 0.7, 0.1, 1);
+  --mo-curve-accel:     cubic-bezier(0.3, 0, 0.8, 0.15);
+  --mo-curve-overshoot: cubic-bezier(0.34, 1.45, 0.64, 1);
+  --mo-curve-inout:     cubic-bezier(0.65, 0, 0.35, 1);
+
+  /* ---- 运动令牌时长近似值（ms，到 90% 位移实测；CSS 过渡场景引用） ---- */
+  --mo-dur-snappy:     85ms;
+  --mo-dur-carousel:   120ms;
+  --mo-dur-smooth:     235ms;
+  --mo-dur-follow:     300ms;
+  --mo-dur-bouncy:     100ms;
+  --mo-dur-toggle:     85ms;
+  --mo-dur-gentle:     535ms;
+  --mo-dur-zoom:       250ms;
+  --mo-dur-press:      70ms;
+  --mo-dur-wobble:     35ms;
+  --mo-dur-exit:       270ms;
+  --mo-dur-vu-attack:  35ms;
+  --mo-dur-vu-release: 270ms;
+  --mo-dur-platter:    1050ms;
+}
+
+/* ---- 工具类：入场 ------------------------------------------------------ */
+
+/* 切页入场标记（JS 弹簧逐帧驱动，CAROUSEL 令牌）：类仅表示入场进行中；
+   opacity / translateY 由 motion.js 写内联样式，本规则只给合成层提示，不自带动画。 */
+.mo-page-in {
+  will-change: opacity, transform;
+}
+
+/* 通用淡入：只动 opacity，STANDARD 曲线，供新增 / 变化的行与块使用。 */
+.mo-fade-in {
+  animation: mo-fade-in var(--mo-dur-carousel) var(--mo-curve-standard) both;
+}
+@keyframes mo-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+/* 按钮按压：只动 transform，PRESS 令牌；按压态由交互代码加 .is-pressed。 */
+.mo-press {
+  transition: transform var(--mo-dur-press) var(--mo-curve-decel);
+}
+.mo-press.is-pressed {
+  transform: scale(0.96);
+}
+
+/* toast 入场：纵向微移 + 淡入，OVERSHOOT 一次轻回弹。 */
+.mo-toast-in {
+  animation: mo-toast-in var(--mo-dur-carousel) var(--mo-curve-overshoot) both;
+}
+@keyframes mo-toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* 对话框入场：微缩放 + 淡入，ZOOM 曲线。 */
+.mo-dialog-in {
+  animation: mo-dialog-in var(--mo-dur-zoom) var(--mo-curve-standard) both;
+}
+@keyframes mo-dialog-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+/* 底部 sheet 上滑入场：只动 transform，DECEL 曲线。 */
+.mo-sheet-in {
+  animation: mo-sheet-in var(--mo-dur-smooth) var(--mo-curve-decel) both;
+}
+@keyframes mo-sheet-in {
+  from { transform: translateY(100%); }
+  to   { transform: translateY(0); }
+}
+
+/* ---- 交互令牌工具类（BOUNCY / TOGGLE / WOBBLE，数值真源见 motion.js MOTION） ---- */
+
+/* BOUNCY：开关切换 / 点赞 / 刷新成功，一次可见回弹（100ms 到 90%，过冲 20.39%）。 */
+.mo-bouncy {
+  animation: mo-bouncy var(--mo-dur-bouncy) var(--mo-curve-overshoot) 1;
+}
+@keyframes mo-bouncy {
+  0% { transform: scale(1); }
+  55% { transform: scale(1.04); }
+  100% { transform: scale(1); }
+}
+
+/* TOGGLE：设置页 Switch 旋钮（85ms 到 90%，过冲 15.87%）。 */
+.mo-toggle {
+  animation: mo-toggle var(--mo-dur-toggle) var(--mo-curve-overshoot) 1;
+}
+@keyframes mo-toggle {
+  0% { transform: scale(1); }
+  55% { transform: scale(1.08); }
+  100% { transform: scale(1); }
+}
+
+/* WOBBLE：无效操作 / 触到边界（35ms 到 90%，过冲 43.9%，低阻尼摆动）。 */
+.mo-wobble {
+  animation: mo-wobble var(--mo-dur-wobble) var(--mo-curve-overshoot) 1;
+}
+@keyframes mo-wobble {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-2px); }
+  75% { transform: translateX(2px); }
+}
+
+/* 动作失败回执接 WOBBLE：只跑一次，不常驻。 */
+.setting-result.is-err {
+  animation: mo-wobble var(--mo-dur-wobble) var(--mo-curve-overshoot) 1;
+}
+
+/* ---- reduced-motion 兜底：动画 / 过渡压到 1ms，等价直落 ---------------- */
+@media (prefers-reduced-motion: reduce) {
+  .mo-fade-in,
+  .mo-toast-in,
+  .mo-dialog-in,
+  .mo-sheet-in,
+  .mo-bouncy,
+  .mo-toggle,
+  .mo-wobble,
+  .setting-result.is-err {
+    animation-duration: 1ms;
+  }
+  .mo-press {
+    transition-duration: 1ms;
+  }
+}

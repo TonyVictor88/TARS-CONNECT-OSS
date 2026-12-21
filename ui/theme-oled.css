@@ -1,0 +1,120 @@
+/* ==========================================================================
+   TARS-CONNECT ·「OLED 发光屏」底盘主题层（L0–L3 变量 + 全局基线）
+   出处：docs/界面-OLED发光屏-设计纲领.md（L20-31 四层模型；§三 必守；§四 必禁）
+   本文件只承载变量与全局基线，不针对具体页面写规则；页面规则留待 S1 清扫阶段。
+   发光强度数值复用 ui/styles.css :root 既有令牌，经 var() 引用，不重复定义两套数。
+   ========================================================================== */
+
+/* ---------- 0. 旧令牌 → 新层名映射（数值真源仍在 ui/styles.css :root） ----------
+   --rule-glow-weak / --rule-glow-led → --led-l1-rule-*   （L1 语义边界）
+   --glow-core                        → --led-l2-*        （L2 常驻四类）
+   --glow-peak                        → --led-l3-peak      （L3 峰值操作中） */
+
+:root {
+  /* ---- 底色基线：近黑留冷底；不是 #000 纯黑，也不是深灰 ---- */
+  --oled-bg: var(--bg);              /* #07090A 近黑冷底 */
+  --oled-surface: var(--surface);    /* #0C0F11 面板冷底 */
+
+  /* ---- 正文色基线：冷骨白灰，不用纯白 ---- */
+  --oled-text: var(--text);          /* #DCE3E6 正文 */
+  --oled-text-dim: var(--text-dim);   /* #9DAAB0 次级文字 */
+  --oled-text-faint: var(--text-faint); /* #7A878E 弱元数据 */
+
+  /* ---- 等宽字体栈：西文 Cascadia Mono，CJK 落 MS Gothic ----
+     本机实测：Cascadia Mono / Consolas / MS Gothic 在装；无更纱黑体。
+     日志流 / 数值 / 时间一律走本栈。 */
+  --oled-font-mono: "Cascadia Mono", Consolas, ui-monospace, "MS Gothic", monospace;
+  --oled-font-text: var(--font-text);
+
+  /* ---- 线宽基线：只许 1px / 2px；发光只给语义边界 ---- */
+  --oled-rule-hair: 1px;   /* 普通行分隔（无光） */
+  --oled-rule-emph: 1px;   /* 语义边界（弱光） */
+  --oled-rule-led: 2px;    /* 激活区分界（强光） */
+
+  /* ---- 圆角基线：0；仅触控态小 pill 例外 ---- */
+  --oled-radius: 0;
+  --oled-radius-pill: 999px;
+
+  /* ---- 阴影基线：禁外投影；只允许 inset 与发光两种 box-shadow ----
+     （不提供通用投影令牌；发光见 L1/L2/L3，内凹描边由页面规则按需写 inset。） */
+
+  /* ---- L0 无光（off）：正文、表格内容、普通行分隔、装饰 ---- */
+  --led-l0-text-shadow: none;
+  --led-l0-box-shadow: none;
+
+  /* ---- L1 边界（edge）：语义分隔线 ----
+     页头下沿 / 表头下沿 / 区块边界走弱光；激活区分界走强光。 */
+  --led-l1-glow: var(--rule-glow-weak);
+  --led-l1-rule-header: var(--rule-glow-weak);    /* 页头下沿 */
+  --led-l1-rule-head: var(--rule-glow-weak);     /* 表头下沿 */
+  --led-l1-rule-section: var(--rule-glow-weak);  /* 区块边界 */
+  --led-l1-rule-active: var(--rule-glow-led);    /* 激活区分界（强光档） */
+
+  /* ---- L2 常驻（steady）：仅四类允许常亮 ----
+     页面标题 / 小节标题 / KPI 数字 / 状态灯；其余元素一律 L0。 */
+  --led-l2-page-title: var(--glow-core);
+  --led-l2-section-title: var(--glow-core);
+  --led-l2-kpi: var(--glow-core);
+  --led-l2-status: var(--glow-core);
+
+  /* ---- L3 峰值（tear）：操作中 / 游标正在移动的 100–200ms ----
+     落定后 ≤200ms 自降回 L2/L1；同屏最多一处。 */
+  --led-l3-peak: var(--glow-peak);
+}
+
+/* ---------- 全局基线（非页面规则） ---------- */
+body {
+  background: var(--oled-bg);
+  color: var(--oled-text);
+  font-family: var(--oled-font-text);
+}
+
+/* ---------- 降级：LED 关闭 / 减弱动效 ----------
+   纲领 §二 硬规矩 4：L3/L2 全部降到 L1，L1 降到 L0；
+   只覆盖变量，不在页面规则里散写。 */
+html[data-led="off"] {
+  --led-l3-peak: var(--led-l1-glow);
+  --led-l2-page-title: var(--led-l1-glow);
+  --led-l2-section-title: var(--led-l1-glow);
+  --led-l2-kpi: var(--led-l1-glow);
+  --led-l2-status: var(--led-l1-glow);
+  --led-l1-rule-header: none;
+  --led-l1-rule-head: none;
+  --led-l1-rule-section: none;
+  --led-l1-rule-active: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --led-l3-peak: var(--led-l1-glow);
+    --led-l2-page-title: var(--led-l1-glow);
+    --led-l2-section-title: var(--led-l1-glow);
+    --led-l2-kpi: var(--led-l1-glow);
+    --led-l2-status: var(--led-l1-glow);
+    --led-l1-rule-header: none;
+    --led-l1-rule-head: none;
+    --led-l1-rule-section: none;
+    --led-l1-rule-active: none;
+  }
+}
+
+/* ---------- 掉线遮罩（#offline-overlay）：故障态专项 ----------
+   黑白滤镜只作用在 #app 上，遮罩挂在 #app 外侧 ⇒ 弹窗保持全彩高清反差。
+   W62 起故障色统一收口到 --err（语义错误色，与 --bad 同源但只有一处真源）；
+   data-conn="offline" 时全站熄灯，只有告警灯与暗室红边框允许发光。 */
+:root {
+  --offline-fault-glow: 0 0 8px var(--err);
+}
+
+#offline-overlay:not([hidden]) { background: var(--offline-scrim); }
+
+.offline-lamp { box-shadow: var(--offline-fault-glow); }
+
+html[data-conn="offline"] {
+  --offline-fault-glow: 0 0 10px var(--err);
+}
+
+html[data-led="off"] {
+  --offline-fault-glow: none;
+}
+

@@ -1,0 +1,144 @@
+{
+  "contract": "v1",
+  "id": "tts",
+  "name": "语音合成",
+  "version": "0.2.0",
+  "kind": "local",
+  "origin": "new",
+  "stage": "now",
+  "order": 12,
+  "icon": "layers",
+  "description": "Breeze TTS 2 + LoRA(r4-500) 文本转 wav · 试听与落盘 · 9881 引擎启停",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/tts/health",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/tts/status",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/tts/voice-control",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/tts/voice-control",
+      "readOnly": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/tts/voices",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/tts/emotions",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/tts/audio",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/tts/synth",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/tts/start",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/tts/stop",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/tts/restart",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "synth",
+      "family": "tts",
+      "label": "合成",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/tts/synth",
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "合成中"
+    },
+    {
+      "id": "voice-control",
+      "family": "tts",
+      "label": "语音控制",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/tts/voice-control",
+      "body": {},
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "保存中",
+      "resultKeys": ["lanOpenSaved", "restart"]
+    },
+    {
+      "id": "tts-start",
+      "family": "service",
+      "label": "启动",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/tts/start",
+      "body": {},
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "启动中",
+      "resultKeys": ["pid", "elapsedMs"]
+    },
+    {
+      "id": "tts-stop",
+      "family": "service",
+      "label": "停止",
+      "style": "danger",
+      "method": "POST",
+      "path": "/api/tts/stop",
+      "body": {},
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "停止中",
+      "resultKeys": ["pid", "elapsedMs"]
+    },
+    {
+      "id": "tts-restart",
+      "family": "service",
+      "label": "重启",
+      "style": "warn",
+      "method": "POST",
+      "path": "/api/tts/restart",
+      "body": {},
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "重启中",
+      "resultKeys": ["pid", "elapsedMs"]
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

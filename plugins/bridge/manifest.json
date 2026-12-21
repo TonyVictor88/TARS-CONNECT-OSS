@@ -1,0 +1,87 @@
+{
+  "contract": "v1",
+  "id": "bridge",
+  "name": "桥切换",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "legacy",
+  "stage": "P2",
+  "order": 10,
+  "icon": "swap",
+  "description": "当前桥状态与受控切换",
+  "deps": [],
+  "featureIds": [
+    "bridgeSwitch"
+  ],
+  "permissions": [
+    "api:register:get",
+    "legacy:proxy:get",
+    "ui:render",
+    "api:register:post"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/bridge/switch",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/bridge/switch",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/bridge/service",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "bridge-service-start",
+      "family": "service",
+      "label": "拉起桥",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/bridge/service",
+      "body": {
+        "action": "start"
+      },
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "bridge-service-stop",
+      "family": "service",
+      "label": "关闭桥",
+      "style": "danger",
+      "method": "POST",
+      "path": "/api/bridge/service",
+      "body": {
+        "action": "stop"
+      },
+      "confirm": "Vivian 会离线，QQ 侧不再响应",
+      "confirm2": true,
+      "enableWhen": "service:bridge:up",
+      "multi": "single"
+    },
+    {
+      "id": "bridge-service-restart",
+      "family": "service",
+      "label": "重启桥",
+      "style": "warn",
+      "method": "POST",
+      "path": "/api/bridge/service",
+      "body": {
+        "action": "restart"
+      },
+      "confirm": "Vivian 会离线，QQ 侧不再响应",
+      "confirm2": true,
+      "enableWhen": "service:bridge:up",
+      "multi": "single"
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

@@ -1,0 +1,89 @@
+{
+  "contract": "v1",
+  "id": "chat",
+  "name": "对话",
+  "version": "1.0.0",
+  "kind": "local",
+  "origin": "new",
+  "stage": "now",
+  "order": 5,
+  "icon": "terminal",
+  "description": "与 VIVIAN 直接对话 · 线上/本地 LMC 模型切换与会话命令",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/chat/state",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/chat/send",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chat/model",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "chat-cloud",
+      "family": "chat",
+      "label": "切线上模型",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/chat/model",
+      "body": { "target": "cloud", "scope": "global" },
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "切换中"
+    },
+    {
+      "id": "chat-local",
+      "family": "chat",
+      "label": "切本地 LMC",
+      "style": "ghost",
+      "method": "POST",
+      "path": "/api/chat/model",
+      "body": { "target": "local", "scope": "global" },
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "切换中"
+    },
+    {
+      "id": "chat-reset",
+      "family": "chat",
+      "label": "重置会话 (/new)",
+      "style": "warn",
+      "method": "POST",
+      "path": "/api/chat/send",
+      "body": { "text": "/new" },
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "重置中"
+    },
+    {
+      "id": "chat-status",
+      "family": "chat",
+      "label": "状态 (/status)",
+      "style": "ghost",
+      "method": "POST",
+      "path": "/api/chat/send",
+      "body": { "text": "/status" },
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "查询中"
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

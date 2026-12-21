@@ -1,0 +1,23 @@
+{
+  "contract": "v1",
+  "id": "overview",
+  "name": "总览",
+  "version": "1.0.1",
+  "kind": "builtin",
+  "origin": "legacy",
+  "stage": "now",
+  "order": 1,
+  "icon": "grid",
+  "description": "全局状态与服务探测结果",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "ui:render"
+  ],
+  "routes": [],
+  "actions": [],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

@@ -1,0 +1,585 @@
+/* ==========================================================================
+   TARS-CONNECT · Material 3 组件外观层（设置档 theme.style='m3'）
+
+   作用域：仅 <html data-style="oled">；设置档 'm3' 由 plugins/_shared/style-map.js
+   映射到 dataset 值 'oled'。缺省属性 / data-style="tui" 下本文件零生效，
+   现有 OLED 深色 + TUI 制表符外观一行不变。
+
+   硬约束：
+    - 颜色一律引用既有 OLED 令牌（--bg / --surface / --text / --text-dim /
+      --line-strong / --led / --led-hi / --led-dim / --warn…），不在本文件立
+      第二套调色板；本文件不写死任何颜色字面量。
+    - 间距 / 形状 / 状态层透明度 / easing / 时长令牌集中在下方 :root 段，
+      组件规则只引用令牌，不各写数值。
+    - 字体族不动：西文 / 数字继续走既有等宽与 DIN 栈；M3 只改组件形态与状态层。
+   ========================================================================== */
+
+:root {
+  /* ---- 8dp 网格间距（4 / 8 / 12 / 16 / 24 / 32） ---- */
+  --m3-space-1: 4px;
+  --m3-space-2: 8px;
+  --m3-space-3: 12px;
+  --m3-space-4: 16px;
+  --m3-space-6: 24px;
+  --m3-space-8: 32px;
+
+  /* ---- 形状档位：none / xs / s / m / l / pill ---- */
+  --m3-shape-none: 0;
+  --m3-shape-xs: 4px;
+  --m3-shape-s: 8px;
+  --m3-shape-m: 12px;
+  --m3-shape-l: 16px;
+  --m3-shape-pill: 28px;
+
+  /* ---- 组件尺寸档位（分段高 / 按钮高 / 开关轨道与手柄 / 热区外扩） ---- */
+  --m3-seg-h: 32px;
+  --m3-btn-h: 36px;
+  --m3-track-w: 36px;
+  --m3-track-h: 20px;
+  --m3-thumb: 16px;
+  --m3-thumb-shift: 16px;
+  --m3-hotzone: 4px;
+
+  /* ---- 状态层透明度（叠加色层；不靠整体 opacity 变淡） ---- */
+  --m3-state-hover: 0.08;
+  --m3-state-focus: 0.12;
+  --m3-state-pressed: 0.12;
+  --m3-state-on-surface: var(--text);
+  --m3-state-on-primary: var(--bg);
+
+  /* ---- 两组 easing + 时长档 ----
+     emphasized：长时长档位（选中指示块 / 形态切换）；
+     standard：状态层 / 短状态过渡。 */
+  --m3-ease-emphasized: cubic-bezier(0.2, 0, 0, 0.2);
+  --m3-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --m3-dur-state: 150ms;
+  --m3-dur-emphasized: 250ms;
+
+  /* ---- 颜色派生（全部映射既有 OLED 令牌，不立新调色板） ---- */
+  --m3-bg: var(--bg);
+  --m3-surface: var(--surface);
+  --m3-on: var(--text);
+  --m3-on-dim: var(--text-dim);
+  --m3-outline: var(--line-strong);
+  --m3-primary: var(--led);
+  --m3-on-primary: var(--bg);
+  --m3-selected-bg: var(--led-dim);
+  --m3-selected-fg: var(--led-hi);
+}
+
+/* ---- 降级：系统 reduce 下 M3 动效时长令牌归零（令牌开关，不靠 setTimeout） ---- */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --m3-dur-state: 0ms;
+    --m3-dur-emphasized: 0ms;
+  }
+}
+
+/* ==========================================================================
+   1. 分段控件（segmented）：作用于 .opt-group / .opt-btn
+      现有 theme.motion / theme.density / theme.style 等多档单选共用。
+   ========================================================================== */
+
+html[data-style="oled"] .opt-group {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: var(--m3-space-1);
+  padding: var(--m3-space-1);
+  background: var(--m3-surface);
+  border: 1px solid var(--m3-outline);
+  border-radius: var(--m3-shape-s);
+}
+
+/* 基座形态：所有分段按钮共用（含动作变体）。只写高 / 内距 / 圆角 / 过渡，
+   配色拆到下面那条带 :not() 的规则里 —— 原因见那段注释。 */
+html[data-style="oled"] .opt-btn {
+  position: relative;
+  height: var(--m3-seg-h);
+  padding: 0 var(--m3-space-3);
+  border-radius: var(--m3-shape-xs);
+  transition:
+    background-color var(--m3-dur-state) var(--m3-ease-standard),
+    color var(--m3-dur-state) var(--m3-ease-standard),
+    border-color var(--m3-dur-state) var(--m3-ease-standard);
+}
+
+/* 普通分段按钮的静止配色：豁免动作变体 .is-primary / .is-ghost / .is-warn /
+   .is-danger，以及二次确认态 .is-armed（由 actions.js 挂，语义在 styles.css §23.2.4）。
+   本规则权重 (0,2,1) 高于 styles.css 的 .opt-btn.is-primary 等 (0,2,0)；不做豁免时，
+   OLED 档会把这几档按钮的底色 / 描边 / 字色整体压成「透明底 + --text-dim」，
+   即用户看到的「动作按钮全变灰描边」。变体按钮的配色继续由 styles.css 提供，
+   本文件对它们只保留上面的 M3 形态。
+
+   豁免列表必须包在 :where() 里：裸 :not(.a):not(.b)… 会把权重抬到 (0,6,1)，
+   反过来压掉下面 .opt-btn.is-active 的 (0,3,1)，选中块就被染回透明底。 */
+html[data-style="oled"] .opt-btn:not(:where(.is-primary, .is-ghost, .is-warn, .is-danger, .is-armed)) {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--m3-on-dim);
+}
+
+/* M3 选中指示块：整块 secondary container，不是窄 chip 拼凑 */
+html[data-style="oled"] .opt-btn.is-active,
+html[data-style="oled"] .opt-btn[aria-checked="true"] {
+  background: var(--m3-selected-bg);
+  color: var(--m3-selected-fg);
+  border-color: var(--m3-outline);
+  box-shadow: none;
+  text-shadow: none;
+  font-family: var(--font-strong);
+  transition:
+    background-color var(--m3-dur-emphasized) var(--m3-ease-emphasized),
+    color var(--m3-dur-emphasized) var(--m3-ease-emphasized),
+    border-color var(--m3-dur-emphasized) var(--m3-ease-emphasized);
+}
+
+/* 分段状态层 */
+html[data-style="oled"] .opt-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--m3-state-on-surface);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--m3-dur-state) var(--m3-ease-standard);
+}
+html[data-style="oled"] .opt-btn:hover::after { opacity: var(--m3-state-hover); }
+html[data-style="oled"] .opt-btn:focus-visible::after { opacity: var(--m3-state-focus); }
+html[data-style="oled"] .opt-btn:active::after { opacity: var(--m3-state-pressed); }
+
+/* ==========================================================================
+   2. 三档按钮：Filled / Outlined / Text
+      变体类由 settings-panel.js 的 M3_ACTION_VARIANT 按动作 style 挂上；
+      映射关系只在那一处常量里定义。
+   ========================================================================== */
+
+html[data-style="oled"] .m3-btn-filled,
+html[data-style="oled"] .m3-btn-outlined,
+html[data-style="oled"] .m3-btn-text {
+  position: relative;
+  height: var(--m3-btn-h);
+  padding: 0 var(--m3-space-4);
+  border-radius: var(--m3-shape-s);
+  transition:
+    background-color var(--m3-dur-state) var(--m3-ease-standard),
+    color var(--m3-dur-state) var(--m3-ease-standard),
+    border-color var(--m3-dur-state) var(--m3-ease-standard);
+}
+
+html[data-style="oled"] .m3-btn-filled {
+  border: 1px solid transparent;
+  background: var(--m3-primary);
+  color: var(--m3-on-primary);
+  box-shadow: none;
+}
+
+html[data-style="oled"] .m3-btn-outlined {
+  border: 1px solid var(--m3-outline);
+  background: transparent;
+  color: var(--m3-on);
+}
+
+html[data-style="oled"] .m3-btn-text {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--m3-primary);
+  text-shadow: 0 0 5px rgba(var(--led-rgb), .32), 0 0 14px rgba(var(--led-rgb), .10);
+  padding-inline: var(--m3-space-3);
+}
+
+/* 警告语义保留：Outlined 上的 is-warn 沿用既有 --warn 令牌 */
+html[data-style="oled"] .m3-btn-outlined.is-warn {
+  color: var(--warn);
+  border-color: var(--warn);
+  text-shadow: 0 0 5px rgba(var(--warn-rgb), .32), 0 0 14px rgba(var(--warn-rgb), .10);
+}
+
+/* 按钮状态层：Filled 用 on-primary 叠加，其余用 on-surface 叠加 */
+html[data-style="oled"] .m3-btn-filled::after,
+html[data-style="oled"] .m3-btn-outlined::after,
+html[data-style="oled"] .m3-btn-text::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--m3-dur-state) var(--m3-ease-standard);
+}
+html[data-style="oled"] .m3-btn-filled::after { background: var(--m3-state-on-primary); }
+html[data-style="oled"] .m3-btn-outlined::after,
+html[data-style="oled"] .m3-btn-text::after { background: var(--m3-state-on-surface); }
+html[data-style="oled"] .m3-btn-filled:hover::after,
+html[data-style="oled"] .m3-btn-outlined:hover::after,
+html[data-style="oled"] .m3-btn-text:hover::after { opacity: var(--m3-state-hover); }
+html[data-style="oled"] .m3-btn-filled:focus-visible::after,
+html[data-style="oled"] .m3-btn-outlined:focus-visible::after,
+html[data-style="oled"] .m3-btn-text:focus-visible::after { opacity: var(--m3-state-focus); }
+html[data-style="oled"] .m3-btn-filled:active::after,
+html[data-style="oled"] .m3-btn-outlined:active::after,
+html[data-style="oled"] .m3-btn-text:active::after { opacity: var(--m3-state-pressed); }
+
+/* ==========================================================================
+   3. M3 开关：轨道 / 手柄药丸形 + 状态层
+      面板开关为 .led-switch（buildSwitch 产出）；导航块 .set-switch 同形对齐。
+   ========================================================================== */
+
+html[data-style="oled"] .led-switch::before {
+  width: var(--m3-track-w);
+  height: var(--m3-track-h);
+  border-radius: var(--m3-shape-pill);
+  background: var(--m3-surface);
+  border-color: var(--m3-outline);
+  box-shadow: none;
+  transition:
+    background-color var(--m3-dur-state) var(--m3-ease-standard),
+    border-color var(--m3-dur-state) var(--m3-ease-standard);
+}
+
+html[data-style="oled"] .led-switch .thumb {
+  width: var(--m3-thumb);
+  height: var(--m3-thumb);
+  margin-top: calc(var(--m3-thumb) / -2);
+  border-radius: var(--m3-shape-pill);
+  background: var(--m3-on-dim);
+  transition:
+    transform var(--m3-dur-state) var(--m3-ease-standard),
+    background-color var(--m3-dur-state) var(--m3-ease-standard),
+    box-shadow var(--m3-dur-state) var(--m3-ease-standard);
+}
+
+html[data-style="oled"] .led-switch[aria-checked="true"]::before {
+  border-color: var(--m3-primary);
+  background: var(--m3-primary);
+}
+
+html[data-style="oled"] .led-switch[aria-checked="true"] .thumb {
+  transform: translateX(var(--m3-thumb-shift));
+  background: var(--m3-on-primary);
+  box-shadow: none;
+}
+
+/* 开关状态层（外扩 4px 触控热区，药丸形） */
+html[data-style="oled"] .led-switch::after {
+  content: "";
+  position: absolute;
+  inset: calc(var(--m3-hotzone) * -1);
+  border-radius: var(--m3-shape-pill);
+  background: var(--m3-state-on-surface);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--m3-dur-state) var(--m3-ease-standard);
+}
+html[data-style="oled"] .led-switch:hover::after { opacity: var(--m3-state-hover); }
+html[data-style="oled"] .led-switch:focus-visible::after { opacity: var(--m3-state-focus); }
+
+/* 导航块开关：与 .led-switch 同一套 M3 尺寸（36×20 药丸 + 16px 手柄），不再 34×16 / 12px 两套。 */
+html[data-style="oled"] .set-switch-track {
+  width: var(--m3-track-w);
+  height: var(--m3-track-h);
+  border-radius: var(--m3-shape-pill);
+}
+html[data-style="oled"] .set-switch-thumb {
+  left: 2px;
+  width: var(--m3-thumb);
+  height: var(--m3-thumb);
+  border-radius: var(--m3-shape-pill);
+}
+html[data-style="oled"] .set-switch[aria-checked="true"] .set-switch-thumb {
+  transform: translate(var(--m3-thumb-shift), -50%);
+}
+
+/* M3 按钮统一：高度 --ctl-h-m3(32px) / 圆角 --ctl-r-m3(4px)，分段与实心按钮同一口径。 */
+html[data-style="oled"] [class*="set-block-"] .tool-btn,
+html[data-style="oled"] [class*="set-block-"] .opt-btn,
+html[data-style="oled"] .set-nav-block .nav-grp-toolbar > input,
+html[data-style="oled"] .set-nav-block .nav-grp-select,
+html[data-style="oled"] .set-nav-list .nav-grp-select {
+  height: var(--ctl-h-m3);
+  min-height: var(--ctl-h-m3);
+  border-radius: var(--ctl-r-m3);
+}
+
+
+html[data-style="oled"] .opt-btn,
+html[data-style="oled"] .m3-btn-filled,
+html[data-style="oled"] .m3-btn-outlined,
+html[data-style="oled"] .m3-btn-text {
+  height: var(--ctl-h-m3);
+  min-height: var(--ctl-h-m3);
+  border-radius: var(--ctl-r-m3);
+}
+
+/* ---- 降级兜底：reduce 下 M3 组件动效全部直落（全局降级之外再显式兜一层） ---- */
+@media (prefers-reduced-motion: reduce) {
+  html[data-style="oled"] *,
+  html[data-style="oled"] *::before,
+  html[data-style="oled"] *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+
+/* ---- W55 悬浮设置窗 / 分栏页签的 M3 形态（仅 data-style=oled 生效） ---- */
+html[data-style="oled"] .set-modal-dialog {
+  border-radius: 12px; /* W58：悬浮设置窗 M3/OLED 统一 12px 圆角 */
+  border-color: color-mix(in srgb, var(--line-strong) 72%, transparent);
+}
+html[data-style="oled"] .set-modal-close,
+html[data-style="oled"] .set-nav-tab {
+  min-height: var(--ctl-h-m3);
+  border-radius: var(--ctl-r-m3);
+}
+html[data-style="oled"] .set-nav-tab.is-active {
+  border-left-width: 2px;
+}
+
+/* W58：设置悬浮窗统一控件高度；原先的 data-style="m3" 死分支已并入 oled。 */
+html[data-style="oled"] .set-content-close {
+  width: var(--ctl-h-m3);
+  height: var(--ctl-h-m3);
+  border-radius: var(--ctl-r-m3);
+}
+html[data-style="oled"] .set-nav-help {
+  border-radius: var(--ctl-r-m3);
+}
+
+/* ---- W92：M3 / OLED 左侧分类栏反相 LED 选中态（覆盖 W59 暗底方案） ---- */
+html[data-style="oled"] .set-modal-dialog,
+html[data-style="oled"] .set-shell,
+html[data-style="oled"] .set-nav-rail,
+html[data-style="oled"] .set-nav-tabs,
+html[data-style="oled"] .set-pane-host {
+  background: var(--bg);
+}
+html[data-style="oled"] .set-nav-tab:hover,
+html[data-style="m3"] .set-nav-tab:hover {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--led) 10%, transparent);
+}
+html[data-style="oled"] .set-nav-tab.is-tab-active,
+html[data-style="oled"] .set-nav-tab.is-active,
+html[data-style="m3"] .set-nav-tab.is-tab-active,
+html[data-style="m3"] .set-nav-tab.is-active {
+  background: var(--led);
+  color: var(--bg);
+  border-color: var(--led);
+  border-radius: var(--ctl-r-m3);
+  font-family: var(--font-invert, inherit);
+  font-weight: 400;
+  text-shadow: none;
+  box-shadow: 0 0 8px rgba(var(--led-rgb), .32), 0 0 18px rgba(var(--led-rgb), .18);
+}
+html[data-style="oled"] .set-nav-tab.is-tab-active:hover,
+html[data-style="oled"] .set-nav-tab.is-active:hover,
+html[data-style="m3"] .set-nav-tab.is-tab-active:hover,
+html[data-style="m3"] .set-nav-tab.is-active:hover {
+  background: var(--led-hi);
+  border-color: var(--led-hi);
+  color: var(--bg);
+}
+html[data-led="off"][data-style="oled"] .set-nav-tab.is-tab-active,
+html[data-led="off"][data-style="oled"] .set-nav-tab.is-active,
+html[data-led="off"][data-style="m3"] .set-nav-tab.is-tab-active,
+html[data-led="off"][data-style="m3"] .set-nav-tab.is-active {
+  background: var(--led);
+  color: var(--bg);
+  border-color: var(--led);
+  box-shadow: none;
+}
+
+html[data-led="off"] .m3-btn-text, html[data-led="off"] .m3-btn-outlined.is-warn { text-shadow: none; }
+
+
+/* ==========================================================================
+   W62 M3 外观跟随：M3 档只映射既有令牌，不复制色值
+   LED 自定义色经 --led 继承到 --m3-primary；掉线态由 styles.css 统一把 --led 压成无彩暗灰，
+   因此 M3 控件在断线时同样熄灯，无需第二套规则。字体层级与 TUI 档共用三级令牌。
+   ========================================================================== */
+html[data-style="oled"] .setting-label,
+html[data-style="oled"] .setting-value,
+html[data-style="oled"] .opt-btn {
+  color: var(--m3-on-dim);
+}
+
+html[data-style="oled"] .setting-hint,
+html[data-style="oled"] .block-sub {
+  color: var(--fg-3);
+}
+
+/* ---- 紧凑单行页头 M3 形态（仅 data-style=oled 生效，复用既有令牌） ---- */
+html[data-style="oled"] .page-head {
+  min-height: 44px;
+  padding: var(--m3-space-2) var(--m3-space-4);
+  gap: var(--m3-space-2) var(--m3-space-3);
+}
+html[data-style="oled"] .page-title {
+  border-radius: var(--m3-shape-xs);
+}
+html[data-style="oled"] .page-head-main .tool-btn,
+html[data-style="oled"] .page-head-tools .tool-btn,
+html[data-style="oled"] .page-head .ops-trigger {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 var(--m3-space-2);
+  border-radius: var(--ctl-r-m3);
+}
+html[data-style="oled"] .page-head-main .tui-prompt {
+  border-radius: var(--m3-shape-xs);
+  border-color: var(--m3-outline);
+}
+
+/* ===================== W216-M3-WIREFRAME-BEGIN ===================== */
+/* Material 3 (html[data-style='oled']) × 纯框发光 (html[data-wireframe-glow='on']) 极简分层 */
+
+/* ── 态 4：Material 3 + 纯框发光 开 ──
+ * 策略：
+ * 1) 保留 M3 的圆角卡片、降沉透黑 OLED 表面层级与 Tonal 控件；
+ * 2) 仅保留大区块间 1px 横线 + 陪看台三栏 1px 竖线 + M3 卡片/弹窗必要 1px 主题发光外框；
+ * 3) 彻底去掉顶栏/侧栏边框线、表格行线与各类插件/设置内部分割线。 */
+html[data-style='oled'][data-wireframe-glow='on'] {
+  --surface: color-mix(in srgb, var(--led) 3%, var(--bg));
+  --surface-alt: color-mix(in srgb, var(--led) 6%, var(--bg));
+  --m3-wf-surface-low: color-mix(in srgb, var(--led) 2%, var(--bg));
+  --m3-wf-surface-hi: color-mix(in srgb, var(--led) 9%, var(--bg));
+  --m3-wf-hover: color-mix(in srgb, var(--led) 11%, transparent);
+  --m3-wf-active: color-mix(in srgb, var(--led) 16%, transparent);
+
+  --wf-border: color-mix(in srgb, var(--led) 38%, transparent);
+  --wf-border-hi: color-mix(in srgb, var(--led) 68%, transparent);
+  --wf-hairline-block: color-mix(in srgb, var(--led) 36%, transparent);
+
+  --line: transparent;
+  --line-soft: transparent;
+  --line-strong: transparent;
+  --panel-border: var(--wf-border);
+
+  --m3-wf-glow: 0 0 3px rgba(var(--led-rgb), clamp(0.08, calc(var(--glow-strength) * 1.9), 0.34));
+  --m3-wf-glow-hi: 0 0 3px rgba(var(--led-rgb), clamp(0.16, calc(var(--glow-strength) * 2.6), 0.46));
+}
+
+/* 1. M3 一级结构卡片：保留 M3 圆角与降沉表面，叠加 1px 主题发光细框 */
+html[data-style='oled'][data-wireframe-glow='on']
+  :is(.panel, .card, .block, .section-card, .kpi-card, .svc-card, .offline-card, [data-wf="frame"]):not(.inverse):not(.see-obs-stage):not(.see-obs-dock):not(.ok):not(.warn):not(.err):not(.danger):not([data-tone="ok"]):not([data-tone="warn"]):not([data-tone="err"]) {
+  background-color: var(--surface);
+  border: 1px solid var(--wf-border);
+  box-shadow: var(--m3-wf-glow);
+}
+
+/* 防套娃：M3 卡片内部的子卡与读数区不叠加外光晕与多余内框线 */
+html[data-style='oled'][data-wireframe-glow='on']
+  :is(.panel, .card, .block, .section-card, .set-modal-dialog, .settings-modal-shell, .modal-dialog, .drawer)
+  :is(.panel, .card, .block, .section-card, .kpi-card, .svc-card, .offline-card, .readout):not(.inverse) {
+  background-color: var(--m3-wf-surface-low);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* 2. 壳层顶栏、侧栏、页头、状态条与全部表格/列表行：显式不画细线 */
+html[data-style='oled'][data-wireframe-glow='on'] :is(.app .side, .side, .sidebar) {
+  background-color: var(--m3-wf-surface-low);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+html[data-style='oled'][data-wireframe-glow='on']
+  :is(.topbar, .page-head, .status-band, table, table tr, table td, table th, tbody tr, thead th, .info-table, .info-table thead th, .info-table tbody tr, .info-table tbody td, .readout-head, .readout-row, .route-row, .tui-row, .info-row, .feature-row, .setting-row, .set-nav-rail, .set-content-head, .lp-svc-head, .lp-row-main, .lp-aw-item, .mood-card-head, .mood-focus-row, .mood-guard-row, .mood-meter-row, .gate-master, .gate-thead, .gate-row, .sl-port-bar, .sl-port-bar > *):not(.inverse) {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* 3. 主块与跨页功能大块间 1px 横向发光段落细线（同步保护 settings 隐藏标签页） */
+html[data-style='oled'][data-wireframe-glow='on'] .blocks > .block ~ .block::before,
+html[data-style='oled'][data-wireframe-glow='on'] #page-body > .block ~ .block::before,
+html[data-style='oled'][data-wireframe-glow='on'] .svc-group + .svc-group::before,
+html[data-style='oled'][data-wireframe-glow='on'] .plugin-root.blocks > * + :is(.kpi-row, .block-grid.c2, .plugin-routes)::before,
+html[data-style='oled'][data-wireframe-glow='on'] .section-hairline,
+html[data-style='oled'][data-wireframe-glow='on'] .section-hairline-top::before,
+html[data-style='oled'][data-wireframe-glow='on'] .section-hairline-stack > * + *::before {
+  display: block;
+  height: 1px;
+  background-color: var(--wf-hairline-block);
+  border-color: transparent;
+  box-shadow: var(--m3-wf-glow);
+}
+
+html[data-style='oled'][data-wireframe-glow='on'] .set-pane-host > .blocks > .block::before {
+  content: none;
+  display: none;
+}
+
+/* 4. 陪看台 OBS（.see-obs-*）：预览画布保圆角发光框，下方三栏保留两根 1px 竖线无封闭粗框 */
+html[data-style='oled'][data-wireframe-glow='on'] .see-obs-banner {
+  border: 0;
+  border-bottom: 1px solid var(--wf-hairline-block);
+}
+
+html[data-style='oled'][data-wireframe-glow='on'] .see-obs-preview {
+  background-color: var(--bg);
+  border: 1px solid var(--wf-border);
+  box-shadow: var(--m3-wf-glow);
+}
+
+html[data-style='oled'][data-wireframe-glow='on'] .see-obs-docks {
+  background-color: var(--m3-wf-surface-low);
+  border: 0;
+  border-top: 1px solid var(--wf-hairline-block);
+}
+
+html[data-style='oled'][data-wireframe-glow='on'] .see-obs-dock {
+  background-color: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+html[data-style='oled'][data-wireframe-glow='on'] .see-obs-dock + .see-obs-dock,
+html[data-style='oled'][data-wireframe-glow='on'] .see-obs-docks > .see-obs-dock + .see-obs-dock {
+  border-left: 1px solid var(--wf-hairline-block);
+}
+
+/* 5. M3 交互控件与状态层：保留 M3 圆角与 Tonal 底色，叠加 1px 主题边框 */
+:where(html[data-style='oled'][data-wireframe-glow='on']) :is(button, .btn, .chip, .tab-btn):not(.inverse) {
+  background-color: var(--surface-alt);
+  border-color: var(--wf-border);
+}
+
+:where(html[data-style='oled'][data-wireframe-glow='on']) :is(button, .btn, .chip, .tab-btn):not(.inverse):hover {
+  background-color: var(--m3-wf-hover);
+  border-color: var(--wf-border-hi);
+}
+
+:where(html[data-style='oled'][data-wireframe-glow='on']) :is(input, select, textarea):not(.inverse) {
+  background-color: var(--m3-wf-surface-low);
+  border-color: var(--wf-border);
+}
+
+:where(html[data-style='oled'][data-wireframe-glow='on']) :is(input, select, textarea):not(.inverse):focus-visible {
+  border-color: var(--wf-border-hi);
+  box-shadow: var(--m3-wf-glow);
+}
+
+/* 6. M3 弹窗与浮层本体：保持不透明高表面防透字 + 1px 高亮主题边框（不碰 backdrop） */
+html[data-style='oled'][data-wireframe-glow='on']
+  :is(.set-modal-dialog, .settings-modal-shell, .modal-dialog, .drawer, .popover, .dropdown-menu, .ops-menu, .toast, dialog) {
+  background-color: var(--m3-wf-surface-hi);
+  border: 1px solid var(--wf-border-hi);
+  box-shadow: var(--m3-wf-glow-hi);
+}
+
+/* 7. 语义状态保护：保留 M3 表面与原版红/琥珀/绿语义边框 */
+html[data-style='oled'][data-wireframe-glow='on']
+  :is(.panel, .card, .block, .section-card, .kpi-card, .svc-card, .offline-card):is(.ok, .warn, .err, .danger, [data-tone="ok"], [data-tone="warn"], [data-tone="err"]):not(.inverse) {
+  background-color: var(--surface);
+  box-shadow: none;
+}
+
+@media (max-width: 960px) {
+  html[data-style='oled'][data-wireframe-glow='on'] .see-obs-dock + .see-obs-dock,
+  html[data-style='oled'][data-wireframe-glow='on'] .see-obs-docks > .see-obs-dock + .see-obs-dock {
+    border-left: 0;
+    border-top: 1px solid var(--wf-hairline-block);
+  }
+}
+/* ===================== W216-M3-WIREFRAME-END ===================== */

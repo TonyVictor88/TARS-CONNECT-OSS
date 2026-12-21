@@ -1,0 +1,59 @@
+{
+  "bot": {
+    "name": "MyBot",
+    "qq": "200000000",
+    "ownerQQ": "100000000"
+  },
+  "onebot": {
+    "wsUrl": "ws://127.0.0.1:3001",
+    "httpUrl": "http://127.0.0.1:3000",
+    "accessToken": ""
+  },
+  "llm": {
+    "provider": "openai-compatible",
+    "baseUrl": "http://127.0.0.1:8080/v1",
+    "apiKeyEnv": "OPENAI_API_KEY",
+    "model": "your-chat-model"
+  },
+  "dsh": {
+    "url": "http://127.0.0.1:3220",
+    "profile": "default"
+  },
+  "deploy": {
+    "autoUpdate": false,
+    "updateRepo": "<GITHUB_OWNER>/TARS-CONNECT-OSS",
+    "channel": "stable"
+  },
+  "socialV2": {
+    "enabled": true,
+    "groupReasoningEffort": "medium",
+    "privateReasoningEffort": "high",
+    "actionGate": {
+      "enabled": true,
+      "lockAll": false,
+      "allowSend": true,
+      "allowVoice": false,
+      "allowFileWrite": true,
+      "allowExternalFile": false,
+      "allowMemoryWrite": true,
+      "allowPhone": false,
+      "allowDesktop": false
+    },
+    "desktop": {
+      "enabled": true,
+      "allowDangerousHotkeys": false,
+      "allowGroupCaller": false,
+      "minActionGapMs": 80,
+      "maxTrackerFrames": 12
+    },
+    "see": {
+      "enabled": true,
+      "frames": 4,
+      "frameGapMs": 1200,
+      "eventOnly": true,
+      "motionFrames": false,
+      "audio": { "enabled": false },
+      "subtitle": { "enabled": true, "intervalMs": 1500 }
+    }
+  }
+}

@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<!-- 元信息：字符集 / 视口 / 标题 / 站点图标 / 样式表 -->
+<!-- 标题与站点图标为静态骨架，外观规则由 /styles.css 提供 -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#07090A">
+<title>TARS-CONNECT · 控制台</title>
+<!-- 站点图标：用真实字标（16px 单字母 T／32+ 为 TARS 字标／96 触控图标），不再是占位的四色竖条 -->
+<link rel="icon" type="image/png" sizes="16x16" href="/assets/icons/16.png?v=3">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/32.png?v=3">
+<link rel="icon" type="image/png" sizes="48x48" href="/assets/icons/48.png?v=3">
+<link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/96.png?v=3">
+<!-- 应用清单（data URI，不依赖服务端路由）：Chrome --app 窗口标题栏取 theme_color，
+     壳色跟程序底 #07090A 走，不再是系统默认灰。display:standalone 让标题栏按应用窗口样式绘制。 -->
+<link rel="manifest" href="data:application/manifest+json,%7B%22name%22%3A%22TARS-CONNECT%22%2C%22short_name%22%3A%22TARS%22%2C%22start_url%22%3A%22%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%2307090A%22%2C%22theme_color%22%3A%22%2307090A%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22%2Fassets%2Ficons%2F96.png%22%2C%22sizes%22%3A%2296x96%22%2C%22type%22%3A%22image%2Fpng%22%7D%2C%7B%22src%22%3A%22%2Fassets%2Ficons%2F256.png%22%2C%22sizes%22%3A%22256x256%22%2C%22type%22%3A%22image%2Fpng%22%7D%5D%7D">
+<!-- 样式表加载顺序（模块化拆分，2026-11-17）：底盘 → 宽屏 → 动效 → 侧栏 → 日志 TUI -->
+<!-- W189-A 首屏防闪（Zero-FOUC）：纯框发光的 dataset 必须在任何样式表之前就位，
+     否则首帧会先画出深灰底再跳成纯框。真源是后端 theme.wireframeGlow，
+     这里只用 localStorage 镜像做「上一次已保存值」的提前点亮；app.js 拿到设置后会再校准。 -->
+<script>
+(function () {
+  try {
+    if (window.localStorage.getItem('tars.theme.wireframeGlow') === '1') {
+      document.documentElement.dataset.wireframeGlow = 'on';
+    }
+  } catch (e) { /* 隐私模式 / 存储被禁：退化为服务端值到位后再亮，不影响功能 */ }
+})();
+</script>
+<!-- /styles.css 为既有单文件基座；其后五个模块各自独立文件，互不覆盖，按上序级联 -->
+<link rel="stylesheet" href="/styles.css?v=20261127b">
+<link rel="stylesheet" href="/theme-oled.css?v=20261119a">
+<!-- /layout-wide.css：仅 ≥1920px 生效（12 栏三档），1280–1919 服务控制整块满宽不拆栏 -->
+<link rel="stylesheet" href="/layout-wide.css?v=20261118b">
+<link rel="stylesheet" href="/motion.css?v=20261118b">
+<link rel="stylesheet" href="/side-cursor.css?v=20261118b">
+<link rel="stylesheet" href="/m3.css?v=20261117a">
+<link rel="stylesheet" href="/style-profile.css?v=20261117a">
+<link rel="stylesheet" href="/tui-log.css?v=20261118d">
+<!-- /layout-touch.css：仅 ≤820px 或粗指针设备生效；桌面宽屏 CSS 顺序与栅格零改动 -->
+<link rel="stylesheet" href="/layout-touch.css?v=20261123a">
+</head>
+<body>
+
+<!-- 骨架四段顺序（§14.1.1）：页头 → 状态带 → 内容区 → 脚注；脚注由 app.js 渲染 -->
+<div class="app" id="app" data-view="overview">
+
+  <!-- ===== 左侧模块栏（208px） ===== -->
+  <aside class="side">
+
+    <!-- 品牌区：只留字标 + 版本号两行文字，无头像/灯块/状态点（§18.1） -->
+    <!-- 名称固定 TARS-CONNECT；版本号静态初值 v0.1.0，由 JS 覆盖 -->
+    <div class="brand">
+      <div class="brand-head">
+        <span class="brand-name">TARS-CONNECT</span>
+        <button type="button" class="nav-rail-toggle" id="nav-rail-toggle"
+          aria-pressed="false" aria-controls="side-nav"
+          title="收拢侧栏" aria-label="收拢侧栏"></button>
+      </div>
+      <span id="brand-version">v0.1.0</span>
+    </div>
+
+    <!-- 模块导航由 app.js 的 MODULES 注册表渲染，本容器保持为空 -->
+    <!-- 新增页面 = 注册表 push 一条，不要在此手写模块按钮 -->
+    <nav class="side-nav" id="side-nav"></nav>
+
+    <!-- 底部标签条：引导与设置入口（浮层菜单由 app.js 构建）。原「只读」徽标已移除：
+         面板含受控写动作（动作闸/桥切换等），静态「只读」字样会误导，且已无 UI 依赖。 -->
+    <div class="side-foot">
+      <!-- 触屏「更多模块」入口：桌面默认 hidden，由 app.js 仅在触屏媒体命中时启用 -->
+      <button type="button" class="touch-more-toggle" id="touch-more"
+        aria-controls="touch-drawer" aria-expanded="false" title="更多模块" hidden>更多</button>
+      <span class="side-foot-entry" id="help-entry" role="button" tabindex="0"
+        aria-haspopup="menu" aria-expanded="false"
+        title="引导与设置" aria-label="引导与设置"></span>
+    </div>
+
+  </aside>
+
+  <!-- ===== 右侧整页 ===== -->
+  <main class="page">
+
+    <!-- 页头：标题 + 副标题 + 工具条（更新时间 / 自检 / 帮助） -->
+    <!-- 标题与副标题由当前模块声明填充；工具条为全局恒定动作，不随页面变 -->
+    <header class="page-head">
+      <div class="page-head-main">
+        <div class="page-title" id="page-title"></div>
+        <div class="page-subtitle" id="page-subtitle"></div>
+      </div>
+      <!-- 工具条：时间戳 + 环境自检 + 本页帮助；按钮图标由 app.js ICONS 注入 -->
+      <div class="page-head-tools">
+        <span id="last-update">—</span>
+        <button type="button" class="tool-btn" id="btn-selfcheck"
+          title="环境自检" aria-label="环境自检"></button>
+        <button type="button" class="tool-btn" id="btn-help"
+          title="本页帮助" aria-label="本页帮助"></button>
+      </div>
+    </header>
+
+    <!-- 状态带：六个状态灯，全局唯一，由 JS 渲染进 lamp-row -->
+    <!-- 六灯映射自 /api/overview.services，灯节点与灯名均由 JS 生成 -->
+    <div class="status-band" id="status-band">
+      <div class="lamp-row" id="lamp-row"></div>
+    </div>
+
+    <!-- 内容区：各模块页面由 app.js 渲染进此容器 -->
+    <!-- 未接后端的页面在此渲染统一空态：不藏页面、不编假数据 -->
+    <div class="page-body" id="page-body"></div>
+
+    <!-- 连接失败提示条：默认隐藏，全部接口失败时由 JS 显示 -->
+    <!-- 文案与重试按钮为静态骨架，展示状态由 JS 接管 -->
+    <div class="alert-bar" id="alert-bar" hidden>
+      <span id="alert-text">无法连接本机服务</span>
+      <button type="button" id="alert-retry" title="重试" aria-label="重试">重试</button>
+    </div>
+
+  </main>
+
+</div>
+
+<!-- 触屏全模块抽屉：空容器挂载点，条目由 app.js 用 createElement/textContent 构建 -->
+<div class="touch-drawer" id="touch-drawer" role="dialog" aria-modal="true"
+  aria-label="更多模块" hidden></div>
+
+<!-- 掉线遮罩：位于 #app **外侧**，因此不参与 .app.is-offline 的黑白滤镜，保持 OLED 高清反差 -->
+<!-- 默认 hidden；面板 3210 全部核心接口失败时由 app.js 显示，/api/health 恢复 200 后自动移除 -->
+<!-- 静态骨架里先放好手动恢复命令，即使脚本未跑到文案也能被看到与复制 -->
+<div class="offline-overlay" id="offline-overlay" role="alertdialog" aria-modal="true"
+  aria-labelledby="offline-title" aria-describedby="offline-sub" hidden>
+  <div class="offline-card">
+    <div class="offline-head">
+      <span class="offline-lamp" aria-hidden="true"></span>
+      <div class="offline-head-text">
+        <div class="offline-title" id="offline-title">面板服务已离线</div>
+        <div class="offline-sub" id="offline-sub">127.0.0.1:3210 无响应 · 设备与界面已锁定</div>
+      </div>
+    </div>
+    <dl class="offline-rows">
+      <div class="offline-row"><dt>断连时间</dt><dd id="offline-since">—</dd></div>
+      <div class="offline-row"><dt>最近失败</dt><dd id="offline-reason">—</dd></div>
+      <div class="offline-row"><dt>自动重试</dt><dd id="offline-retry">—</dd></div>
+    </dl>
+    <p class="offline-hint" id="offline-hint">本机恢复途径：桌面「TARS-CONNECT」图标，或双击 dist\TARS-CONNECT.exe 重新拉起面板服务。</p>
+    <div class="offline-actions">
+      <button type="button" class="offline-btn offline-btn-primary" id="offline-recover">恢复面板服务</button>
+      <button type="button" class="offline-btn" id="offline-reconnect">立即重连</button>
+    </div>
+    <div class="offline-fallback" id="offline-fallback" hidden>
+      <div class="offline-fallback-head">自动拉起未生效（tars-connect:// 协议未注册或启动器未更新）。手动执行：</div>
+      <div class="offline-cmd-row">
+        <code class="offline-cmd" id="offline-cmd">powershell -NoProfile -Command "Start-Process -FilePath '<TARS_ROOT>\dist\TARS-CONNECT.exe'"</code>
+        <button type="button" class="offline-btn offline-btn-small" id="offline-copy">复制命令</button>
+      </div>
+      <div class="offline-copy-note" id="offline-copy-note" role="status"></div>
+    </div>
+  </div>
+</div>
+
+<!-- 启动遮罩：控制台载入完成后由 app.js 移除 -->
+<!-- 遮罩文案为静态载入提示，不含在线状态字样 -->
+<!-- 首屏若直接断连，app.js 会在首次 refresh 失败后立即隐藏本遮罩并露出掉线弹窗，不卡死等待 -->
+<div class="boot" id="boot-mask">
+  <span class="boot-text">正在载入控制台…</span>
+</div>
+
+<!-- 日志流 TUI 渲染器（经典脚本，先于插件 ui.js 执行；缺失时插件自动回退旧渲染） -->
+<script src="/tui-log.js?v=20261118d"></script>
+<!-- 二阶弹簧动效引擎由 app.js 顶部 `import ... from '/motion.js'` 直接加载，无需在此重复挂载。 -->
+<script type="module" src="/app.js?v=20261127b"></script>
+</body>
+</html>

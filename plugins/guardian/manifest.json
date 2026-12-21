@@ -1,0 +1,76 @@
+{
+  "contract": "v1",
+  "id": "guardian",
+  "name": "看守守护",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "successor",
+  "stage": "P3",
+  "order": 14,
+  "icon": "shield",
+  "description": "老面板停掉后的看守兜底：真实探活披露 gateway / TTS / 备份 / 存档，可选接管自动拉起",
+  "deps": [],
+  "featureIds": [],
+  "defaultEnabled": true,
+  "permissions": [
+    "api:register:get",
+    "ui:render",
+    "api:register:post"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/watchdog/health",
+      "readOnly": true
+    }
+  ],
+  "actions": [
+    {
+      "id": "adopt-gateway",
+      "family": "watchdog",
+      "label": "接管网关",
+      "path": "/api/watchdog/gateway/adopt",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "adopt": true }
+    },
+    {
+      "id": "adopt-tts",
+      "family": "watchdog",
+      "label": "接管TTS",
+      "path": "/api/watchdog/tts/adopt",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "adopt": true }
+    },
+    {
+      "id": "release-gateway",
+      "family": "watchdog",
+      "label": "交还网关",
+      "path": "/api/watchdog/gateway/adopt",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "adopt": false }
+    },
+    {
+      "id": "release-tts",
+      "family": "watchdog",
+      "label": "交还TTS",
+      "path": "/api/watchdog/tts/adopt",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "adopt": false }
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

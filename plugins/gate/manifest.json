@@ -1,0 +1,198 @@
+{
+  "contract": "v1",
+  "id": "gate",
+  "name": "安全与动作闸",
+  "version": "2.0.0",
+  "kind": "builtin",
+  "origin": "legacy",
+  "stage": "P2",
+  "order": 7,
+  "icon": "shield",
+  "description": "受控动作总闸 + 运行时安全监管：行为开关、L0硬闸、记忆检疫、四态熔断与联网纠错",
+  "deps": [],
+  "featureIds": [
+    "bridgeSwitch"
+  ],
+  "permissions": [
+    "api:register:get",
+    "legacy:proxy:get",
+    "ui:render",
+    "api:register:post"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/gate",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/gate",
+      "readOnly": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/safety-supervisor/status",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/safety-supervisor/events",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/safety-supervisor/proposals",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/safety-supervisor/calibration",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/safety-supervisor/audit",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/safety-supervisor/diagnose",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/safety-supervisor/proposal-decision",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/safety-supervisor/rollback",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/safety-supervisor/circuit",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/safety-supervisor/policy",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "apply",
+      "family": "gate",
+      "label": "应用闸位",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/gate",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "circuit-normal",
+      "family": "safety-supervisor",
+      "label": "恢复正常态",
+      "path": "/api/safety-supervisor/circuit",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "target": "global", "state": "NORMAL" }
+    },
+    {
+      "id": "circuit-cautious",
+      "family": "safety-supervisor",
+      "label": "切换谨慎态",
+      "path": "/api/safety-supervisor/circuit",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "target": "global", "state": "CAUTIOUS" }
+    },
+    {
+      "id": "circuit-quarantine",
+      "family": "safety-supervisor",
+      "label": "全局隔离熔断",
+      "path": "/api/safety-supervisor/circuit",
+      "method": "POST",
+      "style": "danger",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "target": "global", "state": "QUARANTINE" }
+    },
+    {
+      "id": "policy-enable",
+      "family": "safety-supervisor",
+      "label": "启用监管",
+      "path": "/api/safety-supervisor/policy",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "enabled": true }
+    },
+    {
+      "id": "policy-disable",
+      "family": "safety-supervisor",
+      "label": "暂停监管",
+      "path": "/api/safety-supervisor/policy",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "enabled": false }
+    },
+    {
+      "id": "safety-audit",
+      "family": "safety-supervisor",
+      "label": "审计上报",
+      "path": "/api/safety-supervisor/audit",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "safety-diagnose",
+      "family": "safety-supervisor",
+      "label": "发起联网诊断",
+      "path": "/api/safety-supervisor/diagnose",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "sessionKey": "global", "channel": "group", "excerpts": [], "triggeredRules": ["manual_check"] }
+    },
+    {
+      "id": "safety-proposal",
+      "family": "safety-supervisor",
+      "label": "提案裁决",
+      "path": "/api/safety-supervisor/proposal-decision",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "safety-rollback",
+      "family": "safety-supervisor",
+      "label": "快照回滚",
+      "path": "/api/safety-supervisor/rollback",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

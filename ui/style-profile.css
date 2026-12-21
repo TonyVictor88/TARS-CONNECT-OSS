@@ -1,0 +1,86 @@
+/* ==========================================================================
+ * style-profile.css · 风格档壳层钩子 / 局部隔离优先级 / 壳层自适应（线D · 2026-11-17）
+ *
+ * 职责边界（只做这三件，不写 M3 组件外观）：
+ *   1. 两档全局属性钩子：html[data-style="tui"] / html[data-style="oled"]；
+ *      选择器只认 data-style 的值，本文件与全站 CSS 都不出现 "m3" 选择器值。
+ *   2. 全局档给默认、.tui-scope 容器可覆盖的优先级关系（见 §3）。
+ *   3. 壳层随窗口自适应的最小加固（相对尺寸 / min-width:0 / clamp；
+ *      严禁 overflow:hidden、scrollbar-width:none、display:none 藏滚动条）。
+ *
+ * 映射真源（唯一一处）：plugins/_shared/style-map.js（并行线 C 提供）——
+ *   设置 theme.style ∈ { tui, m3 }  →  html[data-style] ∈ { tui, oled }
+ *   （tui → tui，m3 → oled；未知值回落由 datasetForStyle 统一处理）。
+ *   本文件不重复写映射；CSS 选择器值只允许 tui / oled，不出现 m3。
+ *
+ * 加载顺序（合并指引；index.html 不在本轮改）：排在 layout-wide.css 之后、
+ * tui-log.css 之前；同特异性时后加载的 tui-log.css 局部规则兜底胜出。
+ *
+ * 档位说明：
+ *   - oled：既有 OLED 暗底基线（styles.css + theme-oled.css）；M3 组件外观
+ *     由并行 m3.css 以 html[data-style="oled"] 为前提实现，本文件不代笔。
+ *   - tui：全局 TUI 壳层钩子；TUI 面板内部外观仍只由 .tui-scope 局部承担。
+ * ========================================================================== */
+
+/* §1 档位壳层钩子 ----------------------------------------------------------
+ * 只作用于骨架壳（侧栏 / 页头 / 状态栏），不向卡片、表格、日志流等组件内部穿透。
+ * 颜色 / 字号等组件外观归各组件文件与并行 m3.css；本文件只留档位变量与壳层字档。 */
+
+html[data-style="oled"] {
+  /* 基线档：沿用 :root 既有令牌，此处不重定义任何组件颜色 / 字号。 */
+}
+
+html[data-style="tui"] {
+  /* 全局 TUI 档：骨架壳统一等宽字档；直角 / 1px 线沿用既有令牌，
+     不在此加圆角、渐变、投影。 */
+  --font-shell: var(--font-mono);
+}
+
+html[data-style="tui"] .side,
+html[data-style="tui"] .page-head,
+html[data-style="tui"] .tui-statusbar {
+  font-family: var(--font-shell, var(--font-mono));
+}
+
+/* §2 壳层自适应（内容重排进可视区；不隐藏任何滚动条） -----------------------
+ * 实测背景：band-diagnosis.json（1764×1070 / 1600×1000 / 1280×800 /
+ * 1024×700 / 420×900，五页）——外层 html/body/.app 链无横向溢出；
+ * 本节只做防御性闭合，保证后代无法把壳撑宽，尺寸一律相对弹性。
+ * 固定最小宽只留在产品确需的内层表格（服务控制表 840px），由内层
+ * .svc-readout / .readout-wrap 的 overflow-x:auto 收纳，不回撑 .page-body。 */
+
+.app,
+.page,
+.page-body,
+.blocks,
+.block {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.app {
+  /* 壳宽跟随客户区（100%），不用 100vw：vw 计入经典纵向滚动条槽宽；
+     一旦文档出现外层滚动，100vw 会比客户区宽出一条槽宽，右缘空出竖带。 */
+  width: 100%;
+}
+
+.page-body {
+  /* 内容区内边距随视口弹性收窄：窄屏不再被固定双侧 24px padding 挤掉内容宽；
+     上下 padding 不在此改（纵向滚动仍只发生在 .page-body 内）。 */
+  padding-left: clamp(12px, 3vw, 24px);
+  padding-right: clamp(12px, 3vw, 24px);
+}
+
+/* §3 局部隔离优先级：全局属性给默认，容器覆盖 -----------------------------
+ * 契约：
+ *   - 全局档选择器只挂壳层骨架（.side / .page-head / .tui-statusbar / .app），
+ *     禁止在本文件写 html[data-style="…"] .tui-scope … 这类穿透进面板内部的规则；
+ *   - .tui-scope 面板内部的 --tlx-* 变量 / 底色 / 字体 / 边框由 tui-log.css 的
+ *     容器选择器提供；容器复合选择器特异性高于单属性全局选择器，
+ *     即使 html 落在 oled 档，带 .tui-scope 的容器仍按 TUI 局部外观渲染；
+ *   - 不靠 !important 抬优先级；需要覆盖时用复合选择器加层，不靠后置硬压；
+ *   - 滚动模型不变：html/body/.app 保持 overflow:hidden，纵向滚动仍只在
+ *     .page-body 及其内层滚动容器内发生；本节不新增任何隐藏滚动条的规则。
+ *
+ * 边界守卫：全局档不向 .tui-scope 内部注入底色 / 字体 / 边框；后续若在本文件
+ * 加壳层规则，必须先确认选择器不向下穿透到 .tui-scope 后代。 */

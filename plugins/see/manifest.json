@@ -1,0 +1,224 @@
+{
+  "contract": "v1",
+  "id": "see",
+  "name": "自主陪伴",
+  "version": "1.1.0",
+  "kind": "builtin",
+  "origin": "legacy",
+  "stage": "P4",
+  "order": 9,
+  "icon": "eye",
+  "description": "自主陪伴（四源陪看 + 5Hz/30Hz 自主陪玩闭环、SASH 记忆与一键急停）",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "legacy:proxy:get",
+    "privacy:screen-read",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/see/shots",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/see/shot",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/see/watch",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/see/play/status",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/see/play/windows",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/see",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/watch",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/watch/stop",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/ask",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/vrr",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/cache/clear",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/play/start",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/play/stop",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/play/resume",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/emergency-stop",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/estop-reset",
+      "readOnly": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/see/desktop-status",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/desktop-gate",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "look",
+      "family": "see",
+      "label": "抓帧",
+      "path": "/api/see",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "watch",
+      "family": "see",
+      "label": "开始陪伴",
+      "path": "/api/see/watch",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "watch-stop",
+      "family": "see",
+      "label": "结束陪伴",
+      "path": "/api/see/watch/stop",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "ask",
+      "family": "see",
+      "label": "提问",
+      "path": "/api/see/ask",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "vrr",
+      "family": "see",
+      "label": "启动并接管 VRR",
+      "path": "/api/see/vrr",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "see-play-start",
+      "family": "see",
+      "label": "开始自主陪玩",
+      "path": "/api/see/play/start",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "see-play-stop",
+      "family": "see",
+      "label": "停止陪玩",
+      "path": "/api/see/play/stop",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "see-play-resume",
+      "family": "see",
+      "label": "恢复托管",
+      "path": "/api/see/play/resume",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "see-emergency-stop",
+      "family": "see",
+      "label": "一键急停",
+      "path": "/api/see/emergency-stop",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "see-estop-reset",
+      "family": "see",
+      "label": "确认安全并复位",
+      "path": "/api/see/estop-reset",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single"
+    }
+  ],
+  "embodiment": {
+    "adapter": "desktop-game",
+    "loop": "system1-fast",
+    "actions": ["start", "set_goal", "pause", "stop", "status", "trace"]
+  },
+  "ui": {
+    "entry": "ui.js"
+  }
+}

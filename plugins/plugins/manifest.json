@@ -1,0 +1,35 @@
+{
+  "contract": "v1",
+  "id": "plugins",
+  "name": "插件",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "new",
+  "stage": "P2",
+  "order": 12,
+  "icon": "puzzle",
+  "description": "插件清单 · 启用/校验/重载",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "ui:render",
+    "api:register:post"
+  ],
+  "routes": [],
+  "actions": [
+    {
+      "id": "rescan",
+      "family": "rescan",
+      "label": "重新扫描",
+      "path": "/api/plugins/rescan",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single"
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

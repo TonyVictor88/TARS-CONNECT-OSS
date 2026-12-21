@@ -1,0 +1,89 @@
+{
+  "contract": "v1",
+  "id": "monitor",
+  "name": "监看",
+  "version": "1.2.1",
+  "kind": "builtin",
+  "origin": "legacy",
+  "stage": "P2",
+  "order": 5,
+  "icon": "monitor",
+  "description": "监看端（3150）镜像 · 整页嵌入 · 隐藏拉起",
+  "deps": [],
+  "featureIds": [
+    "monitorMirror"
+  ],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/monitor/status",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/mirror/monitor",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/monitor/upstream/start",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/monitor/upstream/stop",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/monitor/upstream/restart",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "upstream-start",
+      "family": "service",
+      "label": "拉起",
+      "path": "/api/monitor/upstream/start",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "upstream-stop",
+      "family": "service",
+      "label": "停止",
+      "path": "/api/monitor/upstream/stop",
+      "method": "POST",
+      "style": "danger",
+      "enableWhen": "service:monitor:up",
+      "multi": "single",
+      "body": {},
+      "confirm": "监看停止抓帧",
+      "confirm2": true
+    },
+    {
+      "id": "upstream-restart",
+      "family": "service",
+      "label": "重启",
+      "path": "/api/monitor/upstream/restart",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "service:monitor:up",
+      "multi": "single",
+      "body": {},
+      "confirm": "监看重启，抓帧会中断数秒",
+      "confirm2": true
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

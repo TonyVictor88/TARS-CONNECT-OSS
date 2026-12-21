@@ -1,0 +1,24 @@
+{
+  "contract": "v1",
+  "id": "handoff",
+  "name": "双端切换",
+  "version": "1.0.0",
+  "kind": "local",
+  "origin": "new",
+  "stage": "P4",
+  "order": 8,
+  "icon": "swap",
+  "description": "单 VIVIAN 活跃持有 · 手动授权切换 · 存档点与局域网互通",
+  "deps": [],
+  "featureIds": [],
+  "platforms": ["pc", "android"],
+  "permissions": [
+    "api:register:get",
+    "ui:render"
+  ],
+  "routes": [],
+  "actions": [],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "contract": "v1",
+  "id": "timeline",
+  "name": "时间线",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "legacy",
+  "stage": "P1",
+  "order": 3,
+  "icon": "clock",
+  "description": "事件脉络 · 按时间竖向排列",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "legacy:proxy:get",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/timeline",
+      "readOnly": true
+    }
+  ],
+  "actions": [],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

@@ -1,0 +1,150 @@
+{
+  "contract": "v1",
+  "id": "vivian",
+  "name": "DSH",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "new",
+  "stage": "P2",
+  "order": 15,
+  "icon": "terminal",
+  "description": "可托管的智能体运行面 · 3220 探活与页面呈现",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/vivian/status",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/vivian/surface",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/vivian/start",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/vivian/stop",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/vivian/restart",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/vivian/rotate-rooms",
+      "readOnly": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/vivian/brain-route",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/vivian/brain-route",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "vivian-start",
+      "family": "vivian",
+      "label": "启动",
+      "path": "/api/vivian/start",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {},
+      "busyLabel": "启动中",
+      "resultKeys": ["pid", "elapsedMs"]
+    },
+    {
+      "id": "vivian-stop",
+      "family": "vivian",
+      "label": "停止",
+      "path": "/api/vivian/stop",
+      "method": "POST",
+      "style": "danger",
+      "enableWhen": "service:vivian:up",
+      "multi": "single",
+      "body": {},
+      "confirm": "将停止 DSH 运行面（3220）；只停这一份，不影响 QQ 桥。",
+      "confirm2": true,
+      "busyLabel": "停止中",
+      "resultKeys": ["pid", "elapsedMs"]
+    },
+    {
+      "id": "vivian-restart",
+      "family": "vivian",
+      "label": "重启",
+      "path": "/api/vivian/restart",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "service:vivian:up",
+      "multi": "single",
+      "body": {},
+      "confirm": "将重启 DSH 运行面（3220），画面短暂断开后恢复。",
+      "confirm2": true,
+      "busyLabel": "重启中",
+      "resultKeys": ["pid", "elapsedMs"]
+    },
+    {
+      "id": "vivian-rotate-rooms",
+      "family": "vivian",
+      "label": "轮转超限群会话",
+      "path": "/api/vivian/rotate-rooms",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "service:vivian:up",
+      "multi": "single",
+      "body": { "onlyOverLimit": true },
+      "confirm": "将对已超限（≥96K）的群聊子会话立即轮转出新会话，旧会话保留衔接摘要。",
+      "busyLabel": "轮转中",
+      "resultKeys": ["rotatedCount"]
+    },
+    {
+      "id": "vivian-force-compress",
+      "family": "vivian",
+      "label": "强制压缩全部会话",
+      "path": "/api/vivian/rotate-rooms",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "service:vivian:up",
+      "multi": "single",
+      "body": { "force": true, "includeMaster": true },
+      "confirm": "将对当前主会话与全部活跃群聊子会话立即执行强制上下文压缩/轮转（不依赖模型主动调工具）。",
+      "busyLabel": "压缩中",
+      "resultKeys": ["rotatedCount"]
+    },
+    {
+      "id": "brain-route",
+      "family": "vivian",
+      "label": "切换脑路由",
+      "path": "/api/vivian/brain-route",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {},
+      "busyLabel": "切换中",
+      "resultKeys": ["state", "effective", "tier"]
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

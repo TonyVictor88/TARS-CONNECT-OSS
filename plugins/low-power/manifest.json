@@ -1,0 +1,197 @@
+{
+  "contract": "v1",
+  "id": "low-power",
+  "name": "态势感知",
+  "version": "1.0.0",
+  "kind": "local",
+  "origin": "new",
+  "stage": "P4",
+  "order": 7,
+  "icon": "clock",
+  "description": "低功耗常驻 · 自动切挡与跨房感知中枢",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/low-power",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/low-power",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/low-power/start",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/low-power/stop",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/low-power/restart",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/low-power/standalone",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "low-power-mode-off",
+      "family": "low-power",
+      "label": "关闭巡检",
+      "style": "warn",
+      "method": "POST",
+      "path": "/api/low-power",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {
+        "mode": "off"
+      },
+      "confirm": "关闭低功耗常驻巡检？关闭后不再有 Gate 0 门控与任何小脑笔记。",
+      "busyLabel": "正在关闭",
+      "resultKeys": [
+        "mode",
+        "via"
+      ]
+    },
+    {
+      "id": "low-power-mode-subtick",
+      "family": "low-power",
+      "label": "机械模式",
+      "style": "ghost",
+      "method": "POST",
+      "path": "/api/low-power",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {
+        "mode": "subtick"
+      },
+      "confirm": "切到 0 模型机械模式（Sub-Tick）？只做 Gate 0 门控，不调用任何模型。",
+      "busyLabel": "切换中",
+      "resultKeys": [
+        "mode",
+        "via"
+      ]
+    },
+    {
+      "id": "low-power-mode-vrr",
+      "family": "low-power",
+      "label": "LMC 动态",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/low-power",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {
+        "mode": "vrr"
+      },
+      "confirm": "切到 LMC 动态常驻（VRR）？仅当 Gate 0 放行时才调用本机 LMC CHAT。",
+      "busyLabel": "切换中",
+      "resultKeys": [
+        "mode",
+        "via",
+        "resolvedModel"
+      ]
+    },
+    {
+      "id": "gear-sleep",
+      "family": "low-power",
+      "label": "休眠静默",
+      "style": "ghost",
+      "method": "POST",
+      "path": "/api/low-power",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {
+        "gear": "sleep",
+        "gearPolicy": "manual"
+      },
+      "confirm": "切到休眠静默挡？只保留最低限度的感知，不主动开口。",
+      "busyLabel": "切挡中",
+      "resultKeys": [
+        "gear",
+        "gearPolicy",
+        "via"
+      ]
+    },
+    {
+      "id": "gear-ambient",
+      "family": "low-power",
+      "label": "旁观轻感知",
+      "style": "ghost",
+      "method": "POST",
+      "path": "/api/low-power",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {
+        "gear": "ambient",
+        "gearPolicy": "manual"
+      },
+      "confirm": "切到旁观轻感知挡？继续读跨房动态，但不主动接话。",
+      "busyLabel": "切挡中",
+      "resultKeys": [
+        "gear",
+        "gearPolicy",
+        "via"
+      ]
+    },
+    {
+      "id": "gear-active",
+      "family": "low-power",
+      "label": "活跃直连",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/low-power",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {
+        "gear": "active",
+        "gearPolicy": "manual"
+      },
+      "confirm": "切到活跃直连挡？恢复按需即时回应。",
+      "busyLabel": "切挡中",
+      "resultKeys": [
+        "gear",
+        "gearPolicy",
+        "via"
+      ]
+    },
+    {
+      "id": "policy-auto",
+      "family": "low-power",
+      "label": "恢复自动切挡",
+      "style": "warn",
+      "method": "POST",
+      "path": "/api/low-power",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {
+        "gearPolicy": "auto"
+      },
+      "confirm": "恢复自动切挡？挡位重新交给睡眠相位与活跃度决定。",
+      "busyLabel": "恢复中",
+      "resultKeys": [
+        "gear",
+        "gearPolicy",
+        "via"
+      ]
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

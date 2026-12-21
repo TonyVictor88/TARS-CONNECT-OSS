@@ -1,0 +1,41 @@
+{
+  "contract": "v1",
+  "id": "contract",
+  "name": "引导与设置",
+  "version": "1.1.0",
+  "kind": "builtin",
+  "origin": "new",
+  "stage": "now",
+  "order": 13,
+  "icon": "braces",
+  "description": "插件对接契约 · 机器可读规范与真实样例",
+  "deps": [],
+  "featureIds": [],
+  "protected": true,
+  "defaultEnabled": true,
+  "permissions": [
+    "api:register:get",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/contract/spec",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/contract/doc",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/contract/example",
+      "readOnly": true
+    }
+  ],
+  "actions": [],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

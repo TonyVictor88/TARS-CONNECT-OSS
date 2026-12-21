@@ -1,0 +1,23 @@
+{
+  "contract": "v1",
+  "id": "example-plugin",
+  "name": "示例插件",
+  "version": "1.0.0",
+  "kind": "local",
+  "origin": "new",
+  "stage": "P1",
+  "order": 99,
+  "icon": "puzzle",
+  "description": "复制后改 id/name/description、路由与 pageMeta；服务行可选；占位值不可直接接入",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "ui:render"
+  ],
+  "routes": [],
+  "actions": [],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

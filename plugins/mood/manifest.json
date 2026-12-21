@@ -1,0 +1,70 @@
+{
+  "contract": "v1",
+  "id": "mood",
+  "name": "情绪",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "legacy",
+  "stage": "P4",
+  "order": 8,
+  "icon": "heart",
+  "description": "五维情绪统计与近期情绪事件",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "legacy:proxy:get",
+    "ui:render",
+    "api:register:post"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/mood",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/mood",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "mood-mode-off",
+      "family": "mood",
+      "label": "关闭",
+      "path": "/api/mood",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "mode": "off" }
+    },
+    {
+      "id": "mood-mode-shadow",
+      "family": "mood",
+      "label": "影子",
+      "path": "/api/mood",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "mode": "shadow" }
+    },
+    {
+      "id": "mood-mode-live",
+      "family": "mood",
+      "label": "实况",
+      "path": "/api/mood",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "mode": "live" }
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

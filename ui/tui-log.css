@@ -1,0 +1,385 @@
+/* ==========================================================================
+ * tui-log.css · 日志流 TUI 区块样式（S4 · 纯新增，作用域仅限 .tui-scope）
+ *
+ * 装配：由 index.html 收口统一挂 <link rel="stylesheet" href="/tui-log.css">；
+ * 本文件不全站生效——所有选择器都挂在 .tui-scope 容器下，设置页 / 服务控制页
+ * 等 M3 风格页面不受影响。
+ *
+ * 视觉纪律（对齐 docs/界面-OLED发光屏-设计纲领.md）：
+ *   - L0 无光：普通行背景 / 框线 / 分隔线无 text-shadow、无 box-shadow；本块本就没有发光层，
+ *     `html[data-led="off"]` 时文字辉光一并归 0（见文末降级块）；
+ *   - 禁渐变、禁圆角、禁外投影、禁毛玻璃（无 backdrop-filter）；线宽只 1px；
+ *   - 底色近黑非纯黑（var(--bg)），正文冷骨白青灰（var(--fg)），不用纯白；
+ *   - 字符栅格：列宽一律 ch，不用 px；CJK 在本机无等宽字体，时间/级别/来源三列
+ *     由 grid 轨道保证左边界 range=0，消息列只保证左边界对齐，内部换行不追栅格；
+ *   - 区块内零 transition / 零 animation，唯一豁免：提示符光标 1s 方波闪烁。
+ *
+ * 文字辉光纪律（L2 常驻，仅文字，不给行/块背景加光）：
+ *   - 双层封顶：近层 5px · 远层 14px 弱光；不三层、不彩虹多重光；
+ *   - 时间戳暗青无光；来源灰青无光；级别/正文按各自色相随辉光；
+ *   - `html[data-led="off"]` 或 `prefers-reduced-motion: reduce` 下 text-shadow 归 0；
+ *   - hover / 聚焦只做静态提亮，不加 transition；新行登场闪烁默认关闭
+ *     （`data-tui-flash="on"` 为后续可选钩子，默认态 transition/animation 仍 none）。
+ *
+ * 8 色终端调色（近黑底 + 白/灰阶 + 红/黄/绿/青/蓝/品红）：
+ *   red var(--bad) · yellow var(--warn) · green var(--ok) · cyan var(--fg-2) ·
+ *   blue var(--led) · magenta var(--fg-2)
+ * ========================================================================== */
+
+.tui-scope {
+  /* ---- 调色（近黑微青底；正文冷骨白青灰，不用纯白） ---- */
+  --tlx-bg: var(--bg);
+  --tlx-fg: var(--fg);        /* 正文 INFO */
+  --tlx-time: var(--fg-3);      /* 时间戳：暗青，最低亮度，无光 */
+  --tlx-dim: var(--fg-2);
+  --tlx-faint: var(--fg-3);
+  --tlx-line: var(--line);
+  --tlx-red: var(--bad);       /* ERR 珊瑚红 */
+  --tlx-yellow: var(--warn);    /* WARN 琥珀 */
+  --tlx-green: var(--ok);     /* OK 绿松石 */
+  --tlx-cyan: var(--fg-2);      /* 来源 / DEBUG 灰青 */
+  --tlx-blue: var(--led);
+  --tlx-magenta: var(--fg-2);
+
+  /* ---- 文字辉光（L2 常驻；双层封顶：近层 5px · 远层 14px 弱光；
+     只给文字，不给行/块背景；框线与分隔线不外发光。） ---- */
+  --glow-info: 0 0 4px rgba(var(--led-hi-rgb), .26), 0 0 12px rgba(var(--led-rgb), .14);
+  --glow-ok:   0 0 5px rgba(var(--ok-rgb), .32), 0 0 14px rgba(var(--ok-rgb), .10);
+  --glow-warn: 0 0 5px rgba(var(--warn-rgb), .32), 0 0 14px rgba(var(--warn-rgb), .10);
+  --glow-err:  0 0 5px rgba(var(--bad-rgb), .32), 0 0 14px rgba(var(--bad-rgb), .10);
+  --glow-none: none;
+  /* 字体栈：本机无 CJK 等宽（无更纱 / Noto Mono CJK / JetBrains Mono）；
+     MS Gothic / SimSun 全角 12px、半角 6px（ratio 2.0，实测），西文补 Cascadia Mono / Consolas。 */
+  --tlx-mono: "MS Gothic", "SimSun", "Cascadia Mono", "Consolas", monospace;
+
+  background: var(--tlx-bg);
+  color: var(--tlx-fg);
+  font-family: var(--tlx-mono);
+  font-size: var(--tui-font-size, 12px);
+  line-height: 1.5;
+  border: 1px solid var(--tlx-line);
+  /* 右边界这 1px CSS 边框提亮一档，保证面板右缘在深底上可见（外框为 CSS 边框，无字符角） */
+  border-right-color: var(--line-strong);
+  border-radius: 0;
+  box-shadow: none;
+  text-shadow: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* ---- 区块内零动效：直接落位；唯一豁免光标闪烁（见下） ---- */
+.tui-scope,
+.tui-scope * {
+  transition-property: none !important;
+  animation-name: none !important;
+}
+
+/* ---- 降级：LED 关闭 / 减弱动效 ⇒ 文字辉光归 0，只留纯色文字（纲领 §二.4）。
+   只清 text-shadow，不动 color；纯色对比度仍须达标（正文 ≥7:1、时间戳 ≥4.5:1）。 */
+html[data-led="off"] .tui-scope,
+html[data-led="off"] .tui-scope *,
+.tui-scope[data-led="off"],
+.tui-scope[data-led="off"] * {
+  text-shadow: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tui-scope,
+  .tui-scope * { text-shadow: none !important; }
+}
+/* 豁免：提示符光标 1s 方波闪烁（blanket 之后显式放开，否则被 !important 压掉） */
+.tui-scope .tlx-caret {
+  animation-name: tlx-blink !important;
+}
+
+/* ---- 标题行（单行左对齐，无装饰角；外框由 .tui-scope 的 1px CSS 边框承担） ---- */
+.tlx-title {
+  display: flex;
+  align-items: center;
+  padding: 7px 2ch;
+  border-bottom: 1px solid var(--tlx-line);
+  color: var(--tlx-fg);
+  white-space: pre;
+  overflow: hidden;
+}
+.tlx-title-name { color: var(--tlx-fg); }
+
+/* ---- 过滤提示符行：`>` + 输入框 + 方波光标 ---- */
+.tlx-prompt {
+  display: flex;
+  align-items: center;
+  gap: 1ch;
+  padding: 0 2ch;
+  color: var(--tlx-fg);
+}
+.tlx-prompt-glyph { flex: none; color: var(--tlx-green); }
+.tlx-prompt-glyph { text-shadow: var(--glow-ok); }
+.tlx-filter {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+  color: var(--tlx-fg);
+  font: inherit;
+  padding: 0;
+}
+.tlx-filter::placeholder { color: var(--tlx-faint); }
+/* 流式叙事模式：无表头，靠这条 1px 底边线把「过滤行」与「叙事流」隔开；单行紧凑 */
+.tlx-prompt.is-stream-prompt {
+  padding: 4px 2ch;
+  border-bottom: 1px solid var(--tlx-line);
+}
+.tlx-caret {
+  flex: none;
+  color: var(--tlx-fg);
+  animation: tlx-blink 1s steps(1, end) infinite;
+}
+@keyframes tlx-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+/* 减弱动效：光标常亮不闪，不许 opacity 0（与 reduced-motion 兜底口径一致） */
+@media (prefers-reduced-motion: reduce) {
+  .tlx-caret { animation: none; opacity: 1; }
+}
+
+/* ---- 流原语 mountStream：记录行 / 句尾闪动光标 ---- */
+.tlx-stream-row {
+  min-width: 0;
+  padding: 0 2ch;
+}
+.tlx-stream-row[hidden] { display: none; }
+.tlx-stream-row > .tlx-type-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.tlx-stream-row .tlx-caret { margin-left: .5ch; }
+
+/* 可折叠长文：折叠条贴合文本宽度，紧跟句尾光标不换行；全文 pre-wrap 在框内滚，不撑破外框 */
+.tlx-fold-bar {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 1ch;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--tlx-dim);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tlx-fold-bar:hover { color: var(--tlx-fg); }
+.tlx-fold-arrow { flex: none; }
+.tlx-fold-label { flex: none; color: var(--tlx-fg); }
+.tlx-fold-metric { flex: none; color: var(--tlx-dim); }
+.tlx-fold-sep { flex: none; color: var(--tlx-faint); }
+.tlx-fold-preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tlx-dim);
+}
+.tlx-fold-hint { flex: none; color: var(--tlx-faint); }
+.tlx-fold-body {
+  padding: 0 2ch 0 4ch;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  color: var(--tlx-fg);
+}
+
+/* ---- 流式叙事行（variant:'stream'，DSH 同款自由排版）----
+ * 不用栅格、不用列宽：`[time] ✓ [src] 正文` 串成一句，长句在框内换行。
+ * 行为 L0 无光：背景/分隔不上辉光；只有正文与语义前缀按级别带双层文字辉光，
+ * `html[data-led="off"]` 由文末降级块把 text-shadow 统一归 0。 */
+.tlx-flow-row {
+  padding: 1px 2ch;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.tlx-flow-row:hover { background: var(--hover); }
+.tlx-flow-row.is-noise-toggle { cursor: pointer; color: var(--tlx-faint); }
+.tlx-flow-row.is-noise-toggle:hover { color: var(--tlx-fg); }
+.tlx-flow-row.is-noise-toggle .tlx-flow-noise { color: inherit; }
+.tlx-flow-body { min-width: 0; }
+/* 正文颜色随级别（前缀色由 .tlx-lv-* / .tlx-src 承担，正文单独定色） */
+.tlx-flow-row[data-level="ERR"] .tlx-flow-body { color: var(--tlx-red); text-shadow: var(--glow-err); }
+.tlx-flow-row[data-level="WARN"] .tlx-flow-body { color: var(--tlx-yellow); text-shadow: var(--glow-warn); }
+.tlx-flow-row[data-level="OK"] .tlx-flow-body { color: var(--tlx-green); text-shadow: var(--glow-ok); }
+.tlx-flow-row[data-level="INFO"] .tlx-flow-body { color: var(--tlx-fg); text-shadow: var(--glow-info); }
+
+/* ---- 字符栅格：时间 12ch · 级别 4ch · 来源 14ch · 消息 1fr（禁 px 列宽） ---- */
+.tlx-row {
+  display: grid;
+  grid-template-columns: 12ch 4ch 14ch 1fr;
+  column-gap: 2ch;
+  align-items: baseline;
+  padding: 0 2ch;
+}
+.tlx-c { min-width: 0; }
+/* 窄档（视口 ≤520px）：固定三列收成紧凑宽度，msg 列拿剩余宽度；默认栅格不动。
+   time=HH:MM:SS(8ch)、level 4ch、src 7ch 截断，正文列保证至少 1ch 可见、框内换行。 */
+@media (max-width: 520px) {
+  .tlx-row { grid-template-columns: 8ch 4ch 7ch 1fr; column-gap: 1ch; }
+}
+.tlx-time,
+.tlx-level,
+.tlx-src { white-space: pre; overflow: hidden; }
+.tlx-msg {
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;  text-shadow: var(--glow-info);
+}
+
+/* 表头：与数据行同一 grid 模板，left 一致；1px 暗色分隔线 */
+.tlx-head {
+  color: var(--tlx-faint);
+  border-bottom: 1px solid var(--tlx-line);
+}
+
+/* 级别：颜色 + 文本双重编码（INFO/WARN/ERR/OK 字样本身在，不只靠颜色）；
+   辉光跟随级别色，双层封顶；时间戳与来源无光。 */
+.tlx-time { color: var(--tlx-time); text-shadow: var(--glow-none); }
+.tlx-lv-info { color: var(--tlx-fg); text-shadow: var(--glow-info); }
+.tlx-lv-warn { color: var(--tlx-yellow); text-shadow: var(--glow-warn); }
+.tlx-lv-err { color: var(--tlx-red); text-shadow: var(--glow-err); }
+.tlx-lv-ok { color: var(--tlx-green); text-shadow: var(--glow-ok); }
+.tlx-src { color: var(--tlx-cyan); text-shadow: var(--glow-none); }
+
+/* ---- 视口 + 日志流 ---- */
+.tlx-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tlx-stream {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  outline: none;
+  /* 高度交给 flex 父级分配：写死 calc(100vh - 376px) 在窗口高度变化时会算错，
+     结果日志框比可用区矮一截、框内又常驻滚动条 —— 视觉上就像"外层滚动条回来了"。 */
+  max-height: none;
+  contain: layout style;
+}
+/* 日志流自己的滚动条：与全站同口径压到 5px、轨道透明、静止几乎不可见 */
+.tlx-stream::-webkit-scrollbar { width: 5px; height: 5px; }
+.tlx-stream::-webkit-scrollbar-track { background: transparent; }
+.tlx-stream::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb-soft);
+  border-radius: 0;
+}
+.tlx-stream::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-soft-hover); }
+/* ⚠️ 不要再写 scrollbar-width / scrollbar-color：标准属性一旦存在，Chromium 会
+   放弃 ::-webkit-scrollbar 那套，改用系统 overlay 样式（实测宽 10px、颜色不可控），
+   5px 就失效。只用 webkit 伪元素这一条路。 */
+/* ---- 高度接力：让日志框「吃满剩余、但不撑破」 ----
+   链条：.blocks → .block → .block-body → .tui-scope → .tlx-frame → .tlx-viewport → .tlx-stream
+   每一环都必须是 flex column 且 min-height:0。任何一环掉链，该环的 min-height:auto
+   会被内容顶开（实测：日志块被撑到 6639px、框 6573px），滚动条就跑到最外层 .blocks 上，
+   而框的右边框停在宽度的 96% 处 —— 看上去就是「双层滚动条」的两条竖线。
+   规则只针对「块体里含日志流」的结构，不波及其它页面。 */
+.tui-scope { flex: 1 1 auto; min-height: 0; }
+
+/* 含日志流的块：占满剩余高度。外层只在「各块最小值之和 > 可用高度」时才滚 ——
+   这就是「缩到无法看信息再用滚动条」的那条线。可用 ✅ 不滚、不够 ✅ 滚，
+   绝不能用 hidden：hidden 会把超出部分直接裁掉、且滚不出来（实测窄窗下框丢 105px）。 */
+.blocks:has(> .block > .block-body > .tui-scope) { overflow: auto; }
+.blocks:has(> .block > .block-body > .tui-scope) > .block:has(> .block-body > .tui-scope) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  /* 保底放开：console 页筛选块排在前，矮窗口下若仍钉 266px，日志框会被挤出视口、
+     光标落在可视底沿外。块沿 flex 链收缩，下限由内部 scope 的 min-height 兜底。 */
+  min-height: 0;
+}
+.blocks > .block > .block-body:has(> .tui-scope) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+/* 日志框本体：窗口多大就多高，保底 120px —— 缩到这个下限就不再压，
+   再小改由框内 .tlx-stream 自己滚（这就是「最小值」那条线）。 */
+.blocks > .block > .block-body > .tui-scope {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow: hidden;
+}
+/* 框体接力到 viewport，否则 .tlx-viewport 的 flex 无从生效 */
+.tui-scope > .tlx-frame {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+/* 固定行不吃高度：框很长时不被压缩，框缩到下限时也不抢空间 */
+.tlx-title,
+.tlx-prompt,
+.tlx-head,
+.tlx-status { flex: none; }
+/* hover / 聚焦：静态提亮（只改 color，不引入 transition；零动效判据不变）。
+   背景微亮沿用既有 .03 白叠层；消息文字提亮一档，级别列保持本色。 */
+.tlx-row:hover { background: var(--hover); }
+.tlx-row:hover .tlx-msg { color: var(--led-hi); }
+.tlx-row:hover .tlx-msg { text-shadow: var(--glow-info); }
+.tlx-stream:focus-visible .tlx-row .tlx-msg { color: var(--led-hi); }
+.tlx-stream:focus-visible .tlx-row .tlx-msg { text-shadow: var(--glow-info); }
+
+/* 未读提示：视口右下浮层；纯色底，无阴影无圆角 */
+.tlx-unread {
+  position: absolute;
+  right: 2ch;
+  bottom: 1ch;
+  padding: 0 1ch;
+  background: var(--tlx-bg);
+  border: 1px solid var(--tlx-line);
+  color: var(--tlx-yellow);
+  text-shadow: var(--glow-warn);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* ---- 状态栏（tmux 味） ---- */
+.tlx-status {
+  display: flex;
+  align-items: center;
+  gap: 1ch;
+  padding: 0 2ch;
+  color: var(--tlx-dim);
+  white-space: pre;
+  overflow: hidden;
+}
+.tlx-status-text { min-width: 0; overflow: hidden; }
+
+/* 矮窗（视口高 ≤560px）：标题行上下呼吸收紧，把高度让给框内日志流；宽档不变 */
+@media (max-height: 560px) {
+  .tlx-title { padding: 3px 2ch; }
+}
+
+/* ---------- W182-C：三档视图 tab / 级别徽标 / 分档块 ---------- */
+
+.tui-mode-tabs { display: flex; gap: 1ch; padding: 0 2ch; border-bottom: 1px solid var(--tlx-line); }
+.tui-mode-tab { background: transparent; border: 1px solid transparent; color: var(--tlx-dim); padding: 0 1ch; cursor: pointer; font: inherit; }
+.tui-mode-tab[aria-selected="true"] { color: var(--tlx-fg); border-color: var(--tlx-line); background: var(--tlx-bg); }
+.tui-mode-tab:focus-visible { outline: 1px solid var(--tlx-cyan); outline-offset: 1px; }
+.tui-tier-badge { display: inline-block; min-width: 3ch; padding: 0 1ch; border: 1px solid var(--tlx-line); color: var(--tlx-faint); }
+.tui-tier-badge--t0 { color: var(--tlx-red); border-color: var(--tlx-red); }
+.tui-tier-badge--t1 { color: var(--tlx-fg); }
+.tui-tier-badge--t2 { color: var(--tlx-cyan); }
+.tui-tier-badge--t3 { color: var(--tlx-time); }
+.tui-block { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tui-block--t2 { color: var(--tlx-dim); }
+.tui-block--err { color: var(--tlx-red); }
+.tui-log-filter-note { color: var(--tlx-faint); padding: 0 2ch; }

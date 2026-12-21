@@ -1,0 +1,134 @@
+/* ==========================================================================
+   layout-wide.css · 宽屏自适应栅格（总览 overview + 语音合成 tts + 设置 settings
+                     + 插件 plugins + 情绪 mood 五页，≥1920 扩展档）
+
+   纲领（与 styles.css 视觉准则一致）：
+     - 12 栏栅格，8px 间距基准（栏间距 16px = 2 × 8px）；
+     - 线宽只许 1px / 2px；全站直角，圆角 0；
+     - 无外部投影、无渐变、无灰底块、无 transition: all；
+     - 正文沿用 --text 冷骨白，不用纯白；本文件不新增任何颜色字面量。
+
+   锁死项（一行不改）：
+     --ro-action 380/320、--svc-btn-w、服务控制列模板（.ro-grid--svc）、
+     .ro-* 列体系；本文件只在既有块两侧加栏，不重排行内列宽。
+
+   断点口径（实测回归后定稿）：
+     <1920（含 1280–1919 中等档与 <1280 紧凑档）：一律单列纵向堆叠，
+       沿用 styles.css 现状，本文件不覆盖。
+       原因：服务控制表自然最小宽 ≈1077px（name 弹性 + addr 188 + state 96
+       + lat 76 + action 380），1280–1919 主栏拆不出这个宽度；服务控制｜
+       探测明细这一对在 <1920 并排会裁掉「操作」列。
+     ≥1920 扩展档：12 栏，服务控制主表 7 栏 + 探测明细 5 栏，
+       机器人 4 栏 + 功能开关 8 栏。
+
+   接线：由统一入口在 index.html 追加
+     <link rel="stylesheet" href="/layout-wide.css">
+   本文件不改动 styles.css / app.js / index.html / plugins / server。
+   ========================================================================== */
+
+/* ---- ≥1920 扩展档：12 栏 ---- */
+@media (min-width: 1920px) {
+  #app[data-view="overview"] .blocks {
+    display: grid;
+    column-gap: 16px;
+    row-gap: 16px;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-template-areas:
+      "overview overview overview overview overview overview overview overview overview overview overview overview"
+      "control  control  control  control  control  control  control  probe    probe    probe    probe    probe"
+      "bot      bot      bot      bot      feat     feat     feat     feat     feat     feat     feat     feat";
+  }
+  #app[data-view="overview"] .blocks > .block:nth-child(1) { grid-area: overview; }
+  #app[data-view="overview"] .blocks > .block:nth-child(2) { grid-area: bot; }
+  #app[data-view="overview"] .blocks > .block:nth-child(3) { grid-area: control; }
+  #app[data-view="overview"] .blocks > .block:nth-child(4) { grid-area: probe; }
+  #app[data-view="overview"] .blocks > .block:nth-child(5) { grid-area: feat; }
+
+  /* KPI 一排 4 个 */
+  #app[data-view="overview"] .kpi-row {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  /* ---- 语音合成 tts：DOM 顺序 ①.tts-head-bar ②语音合成 ③结果 ④引擎 ⑤语音通道与局域网控制 ---- */
+  #app[data-view="tts"] .blocks {
+    display: grid;
+    column-gap: 16px;
+    row-gap: 16px;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  #app[data-view="tts"] .blocks > .tts-head-bar { grid-column: 1 / -1; grid-row: 1; }
+  #app[data-view="tts"] .blocks > .block:nth-child(2) {
+    grid-column: 1 / 6; grid-row: 2 / 4; align-self: start; max-width: 720px;
+  }
+  #app[data-view="tts"] .blocks > .block:nth-child(3) { grid-column: 6 / -1; grid-row: 2; }
+  #app[data-view="tts"] .blocks > .block:nth-child(4) { grid-column: 6 / -1; grid-row: 3; }
+  #app[data-view="tts"] .blocks > .block:nth-child(5) { grid-column: 1 / -1; grid-row: 4; }
+
+  /* ---- 设置 settings：服务控制整块满宽（列模板锁死），其余六组三栏分组排布 ---- */
+  #app[data-view="settings"] .blocks {
+    display: grid;
+    column-gap: 16px;
+    row-gap: 16px;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  /* 稳定类名排布（W53-C）：插块 / 调序不再让 nth-child 整体错位。 */
+  #app[data-view="settings"] .blocks > .set-block-service { grid-column: 1 / -1; }
+  #app[data-view="settings"] .blocks > .set-block-appearance { grid-column: 1 / 5; }
+  #app[data-view="settings"] .blocks > .set-block-nav { grid-column: 5 / 9; }
+  #app[data-view="settings"] .blocks > .set-block-alert { grid-column: 9 / -1; }
+  #app[data-view="settings"] .blocks > .set-block-data { grid-column: 1 / 5; }
+  #app[data-view="settings"] .blocks > .set-block-runtime { grid-column: 5 / 9; }
+  #app[data-view="settings"] .blocks > .set-block-about { grid-column: 9 / -1; }
+
+  /* ---- 插件 plugins：头/说明/KPI 整排；chips｜比例；分组列表 8 栏｜声明路由 4 栏 ----
+     .plugin-result / .add-panel 为隐藏块（display:none），不占栅格。 */
+  #app[data-view="plugins"] .blocks {
+    display: grid;
+    column-gap: 16px;
+    row-gap: 16px;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  #app[data-view="plugins"] .blocks > .plugin-head,
+  #app[data-view="plugins"] .blocks > .plugins-origin-note,
+  #app[data-view="plugins"] .blocks > .kpi-row { grid-column: 1 / -1; }
+  #app[data-view="plugins"] .blocks > .chip-row { grid-column: 1 / 9; }
+  #app[data-view="plugins"] .blocks > .meter-box { grid-column: 9 / -1; }
+  #app[data-view="plugins"] .blocks > .block-grid.c2 { grid-column: 1 / 9; }
+  #app[data-view="plugins"] .blocks > .plugin-routes { grid-column: 9 / -1; }
+
+  /* ---- 情绪 mood（W182-B2 三层）：Hero 满宽 + 双卡网格满宽 + 七维量表满宽 ---- */
+  #app[data-view="mood"] .blocks {
+    display: grid;
+    column-gap: 16px;
+    row-gap: 16px;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  #app[data-view="mood"] .blocks > .mood-hero,
+  #app[data-view="mood"] .blocks > .mood-grid,
+  #app[data-view="mood"] .blocks > .mood-layer3,
+  #app[data-view="mood"] .blocks > .block { grid-column: 1 / -1; }
+}
+
+
+@media (min-width: 1920px) {
+  /* W55：分页容器内只让当前激活块满宽，7 个 set-block-* 栅格规则在非分页场景继续生效。 */
+  .set-shell .set-pane-host > .blocks { display: block; }
+  .set-shell .set-pane-host .block.is-tab-active {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    grid-column: 1 / -1;
+  }
+}
+
+
+@media (min-width: 1920px) {
+  /* W55：分页容器内只让当前激活块满宽，7 个 set-block-* 栅格规则在非分页场景继续生效。 */
+  .set-shell .set-pane-host > .blocks { display: block; }
+  .set-shell .set-pane-host .block.is-tab-active {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    grid-column: 1 / -1;
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "contract": "v1",
+  "id": "anywhere",
+  "name": "远程手机",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "new",
+  "stage": "P4",
+  "order": 9,
+  "icon": "monitor",
+  "description": "局域网安卓盒子的屏幕监看与受控遥操",
+  "deps": [],
+  "featureIds": [],
+  "platforms": ["pc", "android"],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render",
+    "privacy:screen-read"
+  ],
+  "routes": [
+    { "method": "GET", "path": "/api/anywhere/state", "readOnly": true, "timeoutMs": 8000 },
+    { "method": "GET", "path": "/api/anywhere/shot", "readOnly": true, "timeoutMs": 8000 },
+    { "method": "POST", "path": "/api/anywhere/act", "readOnly": false }
+  ],
+  "actions": [
+    {
+      "id": "brake-on",
+      "family": "anywhere",
+      "label": "刹车 STOP",
+      "path": "/api/anywhere/act",
+      "method": "POST",
+      "style": "danger",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "action": "cancel-run", "clear": false },
+      "busyLabel": "刹车中"
+    },
+    {
+      "id": "brake-off",
+      "family": "anywhere",
+      "label": "解除刹车",
+      "path": "/api/anywhere/act",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "action": "cancel-run", "clear": true },
+      "busyLabel": "解除中"
+    },
+    {
+      "id": "policy-allowlist",
+      "family": "anywhere",
+      "label": "切回白名单",
+      "path": "/api/anywhere/act",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "action": "freedom-mode", "mode": "allowlist" },
+      "busyLabel": "切换中"
+    },
+    {
+      "id": "policy-full",
+      "family": "anywhere",
+      "label": "全自由",
+      "path": "/api/anywhere/act",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "action": "freedom-mode", "mode": "full_freedom" },
+      "confirm": "切到全自由？白名单外的动作将直接下发到真机。",
+      "busyLabel": "切换中"
+    }
+  ],
+  "embodiment": {
+    "adapter": "android-remote",
+    "loop": "system1-fast",
+    "actions": ["start", "set_goal", "pause", "stop", "status", "trace"]
+  },
+  "ui": {
+    "entry": "ui.js"
+  }
+}

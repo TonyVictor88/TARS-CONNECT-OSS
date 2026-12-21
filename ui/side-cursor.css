@@ -1,0 +1,137 @@
+/* side-cursor.css — 侧栏单游标 + 速度驱动发光 + 页头横向光扫（与 ui/motion.js 的 attachCursor 配套）
+ *
+ * 【设计系统冲突登记 · 第五类延期】
+ *   styles.css 开头两条旧口径（L3「发光仅豁免页面标题/小节标题/KPI 数字/状态灯四类」、
+ *   L29「发光只给语义边界」）不在本文件写入范围；侧栏游标/激活项发光作为**第五类**登记于此：
+ *   依据《docs/界面-OLED发光屏-设计纲领.md》L20-31 的 L3「操作中」临时层（游标正在移动的
+ *   100–200ms）＋ 2026-11-17 用户明确要求「侧栏切换 = 动效 + 发光」。主注释由底盘线在 S1
+ *   清扫时同步回 styles.css；本文件只保证自身注释与实现一致（PT-159：文案与实现不得两套话）。
+ *
+ * 发光分层（对齐纲领 L0–L3）：
+ *   - 移动中（L3 peak）：游标 + 激活项文字带 bloom，class `is-moving`；
+ *   - 落定后 120ms 内自降到 idle 弱光（class `is-idle`），不停在 L3（纲领硬规矩 1：≤200ms 自降）；
+ *   - html[data-led="off"] 或 prefers-reduced-motion：发光全关，只留游标位移与颜色/字重可辨。
+ *
+ * 必禁对齐纲领：无渐变、无外投影、无圆角卡片、无 transition: all；光扫只跑一次、不循环。
+ */
+
+:root {
+  /* 落定后反相块弱光（L1 一档）：动作痕迹熄灭后的边缘微辉。 */
+  /* 页头横向光扫时长（150–250ms 区间，一次不循环）。 */
+  --mo-sweep-dur: 220ms;
+}
+
+/* ---- 反相发光游标块：全侧栏唯一，绝对定位滑过激活项下方 -------------- */
+
+.side-nav { position: relative; }
+
+.side-item {
+  position: relative;
+  z-index: 1;
+}
+
+/* 彻底禁用旧版左竖条与旧版 inset 选中态 */
+.side-item::before { display: none; }
+
+.side-cursor {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  z-index: 0;
+  height: var(--nav-row-h, 34px);
+  background: var(--led);
+  box-shadow: var(--side-glow-idle);
+  pointer-events: none;
+}
+
+.side-cursor.is-hidden-by-collapse { opacity: 0; visibility: hidden; }
+
+/* 移动中：L3 peak 反相发光（灯芯 + 溢出 + 背光晕三层，切页滑动时亮起）。 */
+.side-cursor.is-moving {
+  box-shadow: 0 0 1px rgba(var(--led-hi-rgb), .95),
+              0 0 12px rgba(var(--led-rgb), .62),
+              0 0 26px rgba(var(--led-rgb), .24);
+}
+
+/* 落定后：120ms 后衰减到 L1 弱光。 */
+.side-cursor.is-idle {
+  box-shadow: var(--side-glow-idle);
+}
+
+/* 激活项前景反相为深黑底色，贴在反相发光块上读字更锐利；不再额外加文字光晕。 */
+.side-item.is-active,
+.side-item.is-active:hover {
+  background: transparent;
+  box-shadow: none;
+  color: var(--bg);
+}
+.side-item.is-active svg,
+.side-item.is-active:hover svg {
+  stroke: var(--bg);
+}
+.side-item.is-active .side-title,
+.side-item.is-active.is-moving .side-title {
+  text-shadow: none;
+  font-family: var(--font-strong);
+}
+
+/* 无动效 / reduced-motion 降级：未挂载 .side-cursor 时，直接静态反相选中行。 */
+html[data-motion="off"] .side-item.is-active {
+  background: var(--led);
+  color: var(--bg);
+  box-shadow: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .side-item.is-active {
+    background: var(--led);
+    color: var(--bg);
+    box-shadow: none;
+  }
+}
+
+/* ---- 页头横向光扫：切页一次，左→右，不循环 --------------------------- */
+
+.page-head { position: relative; }
+
+.page-head::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: var(--led);
+  box-shadow: var(--rule-glow-weak);
+  transform: translateX(-100%);
+  pointer-events: none;
+}
+
+.page-head.sweep::after {
+  animation: mo-head-sweep var(--mo-sweep-dur) var(--mo-curve-decel, cubic-bezier(0.05, 0.7, 0.1, 1)) 1;
+}
+
+@keyframes mo-head-sweep {
+  from { transform: translateX(0); }
+  to   { transform: translateX(100%); }
+}
+
+/* ---- 兜底：led=off / reduced-motion 发光全关，位移即时落位 ------------ */
+
+html[data-led="off"] .side-cursor,
+html[data-led="off"] .side-cursor.is-moving,
+html[data-led="off"] .side-cursor.is-idle {
+  box-shadow: none;
+}
+
+html[data-led="off"] .side-item.is-active .side-title,
+html[data-led="off"] .side-item.is-active.is-moving .side-title {
+  text-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-cursor { transition: none; }
+  .page-head.sweep::after { animation: none; }
+}
+
+/* W49 窄轨：游标与 44px 图标行居中对齐（左右各 6px，高度跟随 --nav-row-h） */
+.app.is-rail .side-cursor { left: 6px; right: 6px; height: var(--nav-row-h, 44px); }

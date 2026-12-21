@@ -1,0 +1,595 @@
+/**
+ * gate · VIVIAN 行为闸（真拨块）
+ *
+ * 数据源：GET /api/gate（本机直读 qq-bridge/config.json 的 actionGate 为权威值，
+ * 桥 3100 在线时读回在线值叠加；不再代理老面板 3110）。
+ * 结构：actionGate.{enabled,lockAll,allowSend,allowVoice,allowFileWrite,
+ * allowMemoryWrite,allowPhone}；bridge.{online,port,live,gateSupported}；summary 原文。
+ *
+ * 分组：
+ *  总控  总闸 enabled / 全锁 lockAll
+ *  行为闸 发消息 / 语音 / 写文件 / 写记忆 / 打电话
+ *
+ * 写链路（统一走 _shared/write-client 的 postWithWriteGate，内部现签一次性 token 并带令牌落盘）：
+ *  ① POST /api/gate {<key>: <newValue>}，pluginId='gate'，族 / action='gate'；
+ *  ② 成功：行内就地更新开关态 / 当前值 / 来源列，结果行给出 backup 文件名与桥同步状态，
+ *     随后 ctx.refresh() 一次；
+ *  ③ 失败：行内红字透出后端真实 error（token_invalid / invalid_field /
+ *     invalid_type / config_corrupt / readback_mismatch 等原样），开关回滚原状态；
+ *     不弹窗、不整页刷新。全锁 / 解锁破坏性动作经 createInlineConfirm 二次确认。
+ *
+ * 保护约束：lockAll=true 时界面挂一行提示「全锁开启 · 单门仍可修改，实际行为以 lockAll 为准」；
+ * 不在前端自行加业务拦截，后端接受就写。
+ *
+ * §22 页面分块：根容器 .blocks；「总控 / 行为闸」两个 .block，块头 .block-title，
+ * 告警与回执走 .block-sub；拨块行不进 readout。
+ *
+ * update(ctx, host) 幂等：签名未变直接 return；变化只就地改值文本、来源与开关态，
+ * 不增删行、不主动调 ctx.refresh()。
+ */
+
+'use strict';
+
+import { postWithWriteGate, createInlineConfirm } from '../_shared/write-client.js';
+
+const PLUGIN_ID = 'gate';
+const ACTION = 'gate';
+
+const CONTROLS = [
+  { key: 'enabled', label: '总闸', onText: '已启用', offText: '已关闭' },
+  { key: 'lockAll', label: '全锁（一键全封）', onText: '已全封', offText: '未开启' },
+];
+
+const ACTIONS = [
+  { key: 'allowSend', label: '发消息', onText: '放行', offText: '已封', isActionGate: true },
+  { key: 'allowVoice', label: '语音', onText: '放行', offText: '已封', isActionGate: true },
+  { key: 'allowFileWrite', label: '写文件', onText: '放行', offText: '已封', isActionGate: true },
+  { key: 'allowExternalFile', label: '外部文件', onText: '放行', offText: '已封', isActionGate: true },
+  { key: 'allowMemoryWrite', label: '写记忆', onText: '放行', offText: '已封', isActionGate: true },
+  { key: 'allowPhone', label: '打电话', onText: '放行', offText: '已封', isActionGate: true },
+];
+
+const ALL_GATES = CONTROLS.concat(ACTIONS);
+
+function renderSafetyKVRows(ui, container, rows) {
+  container.replaceChildren();
+  for (const [label, value] of rows) {
+    const row = ui.el('div', 'readout-row');
+    row.style.display = 'flex';
+    row.style.justifyContent = 'space-between';
+    row.style.gap = '12px';
+    row.appendChild(ui.el('span', 'readout-k', label));
+    row.appendChild(ui.el('span', 'readout-v', String(value)));
+    container.appendChild(row);
+  }
+}
+
+function renderSafetyList(ui, container, items, emptyText, formatter) {
+  container.replaceChildren();
+  if (!Array.isArray(items) || items.length === 0) {
+    container.appendChild(ui.el('div', 'block-sub', emptyText));
+    return;
+  }
+  for (const item of items.slice(0, 12)) {
+    const line = ui.el('div', 'readout-row');
+    line.style.display = 'flex';
+    line.style.justifyContent = 'space-between';
+    line.style.gap = '8px';
+    const [left, right] = formatter(item);
+    line.appendChild(ui.el('span', 'readout-k', left));
+    line.appendChild(ui.el('span', 'readout-v', right));
+    container.appendChild(line);
+  }
+}
+
+async function fetchSafetySnapshot(ctx) {
+  const [st, ev, pr] = await Promise.all([
+    ctx.api.get('/api/safety-supervisor/status'),
+    ctx.api.get('/api/safety-supervisor/events'),
+    ctx.api.get('/api/safety-supervisor/proposals'),
+  ]);
+  return {
+    status: st || {},
+    events: Array.isArray(ev?.items) ? ev.items : [],
+    proposals: Array.isArray(pr?.items) ? pr.items : [],
+  };
+}
+
+function paintSafetySnapshot(ui, bodies, snap) {
+  const st = snap.status || {};
+  const policy = st.policy || {};
+  const quota = st.quota || {};
+  const counts = st.counts || {};
+  const circuit = st.circuit || {};
+
+  renderSafetyKVRows(ui, bodies.overview, [
+    ['监管总开关', policy.enabled !== false ? '已启用' : '已暂停'],
+    ['全局熔断状态', circuit.global || 'NORMAL'],
+    ['今日联网诊断配额', `${quota.used ?? 0} / ${quota.max ?? 6}`],
+    ['累计审计事件 / 待审提案', `${counts.events ?? 0} / ${counts.pendingProposals ?? 0}`],
+    ['活跃教训卡 (LessonCard)', `${counts.activeLessons ?? 0}`],
+  ]);
+
+  renderSafetyList(ui, bodies.events, snap.events, '暂无异常安全事件', (e) => [
+    `[${e.severity || 'S1'}] ${e.sessionKey || ''} · ${(e.reasons || []).join(',')}`,
+    `${e.decision || 'allow'}`,
+  ]);
+
+  renderSafetyList(ui, bodies.proposals, snap.proposals, '暂无检疫或纠错提案', (p) => [
+    `[${p.status}] ${p.store}/${p.entryId} · ${p.reason || ''}`,
+    `${p.action || ''}`,
+  ]);
+}
+
+function makeSafetyBlock(ui, titleText) {
+  const block = ui.el('section', 'block');
+  const head = ui.el('div', 'block-head');
+  head.style.display = 'flex';
+  head.style.flexWrap = 'wrap';
+  head.style.alignItems = 'center';
+  head.style.gap = '10px';
+  const titleEl = ui.el('div', 'block-title', titleText);
+  titleEl.style.flex = '0 0 auto';
+  titleEl.style.whiteSpace = 'nowrap';
+  head.appendChild(titleEl);
+  const body = ui.el('div', 'block-body');
+  block.appendChild(head);
+  block.appendChild(body);
+  return { block, head, body };
+}
+
+async function fetchGate(ctx) {
+  let g = null;
+  try {
+    g = await ctx.api.get('/api/gate');
+  } catch {
+    g = null;
+  }
+  return g;
+}
+
+function isOnline(g) {
+  return !!g && typeof g === 'object' && g.actionGate && typeof g.actionGate === 'object';
+}
+
+function sourceOf(bridge, key) {
+  const live = bridge && bridge.live;
+  if (live && typeof live === 'object' && Object.prototype.hasOwnProperty.call(live, key)) {
+    return '实时';
+  }
+  return '配置文件';
+}
+
+function stateOf(v, def) {
+  const onTxt = (def && def.onText) || '开';
+  const offTxt = (def && def.offText) || '关';
+  if (v === true) return { text: onTxt, on: true };
+  if (v === false) return { text: offTxt, on: false };
+  return { text: '未知', on: null };
+}
+
+function checkedOn(sw) {
+  const v = sw.getAttribute('aria-checked');
+  return v === 'true';
+}
+
+function gateSignature(g) {
+  if (!isOnline(g)) return 'offline';
+  const ag = g.actionGate;
+  const br = g.bridge || {};
+  const parts = [g.summary || '', String(br.online), String(br.port)];
+  ALL_GATES.forEach(({ key }) => {
+    parts.push(String(ag[key]));
+    parts.push(sourceOf(br, key));
+  });
+  return parts.join('|');
+}
+
+/* R-F6：DOM 引用按页实例隔离——cache 挂在 render 返回的 root 上（root.__gateState），
+   update 从 host 取回；不用模块级变量长期持有节点，切页后旧节点随 #page-body 脱离文档回收。 */
+
+/* 告警 / 结论行按固定顺序重渲染到总控块副标位；不做跨节点 insertBefore 锚点维护。 */
+function renderNotes(ui, noteBox, g) {
+  noteBox.replaceChildren();
+  const notes = [];
+  if (typeof g === 'object' && g && typeof g.summary === 'string' && g.summary) {
+    notes.push(ui.el('div', 'gate-summary', g.summary));
+  }
+  const bridge = (g && g.bridge) || {};
+  if (!isOnline(g)) {
+    notes.push(ui.el('div', 'gate-warn', 'QQ 桥不在线 · 闸状态可能不是实际生效值'));
+  } else if (bridge.online === false) {
+    const port = bridge.port != null ? String(bridge.port) : '3100';
+    notes.push(ui.el('div', 'gate-warn', 'QQ 桥 ' + port + ' 未连接 · 闸状态可能不是实际生效值'));
+  }
+  const ag = g && g.actionGate;
+  if (ag && ag.lockAll === true) {
+    notes.push(ui.el('div', 'gate-warn', '全锁开启 · 单门仍可修改，实际行为以全锁为准'));
+  }
+  notes.forEach((n) => noteBox.appendChild(n));
+  noteBox.style.display = notes.length ? '' : 'none';
+}
+
+function sourceTag(bridge, key) {
+  const live = bridge && bridge.live;
+  if (live && typeof live === 'object' && Object.prototype.hasOwnProperty.call(live, key)) {
+    return ''; /* 实时态不在行内重复：分组说明里讲一次；行内只标落盘来源 */
+  }
+  return '配置文件';
+}
+
+function buildRow(ui, def, danger) {
+  const row = ui.el('div', 'gate-row gate-grid' + (danger ? ' is-danger' : ''));
+  row.dataset.key = def.key;
+
+  const nameCell = ui.el('span', 'gate-cell gate-cell-name');
+  nameCell.appendChild(ui.el('span', 'tui-row-name', def.label));
+  row.appendChild(nameCell);
+
+  const switchCell = ui.el('span', 'gate-cell gate-cell-switch');
+  const sw = ui.el('span', 'led-switch');
+  sw.setAttribute('role', 'switch');
+  sw.setAttribute('tabindex', '0');
+  sw.setAttribute('aria-label', def.label);
+  sw.title = def.label + ' · 内部键 ' + def.key;
+  sw.appendChild(ui.el('span', 'thumb'));
+  const label = ui.el('span', 'label');
+  sw.appendChild(label);
+  const spinner = ui.el('span', 'spinner');
+  spinner.style.display = 'none';
+  sw.appendChild(spinner);
+  switchCell.appendChild(sw);
+  row.appendChild(switchCell);
+
+  const srcCell = ui.el('span', 'gate-cell gate-cell-src');
+  row.appendChild(srcCell);
+
+  const timeCell = ui.el('span', 'gate-cell gate-cell-time');
+  timeCell.textContent = '—';
+  row.appendChild(timeCell);
+
+  const errEl = ui.el('div', 'tui-row-error');
+  row.appendChild(errEl);
+
+  row.title = def.label + ' · 内部键 ' + def.key;
+  return { row, sw, label, src: srcCell, time: timeCell, errEl, spinner, busy: false };
+}
+
+function applyRow(refs, def, ag, bridge) {
+  const st = stateOf(ag[def.key], def);
+  refs.label.textContent = st.text;
+  refs.sw.setAttribute('aria-checked', st.on === null ? 'mixed' : String(st.on));
+  refs.sw.classList.toggle('is-blocked', Boolean(def.isActionGate && st.on === false));
+  refs.sw.title = '点击切换「' + def.label + '」（当前：' + st.text + '）';
+  const src = sourceTag(bridge, def.key);
+  refs.src.textContent = src || '实时生效';
+  refs.src.title = src ? '来源：' + src : '来源：桥实时快照（点击左侧开关可即时切换）';
+}
+
+function setBusy(refs, busy) {
+  refs.busy = busy;
+  refs.sw.setAttribute('aria-busy', busy ? 'true' : 'false');
+  refs.spinner.style.display = busy ? '' : 'none';
+  refs.sw.setAttribute('tabindex', busy ? '-1' : '0');
+}
+
+function showResult(rootRefs, ok, text) {
+  if (!rootRefs.resultEl) return;
+  const el = rootRefs.resultEl;
+  el.classList.toggle('is-ok', ok === true);
+  el.classList.toggle('is-err', ok !== true);
+  el.textContent = text;
+}
+
+function backupName(backup) {
+  if (typeof backup !== 'string' || backup === '') return '未知备份';
+  const idx = backup.lastIndexOf('\\');
+  const idx2 = backup.lastIndexOf('/');
+  const cut = Math.max(idx, idx2);
+  return cut >= 0 ? backup.slice(cut + 1) : backup;
+}
+
+async function persistKey(ctx, def, refs, rootRefs) {
+  if (refs.busy) return;
+  const prev = checkedOn(refs.sw);
+  const next = !prev;
+
+  setBusy(refs, true);
+  refs.errEl.textContent = '';
+
+  let res;
+  try {
+    // 统一写闸：内部现签一次性 token、带令牌发起 POST、翻译业务错误；本层不自签 token。
+    res = await postWithWriteGate(ctx, {
+      pluginId: PLUGIN_ID,
+      family: ACTION,
+      action: ACTION,
+      url: '/api/gate',
+      method: 'POST',
+      body: { [def.key]: next },
+      lockKey: 'gate:' + def.key,
+      timeoutMs: 15000,
+    });
+  } catch (err) {
+    /* 通道底层抛错再兜一层：严禁静默吞错，错误原样透出到行内红字。 */
+    res = {
+      ok: false,
+      status: 0,
+      data: null,
+      error: String((err && err.message) || err || 'request_failed'),
+    };
+  }
+
+  if (res && res.ok === true) {
+    // 成功：就地更新（读回值优先，回落 next）
+    const data = res.data && typeof res.data === 'object' ? res.data : {};
+    const readback = data.readback && typeof data.readback === 'object' ? data.readback : {};
+    const appliedValue = Object.prototype.hasOwnProperty.call(readback, def.key)
+      ? readback[def.key]
+      : next;
+    const nextSt = stateOf(appliedValue === true, def);
+    refs.label.textContent = nextSt.text;
+    refs.sw.setAttribute('aria-checked', String(appliedValue === true));
+    refs.sw.classList.toggle('is-blocked', Boolean(def.isActionGate && appliedValue !== true));
+
+    const backup = backupName(data.backup);
+    const syncNote = data.bridgeSynced === true ? ' · 桥已热同步' : ' · 桥未同步（下次启动生效）';
+    showResult(rootRefs, true, `[OK] 写闸已落盘 · backup=${backup}${syncNote}`);
+    // 写盘落定后整页刷新一次，让来源列与 summary 对齐最新快照。
+    void ctx.refresh();
+  } else {
+    // 失败：红字透出真实 error，开关回滚写入前原状态
+    const err = (res && res.error) || 'unknown';
+    refs.errEl.textContent = String(err);
+    showResult(rootRefs, false, String(err));
+    const prevSt = stateOf(prev, def);
+    refs.label.textContent = prevSt.text;
+    refs.sw.setAttribute('aria-checked', String(prev));
+    refs.sw.classList.toggle('is-blocked', Boolean(def.isActionGate && !prev));
+  }
+
+  setBusy(refs, false);
+}
+
+function bindRowEvents(ctx, root, rows, rootRefs) {
+  root.addEventListener('click', (e) => {
+    const target = e.target;
+    if (!target || typeof target !== 'object') return;
+    const sw = target.closest && target.closest('.led-switch');
+    if (!sw) return;
+    e.preventDefault();
+    const row = sw.closest('.gate-row');
+    if (!row) return;
+    const refs = rows.get(row.dataset.key);
+    if (refs) void persistKey(ctx, ALL_GATES.find((d) => d.key === row.dataset.key), refs, rootRefs);
+  });
+  root.addEventListener('keydown', (e) => {
+    const target = e.target;
+    if (!target || typeof target !== 'object') return;
+    const sw = target.closest && target.closest('.led-switch');
+    if (!sw) return;
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    const row = sw.closest('.gate-row');
+    if (!row) return;
+    const refs = rows.get(row.dataset.key);
+    if (refs) void persistKey(ctx, ALL_GATES.find((d) => d.key === row.dataset.key), refs, rootRefs);
+  });
+}
+
+export default {
+  stage: 'P2',
+
+  async render(ctx) {
+    const ui = ctx.ui;
+    const root = ui.el('div', 'blocks');
+    const g = await fetchGate(ctx);
+
+    if (typeof ctx.setSub === 'function') {
+      ctx.setSub('VIVIAN 行为门');
+    }
+
+    if (!isOnline(g)) {
+      root.appendChild(ui.emptyState(
+        'QQ 桥不在线', 'GET /api/gate',
+        '行为闸状态暂不可用；QQ 桥恢复后此处显示各行为门的开 / 关与来源。',
+      ));
+      root.__gateState = { sig: 'offline', refs: { rows: new Map(), noteBox: null } };
+      return root;
+    }
+
+    const ag = g.actionGate;
+    const bridge = g.bridge || {};
+    const rows = new Map();
+
+    /* TUI 外壳：只借控制台的框线 / 标题条 / 状态行语汇，框内是开关面板，不抄日志表。 */
+    const shell = ui.el('div', 'tui-scope gate-shell');
+    root.appendChild(shell);
+    root.style.display = 'grid';
+    root.style.gridTemplateColumns = 'repeat(auto-fit, minmax(460px, 1fr))';
+    root.style.gap = '16px';
+    root.style.alignItems = 'start';
+    root.style.height = 'auto';
+    root.style.overflow = 'visible';
+    shell.style.minWidth = '0';
+    shell.style.flex = '0 0 auto';
+    shell.style.height = 'auto';
+    shell.style.minHeight = 'auto';
+    shell.style.overflow = 'visible';
+
+    /* 块 1：总控（结论 / 告警走块副标；与行为闸视觉分层，全锁加重标记） */
+    const master = ui.el('div', 'gate-master');
+    /* 一层外框由 .tui-scope 承担；总控块不再叠第二层边框，避免框中框。 */
+    master.style.border = '0';
+    master.style.padding = '12px 14px 0';
+    const masterHead = ui.el('div', 'gate-master-head');
+    masterHead.appendChild(ui.el('div', 'block-title', '总控 · 全局生效'));
+    master.appendChild(masterHead);
+    const masterSub = ui.el('div', 'block-sub');
+    masterSub.style.display = 'none';
+    master.appendChild(masterSub);
+    renderNotes(ui, masterSub, g);
+    CONTROLS.forEach((def) => {
+      const refs = buildRow(ui, def, def.key === 'lockAll');
+      rows.set(def.key, refs);
+      applyRow(refs, def, ag, bridge);
+      master.appendChild(refs.row);
+    });
+
+    /* 一键全锁 / 解锁：破坏性动作走内联二次确认；createInlineConfirm.onClick 触发真实写闸。 */
+    const lockDef = CONTROLS.find((d) => d.key === 'lockAll');
+    const lockRefs = rows.get('lockAll');
+    const lockBtn = ui.el('span', 'opt-btn is-warn gate-lock-btn');
+    lockBtn.setAttribute('role', 'button');
+    lockBtn.setAttribute('tabindex', '0');
+    lockBtn.textContent = ag.lockAll === true ? '解锁全部' : '一键全封';
+    const lockConfirm = createInlineConfirm(lockBtn, { confirmText: '再点确认', ttlMs: 3000 });
+    lockConfirm.onClick(() => {
+      if (lockDef && lockRefs) void persistKey(ctx, lockDef, lockRefs, rootRefs);
+    });
+    lockBtn.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        lockBtn.click();
+      }
+    });
+    master.appendChild(lockBtn);
+    shell.appendChild(master);
+
+    /* 块 2：行为闸（紧凑表格：动作门 | 开关状态（点击切换） | 同步状态 | 最近变更；开关固定列宽右对齐） */
+    const action = ui.el('div', 'gate-table');
+    const headRow = ui.el('div', 'gate-thead gate-grid');
+    ['动作门', '状态（点击切换）', '同步源', '最近变更'].forEach((label, i) => {
+      headRow.appendChild(ui.el('span', 'gate-cell gate-thead-cell' + (i === 1 ? ' gate-cell-switch' : ''), label));
+    });
+    action.appendChild(headRow);
+    ACTIONS.forEach((def) => {
+      const refs = buildRow(ui, def, false);
+      rows.set(def.key, refs);
+      applyRow(refs, def, ag, bridge);
+      action.appendChild(refs.row);
+    });
+
+    const resultEl = ui.el('div', 'gate-result gate-note');
+    const note = ui.el('div', 'gate-note', '改动经一次性 token 鉴权后落盘 · 失败自动回滚');
+    const actionSub = ui.el('div', 'gate-action-sub');
+    actionSub.appendChild(resultEl);
+    actionSub.appendChild(note);
+    action.appendChild(actionSub);
+    shell.appendChild(action);
+
+    /* 底部状态行：门数 · 桥状态 · 取数时刻（纯文本左对齐，无角字符） */
+    const status = ui.el('div', 'tlx-status');
+    const statusText = ui.el('span', 'tlx-status-text');
+    const onlineTxt = bridge.online === false ? '桥未连接' : '桥在线';
+    const hms = new Date().toTimeString().slice(0, 8);
+    statusText.textContent = ALL_GATES.length + ' 门 · ' + onlineTxt + ' · ' + hms;
+    status.appendChild(statusText);
+    shell.appendChild(status);
+
+    const rootRefs = { noteBox: masterSub, resultEl, note, lockBtn };
+    bindRowEvents(ctx, root, rows, rootRefs);
+
+    /* 合并安全与监管三块视图（态势与四态熔断 / 实时事件 / 检疫与提案）收进右列；窄屏/竖屏自动折行上下排列 */
+    const rightCol = ui.el('div', 'gate-safety-col');
+    rightCol.style.display = 'flex';
+    rightCol.style.flexDirection = 'column';
+    rightCol.style.gap = '16px';
+    rightCol.style.minWidth = '0';
+    const sbOverview = makeSafetyBlock(ui, '安全态势与四态熔断控制');
+    const sbEvents = makeSafetyBlock(ui, '实时监管事件流');
+    const sbProposals = makeSafetyBlock(ui, '记忆检疫与联网纠错提案');
+    rightCol.appendChild(sbOverview.block);
+    rightCol.appendChild(sbEvents.block);
+    rightCol.appendChild(sbProposals.block);
+    root.appendChild(rightCol);
+
+    if (ctx && ctx.actions && typeof ctx.actions.render === 'function') {
+      const actionHost = ui.el('div', 'block-actions');
+      actionHost.style.display = 'flex';
+      actionHost.style.flexWrap = 'wrap';
+      actionHost.style.gap = '6px';
+      actionHost.style.flex = '1 1 100%';
+      actionHost.style.maxWidth = '100%';
+      sbOverview.head.appendChild(actionHost);
+      ctx.actions.render(actionHost, { family: 'safety-supervisor', selection: [] });
+      const hiddenLabels = new Set(['应用闸位', '审计上报', '提案裁决', '快照回滚']);
+      Array.from(actionHost.children).forEach((btn) => {
+        if (hiddenLabels.has(String(btn.textContent || '').trim())) {
+          btn.style.display = 'none';
+        }
+      });
+    }
+
+    const safetyBodies = {
+      overview: sbOverview.body,
+      events: sbEvents.body,
+      proposals: sbProposals.body,
+    };
+    try {
+      const snap = await fetchSafetySnapshot(ctx);
+      paintSafetySnapshot(ui, safetyBodies, snap);
+    } catch (err) {
+      sbOverview.body.appendChild(ui.el('div', 'block-sub', `监管加载失败：${String(err?.message || err)}`));
+    }
+
+    root.__gateState = { sig: gateSignature(g), refs: { ...rootRefs, rows }, safetyBodies };
+    return root;
+  },
+
+  async update(ctx, host) {
+    if (!host || !(host instanceof Element)) return;
+    const st = host.__gateState;
+    if (!st) return;
+    const g = await fetchGate(ctx);
+    const sig = gateSignature(g);
+    if (st.sig === sig) return;
+
+    const refs = st.refs;
+    if (!refs || !refs.rows || refs.rows.size === 0) {
+      st.sig = sig;
+      return;
+    }
+
+    const ui = ctx.ui;
+
+    if (!isOnline(g)) {
+      refs.rows.forEach((rowRef, key) => {
+        if (!rowRef || !rowRef.row || !rowRef.row.isConnected) return;
+        const def = ALL_GATES.find((d) => d.key === key);
+        if (def) applyRow(rowRef, def, {}, {});
+      });
+      if (refs.noteBox) renderNotes(ui, refs.noteBox, g);
+      st.sig = sig;
+      return;
+    }
+
+    const ag = g.actionGate;
+    const bridge = g.bridge || {};
+
+    if (refs.noteBox) renderNotes(ui, refs.noteBox, g);
+
+    refs.rows.forEach((rowRef, key) => {
+      if (!rowRef || !rowRef.row || !rowRef.row.isConnected) return;
+      const def = ALL_GATES.find((d) => d.key === key);
+      if (def) applyRow(rowRef, def, ag, bridge);
+    });
+
+    /* 全锁按钮文案跟随当前 lockAll 读回态：已全封 → 解锁全部，否则 → 一键全封。 */
+    const lockRowRef = refs.rows.get('lockAll');
+    if (refs.lockBtn && lockRowRef) {
+      const locked = lockRowRef.sw.getAttribute('aria-checked') === 'true';
+      refs.lockBtn.textContent = locked ? '解锁全部' : '一键全封';
+    }
+
+    st.sig = sig;
+    if (st.safetyBodies) {
+      try {
+        const snap = await fetchSafetySnapshot(ctx);
+        paintSafetySnapshot(ui, st.safetyBodies, snap);
+      } catch (err) {
+        console.warn('[gate/safety-supervisor] update failed:', err);
+      }
+    }
+  },
+};

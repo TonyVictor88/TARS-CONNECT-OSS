@@ -1,0 +1,1153 @@
+﻿// 来源与归属（WhaleLife）：本插件新增的 ?diary=1 上下文日记水位查询、以及陪看状态透传设计，
+// 受 WhaleLife（https://github.com/iinukami/whalelife；whalelife-plugin-vision v0.5.0；作者 iinukami
+// and contributors；上游 AGPL-3.0-only + LICENSE-ADDITIONAL）启发，为 TARS 插件架构下的重写适配，
+// 未直接复制上游源码。逐文件来源、改写差异与许可义务见根目录 THIRD_PARTY_NOTICES.md。
+//
+// see · 陪看。三条 GET 只读：本机直连桥 3100 取快照列表 / 帧图 / 陪看状态（令牌只在服务端）；
+// 桥不可用返回固定离线形状，不回落老面板。shot 为二进制透传；四条 POST 由核心路由
+// routes/see-ops.ts 实现（一次性 token + JSON 门，桥离线 503 see_unavailable）。
+// W219-B：另加一条插件级写路由 POST /api/see/cache/clear（清 see-shots 留档缓存），
+// 走 runtime 自带一次性 token 门（readOnly:false 即强制 x-tars-token），不委托 write-gate。
+//
+// 架构边界（W122-B）：心智/记忆真源是 /api/memory/*（GET /api/memory/health、POST /api/memory/query）。
+// 本插件的陪看对话（/api/direct-chat）与日记水位（/api/socialV2/diary-status）当前仍走 qq-bridge
+// 旧路径，仅为兼容保留；接入 memory 需改造数据层 server/data/local/see.ts 并补齐水位/会话语义，
+// 超出本插件写入域，不在插件层伪造对应字段。
+// 待办（server 侧 blocker，见 W122-G1/G2）：日记水位真源待迁 /api/memory/*；该 memory API
+// 目前尚无 fillPercent / triggerPercent / shouldCompress 等水位字段，迁移完成前不得在插件层伪造。
+// 陪看对话不可用必须显式 available:false，不许用 ok:true + messages:[] 静默假绿。
+import {
+  seeShots,
+  seeWatch,
+  seeShotRaw,
+  clearSeeShotsCache,
+  createSeeCompanionController,
+} from '../../server/data/local/see.ts';
+import { bridgeApi } from '../../server/data/local/bridge-client.ts';
+import { createLumineController, type DualGpuSnapshot, type LumineRawEvent } from './lumine-controller.ts';
+import { normalizePerceptEvent, validateActionIntent, type EmbodimentAction } from '../../server/data/local/embodiment-bus.ts';
+
+export function guardSeeControlAction(
+  action: EmbodimentAction,
+  body: Record<string, unknown> = {},
+  opts: { safetyPaused?: boolean } = {},
+) {
+  return validateActionIntent(
+    {
+      adapter: 'desktop-game',
+      action,
+      goal: action === 'set_goal' ? String(body.goal || body.title || 'companion') : undefined,
+      emergencyStop: action === 'stop' || body.emergencyStop === true,
+    },
+    opts,
+  );
+}
+
+export function normalizeSeePercept(summary: string, opts: { roomKey?: string; mediaRef?: string } = {}) {
+  return normalizePerceptEvent({
+    id: `see-${Date.now()}`,
+    sourceChannel: 'see-sash',
+    modality: 'vision',
+    privacyScope: opts.roomKey ? 'room_public' : 'owner_private',
+    salience: 0.7,
+    summary,
+    roomKey: opts.roomKey,
+    mediaRef: opts.mediaRef,
+  });
+}
+import { randomBytes } from 'node:crypto';
+import http from 'node:http';
+import { readFileSync } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// W213-B（卡 261202153938-1204）：GET /api/see/watch 增量透出观察态只读字段。
+// 卡面校正（已读盘确认，勿再按旧假设实现）：
+// 1) 桥没有字幕 OCR / 音频切片的 HTTP 出口：subtitleOcr / audioSlice 不进桥快照，
+//    下列归一化器仅防御性兼容未来字段，当前快照下恒为 null，不伪造 alive/enabled。
+// 2) captureBackend 桥原值里推屏是 'push'（不是 'peer'）；归一化映射 push/peer ⇒ 'peer'；
+//    gdigrab / copyfromscreen 同属 GDI ⇒ 'gdi'；另留 captureBackendRaw 原值供老 UI 按原文案展示。
+// 3) 连续失败计数 w.failures 只在桥内存、不进快照（HTTP 无 streak 字段）；consecutiveFailures
+//    优先读 body.consecutiveFailures，缺失时从 reason「连续 N 次失败」解析，再缺省 0。
+// 4) 既有键语义 / 位置 / 顺序一字不改；下列纯函数全部具名导出，便于离线 harness import 验证。
+
+type CaptureBackendKind = 'wgc' | 'gdi' | 'cinema' | 'peer' | 'unknown';
+type SubtitleOcrRegion = { x: number; y: number; w: number; h: number };
+type SubtitleOcr = { alive: boolean; enabled: boolean; lastLine?: string; region?: SubtitleOcrRegion };
+type AudioSlice = { alive: boolean; enabled: boolean; detail?: string };
+
+/** 采集后端归一化：wgc/gfxcapture→wgc；GDI 族→gdi；cinema/timeline→cinema；push/peer→peer；其余→unknown。 */
+export function normalizeCaptureBackend(raw: unknown): CaptureBackendKind {
+  if (typeof raw !== 'string' || raw.trim() === '') return 'unknown';
+  const v = raw.trim().toLowerCase();
+  if (v === 'wgc' || v === 'gfxcapture') return 'wgc';
+  if (v === 'gdigrab' || v === 'copyfromscreen' || v === 'gdi') return 'gdi';
+  if (v === 'cinema' || v === 'timeline') return 'cinema';
+  if (v === 'push' || v === 'peer') return 'peer';
+  return 'unknown';
+}
+
+/** OCR region 防御校验：x/y/w/h 均为 0~1 有限数才整体保留，任一不符丢弃整个 region。 */
+function validOcrRegion(raw: unknown): SubtitleOcrRegion | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const nums = [r.x, r.y, r.w, r.h].map((k) => (typeof k === 'number' && Number.isFinite(k) ? k : NaN));
+  if (nums.some((n) => Number.isNaN(n) || n < 0 || n > 1)) return null;
+  return { x: nums[0], y: nums[1], w: nums[2], h: nums[3] };
+}
+
+/** 字幕 OCR 状态归一化：仅对象才处理，布尔强转；lastLine 截 200；region 越界丢弃；非对象⇒null。 */
+export function normalizeSubtitleOcr(raw: unknown): SubtitleOcr | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const m = raw as Record<string, unknown>;
+  const out: SubtitleOcr = { alive: Boolean(m.alive), enabled: Boolean(m.enabled) };
+  if (typeof m.lastLine === 'string' && m.lastLine !== '') out.lastLine = m.lastLine.slice(0, 200);
+  const region = validOcrRegion(m.region);
+  if (region) out.region = region;
+  return out;
+}
+
+/** 音频切片状态归一化：规则同字幕 OCR，detail 截 120；非对象⇒null。 */
+export function normalizeAudioSlice(raw: unknown): AudioSlice | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const m = raw as Record<string, unknown>;
+  const out: AudioSlice = { alive: Boolean(m.alive), enabled: Boolean(m.enabled) };
+  if (typeof m.detail === 'string' && m.detail !== '') out.detail = m.detail.slice(0, 120);
+  return out;
+}
+
+/** 连续失败计数：优先 body.consecutiveFailures（有限 ≥0 取整）；否则解析 reason「连续 N 次失败」；否则 0。 */
+export function deriveConsecutiveFailures(body: Record<string, unknown>): number {
+  const direct = Number(body.consecutiveFailures);
+  if (Number.isFinite(direct) && direct >= 0) return Math.floor(direct);
+  const reason = typeof body.reason === 'string' ? body.reason : '';
+  const m = /连续\s*(\d+)\s*次失败/.exec(reason);
+  if (m) return Math.max(0, parseInt(m[1], 10));
+  return 0;
+}
+
+/** 最近错误摘要：优先 lastError 非空（截 200）；否则命中错误类 reason 返回；否则 lastFallbackWhy；停播原因⇒null。 */
+export function deriveLastError(body: Record<string, unknown>): string | null {
+  const lastError = typeof body.lastError === 'string' ? body.lastError.trim() : '';
+  if (lastError !== '') return lastError.slice(0, 200);
+  const reason = typeof body.reason === 'string' ? body.reason : '';
+  if (reason !== '' && /失败|错误|异常|超时|熔断|HTTP\s*\d{3}/.test(reason)) return reason.slice(0, 200);
+  const fallback = typeof body.lastFallbackWhy === 'string' ? body.lastFallbackWhy.trim() : '';
+  if (fallback !== '') return fallback.slice(0, 200);
+  return null;
+}
+
+/**
+ * watch 响应观察态包装：返回 {...body, 六个新键}，不改入参；任何异常回退默认
+ * (unknown/'', null, null, null, 0)，绝不抛。captureBackendRaw 保留桥原值供老 UI 文案。
+ */
+export function withWatchObs(body: Record<string, unknown>): Record<string, unknown> {
+  const base = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  try {
+    const rawBackend = base.captureBackend === null || base.captureBackend === undefined ? '' : String(base.captureBackend);
+    return {
+      ...base,
+      captureBackend: normalizeCaptureBackend(base.captureBackend),
+      captureBackendRaw: rawBackend,
+      subtitleOcr: normalizeSubtitleOcr(base.subtitleOcr),
+      audioSlice: normalizeAudioSlice(base.audioSlice),
+      lastError: deriveLastError(base),
+      consecutiveFailures: deriveConsecutiveFailures(base),
+    };
+  } catch {
+    return {
+      ...base,
+      captureBackend: 'unknown',
+      captureBackendRaw: '',
+      subtitleOcr: null,
+      audioSlice: null,
+      lastError: null,
+      consecutiveFailures: 0,
+    };
+  }
+}
+
+const DIR_RE = /^\d{8}-\d{6}$/;
+
+/* 陪看对话通道：仅 console:watch 接入 /api/direct-chat；其它值一律忽略，旧调用方零变化。 */
+const CHAT_KEY = 'console:watch';
+const CHAT_KEYS = new Set([CHAT_KEY]);
+
+/* 旧桥 legacy 路径标记：仅为兼容保留，心智/记忆真源见文件头架构边界注释。 */
+const CHAT_SOURCE = 'legacy:bridge:/api/direct-chat';
+const DIARY_SOURCE = 'legacy:bridge:/api/socialV2/diary-status';
+
+type BridgeReasonCode = 'bridge_offline' | 'timeout' | 'http_error' | 'non_json' | 'local_source' | 'unknown';
+type BridgeReason = { code: BridgeReasonCode; detail: string };
+
+/**
+ * 桥失败分类（防御层）：把离线 / 超时 / HTTP 非 2xx / 回包非对象区分到可辨的 code，detail 带原始信息。
+ * 仅用于降级标注，不重新抛出；bridge-client 已把「非 JSON」并入 HTTP 分支，故此处不虚构独立网络错误。
+ */
+function classifyBridgeError(err: unknown): BridgeReason {
+  if (err && typeof err === 'object') {
+    const e = err as { code?: string; message?: string; statusCode?: number };
+    const msg = typeof e.message === 'string' ? e.message : '';
+    if (e.code === 'ECONNREFUSED' || e.code === 'ECONNRESET' || e.code === 'EHOSTUNREACH' || e.code === 'ENOTFOUND') {
+      return { code: 'bridge_offline', detail: `桥离线（${e.code}）${msg}`.trim() };
+    }
+    if (e.code === 'ETIMEDOUT' || msg.includes('超时')) {
+      return { code: 'timeout', detail: msg || '请求超时' };
+    }
+    if (typeof e.statusCode === 'number' && e.statusCode > 0) {
+      return { code: 'http_error', detail: msg || `HTTP ${e.statusCode}` };
+    }
+    return { code: 'unknown', detail: msg || String(err) };
+  }
+  return { code: 'unknown', detail: String(err) };
+}
+
+type ChatMessage = {
+  id: string;
+  role: string;
+  speaker: string;
+  channel: string;
+  text: string;
+  at: string | number | null;
+};
+
+/**
+ * 桥侧消息归一化（防御层，KN-239：via:"watch" 标记隔离陪看旁白与对话）。
+ * speaker 自带优先，其次按 role 推断；channel 自带优先，其次 via==='watch'，最后按 key 回退 watch。
+ */
+function normalizeChatMessage(raw: unknown, index: number): ChatMessage {
+  const m = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const role = typeof m.role === 'string' ? m.role : 'system';
+  let speaker = typeof m.speaker === 'string' ? m.speaker : '';
+  if (speaker !== 'owner' && speaker !== 'vivian' && speaker !== 'system-fact') {
+    speaker = role === 'user' ? 'owner' : role === 'assistant' ? 'vivian' : 'system-fact';
+  }
+  let channel = typeof m.channel === 'string' && (m.channel === 'chat' || m.channel === 'watch') ? m.channel : '';
+  // KN-239：via==='watch' 是陪看旁白的显式信号；本函数仅服务 key=console:watch，无标记时按 key 回退 watch。
+  if (!channel) channel = 'watch';
+  const text = typeof m.text === 'string' ? m.text : '';
+  const at = typeof m.at === 'string' || typeof m.at === 'number' ? m.at : null;
+  const id = typeof m.id === 'string' || typeof m.id === 'number' ? String(m.id) : 'msg-' + String(index + 1);
+  return { id, role, speaker, channel, text, at };
+}
+
+/**
+ * GET /api/direct-chat?key=console:watch（legacy 旧桥路径）。
+ * 桥离线/超时/非 JSON/HTTP 非 2xx/回包非对象一律降级为固定形状 chat_unavailable，绝不抛异常、不 500；
+ * source/degraded/reason 为追加的兼容标注位，旧键 ok/available/error/key/messages 不变。
+ */
+async function fetchWatchChat(): Promise<{
+  ok: boolean;
+  available: boolean;
+  error?: string;
+  key: string;
+  messages: ChatMessage[];
+  source: string;
+  degraded: boolean;
+  reason: BridgeReason | null;
+}> {
+  try {
+    const data = await bridgeApi<Record<string, unknown>>(
+      `/api/direct-chat?key=${encodeURIComponent(CHAT_KEY)}`,
+      { timeoutMs: 5000 },
+    );
+    // 桥回包非对象、或 messages 不是数组 ⇒ 判为不可用，不许 ok:true + messages:[] 静默假绿。
+    if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.messages)) {
+      return {
+        ok: false,
+        available: false,
+        error: 'chat_unavailable',
+        key: CHAT_KEY,
+        messages: [],
+        source: CHAT_SOURCE,
+        degraded: true,
+        reason: { code: 'non_json', detail: '桥回包非对象或 messages 非数组' },
+      };
+    }
+    return {
+      ok: true,
+      available: true,
+      key: CHAT_KEY,
+      messages: data.messages.map(normalizeChatMessage),
+      source: CHAT_SOURCE,
+      degraded: false,
+      reason: null,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      available: false,
+      error: 'chat_unavailable',
+      key: CHAT_KEY,
+      messages: [],
+      source: CHAT_SOURCE,
+      degraded: true,
+      reason: classifyBridgeError(err),
+    };
+  }
+}
+
+type DiaryResult = {
+  /** 旧键形状：桥回包对象；降级时为 null。 */
+  status: Record<string, unknown> | null;
+  source: string;
+  degraded: boolean;
+  reason: BridgeReason | null;
+};
+
+/**
+ * GET /api/socialV2/diary-status?key=...（legacy 旧桥路径）。
+ * 桥离线/超时/非 JSON/HTTP 非 2xx/回包非对象一律降级：status 回 null，degraded=true，reason 可辨；绝不抛异常、不 500。
+ * 包装字段仅作兼容标注，watch 路由把 status 挂回旧键 diaryStatus。
+ */
+async function fetchDiaryStatus(key: string | null): Promise<DiaryResult> {
+  try {
+    const qs = key ? `?key=${encodeURIComponent(key)}` : '';
+    const data = await bridgeApi<Record<string, unknown>>(`/api/socialV2/diary-status${qs}`, { timeoutMs: 5000 });
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { status: null, source: DIARY_SOURCE, degraded: true, reason: { code: 'non_json', detail: '桥回包非对象' } };
+    }
+    // 旧桥 legacy 口径标注：memory API 尚无水位字段（server 侧 blocker W122-G1/G2），迁移前不伪造 fillPercent。
+    // 只追加 source/deprecated 两个标注位，不改动桥回包的 fillPercent 等真实数据。
+    const status: Record<string, unknown> = { ...data, source: 'bridge-legacy', deprecated: true };
+    return { status, source: DIARY_SOURCE, degraded: false, reason: null };
+  } catch (err) {
+    return { status: null, source: DIARY_SOURCE, degraded: true, reason: classifyBridgeError(err) };
+  }
+}
+
+export const pageMeta = { sub: '陪看会话 · P4 接入', icon: 'eye', stage: 'P4', featureIds: [] };
+
+export default {
+  async register(ctx) {
+    ctx.addRoute('GET', '/api/see/shots', async (req, res, query) => {
+      try {
+        const r = await seeShots(query.get('limit'));
+        ctx.json(res, r.status, r.body);
+      } catch {
+        ctx.json(res, 200, { ok: false, error: 'local_source_unavailable', items: [] });
+      }
+    }, { readOnly: true, timeoutMs: 8000 });
+
+    ctx.addRoute('GET', '/api/see/shot', async (req, res, query) => {
+      const dir = query.get('dir');
+      const nRaw = query.get('n');
+      const dirOk = dir !== null && DIR_RE.test(dir);
+      const nNum = nRaw === null ? NaN : Number(nRaw);
+      const nOk = Number.isInteger(nNum) && nNum >= 1 && nNum <= 6;
+
+      // 入参先校验，任一不合法直接 400，根本不发下游请求。
+      if (!dirOk || !nOk) {
+        ctx.json(res, 400, { ok: false, error: 'bad_params' });
+        return;
+      }
+
+      let raw;
+      try {
+        raw = await seeShotRaw(dir as string, nRaw as string);
+      } catch {
+        raw = { ok: false, status: 0, contentType: '', buffer: Buffer.alloc(0) };
+      }
+      if (raw.ok && raw.contentType.startsWith('image/')) {
+        res.writeHead(200, {
+          'Content-Type': raw.contentType,
+          'Content-Length': raw.buffer.length,
+          'Cache-Control': 'no-store'
+        });
+        res.end(raw.buffer);
+        return;
+      }
+      ctx.json(res, 404, { ok: false, error: 'shot_unavailable' });
+    }, { readOnly: true, timeoutMs: 8000 });
+
+    ctx.addRoute('GET', '/api/see/watch', async (req, res, query) => {
+      const wantChat = CHAT_KEYS.has(query.get('chat') || '');
+      // [legacy] WhaleLife 移植（WL-3）：?diary=1 走旧桥 /api/socialV2/diary-status 取上下文日记水位；
+      // 桥离线/失败则降级 null。真源迁移到 /api/memory/* 属 server 数据层改造，见文件头架构边界注释。
+      const wantDiary = query.get('diary') === '1';
+      try {
+        const r = await seeWatch();
+        const body: Record<string, unknown> = { ...r.body };
+        if (wantChat) body.chat = await fetchWatchChat();
+        if (wantDiary) {
+          const diary = await fetchDiaryStatus(query.get('key'));
+          body.diaryStatus = diary.status;
+          body.diarySource = diary.source;
+          body.diaryDegraded = diary.degraded;
+          body.diaryReason = diary.reason;
+        }
+        ctx.json(res, r.status, withWatchObs(body));
+      } catch {
+        const fallback: Record<string, unknown> = { ok: false, error: 'local_source_unavailable', items: [] };
+        if (wantChat) {
+          fallback.chat = {
+            ok: false,
+            available: false,
+            error: 'chat_unavailable',
+            key: CHAT_KEY,
+            messages: [],
+            source: CHAT_SOURCE,
+            degraded: true,
+            reason: { code: 'local_source', detail: '本地陪看源不可用' },
+          };
+        }
+        if (wantDiary) {
+          fallback.diaryStatus = null;
+          fallback.diarySource = DIARY_SOURCE;
+          fallback.diaryDegraded = true;
+          fallback.diaryReason = { code: 'local_source', detail: '本地陪看源不可用' };
+        }
+        ctx.json(res, 200, withWatchObs(fallback));
+      }
+    }, { readOnly: true, timeoutMs: 8000 });
+
+    // W219-B（卡 261202181513-0590）：清 see-shots 留档缓存（保留目录本身）。
+    // 鉴权：不动 opts 就是 runtime POST 四道门——api:register:post 权限 + 一次性 token
+    // （x-tars-token，本路由 body 不带 action ⇒ 动作族不限，绑定插件 see 即可）+ JSON/同源 + 单飞。
+    // 安全：不接受请求方传入目录，清盘目标只能由 see.ts 侧 resolveShotsDir 决定
+    // （config.see.shotsDir > SEE_SHOTS_DIR > <qq-bridge>/state/see-shots，且末段必须 see-shots）。
+    // 返回字段与 clearSeeShotsCache 的 ClearSeeCacheResult 逐字对齐，不做改名映射（含 skipped）。
+    ctx.addRoute('POST', '/api/see/cache/clear', async (req, res) => {
+      try {
+        const r = clearSeeShotsCache();
+        ctx.json(res, 200, { ok: true, clearedFiles: r.clearedFiles, freedBytes: r.freedBytes, skipped: r.skipped });
+      } catch (err) {
+        // 目录守卫失败（末段非 see-shots / 根目录是符号链接）或删盘抛错：明确错误码，不 200 假成功。
+        const detail = String((err as Error)?.message || err).slice(0, 200);
+        ctx.json(res, 500, { ok: false, error: 'cache_clear_failed', detail });
+      }
+    }, { readOnly: false, timeoutMs: 20000 });
+
+    // W253-B：托管 Python 物理键鼠 Sidecar（懒加载拉起 + X-Sidecar-Token 回环鉴权）
+    const sidecarToken = randomBytes(24).toString('hex');
+    const sidecarPort = Number(process.env.TARS_SEE_SIDECAR_PORT || 3240);
+    const sidecarBase = `http://127.0.0.1:${sidecarPort}`;
+    const sidecarScript = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      'sidecar',
+      'companion_sidecar.py',
+    );
+    let sidecarProc: ChildProcess | null = null;
+    let sidecarBooting: Promise<boolean> | null = null;
+
+    async function ensureSidecarAlive(): Promise<boolean> {
+      try {
+        const probe = await fetch(`${sidecarBase}/health`, {
+          headers: { 'X-Sidecar-Token': sidecarToken },
+          signal: AbortSignal.timeout(800),
+        });
+        if (probe.ok) return true;
+      } catch {
+        /* 未启动或需重新拉起 */
+      }
+      if (sidecarBooting) return sidecarBooting;
+      sidecarBooting = (async () => {
+        if (!sidecarProc || sidecarProc.killed || sidecarProc.exitCode !== null) {
+          sidecarProc = spawn('python', [sidecarScript], {
+            env: {
+              ...process.env,
+              SIDECAR_AUTH_TOKEN: sidecarToken,
+              SIDECAR_PORT: String(sidecarPort),
+            },
+            windowsHide: true,
+            stdio: 'ignore',
+          });
+          sidecarProc.unref?.();
+        }
+        const deadline = Date.now() + 4500;
+        while (Date.now() < deadline) {
+          try {
+            const r = await fetch(`${sidecarBase}/health`, {
+              headers: { 'X-Sidecar-Token': sidecarToken },
+              signal: AbortSignal.timeout(600),
+            });
+            if (r.ok) return true;
+          } catch {
+            /* 等待端口就绪 */
+          }
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+        return false;
+      })();
+      try {
+        return await sidecarBooting;
+      } finally {
+        sidecarBooting = null;
+      }
+    }
+
+    async function sidecarRequest<T = Record<string, unknown>>(
+      reqPath: string,
+      method: 'GET' | 'POST',
+      body?: Record<string, unknown>,
+    ): Promise<T> {
+      const up = await ensureSidecarAlive();
+      if (!up) {
+        throw new Error('companion_sidecar_unavailable');
+      }
+      const res = await fetch(`${sidecarBase}${reqPath}`, {
+        method,
+        headers: {
+          'X-Sidecar-Token': sidecarToken,
+          ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+        signal: AbortSignal.timeout(3500),
+      });
+      return (await res.json()) as T;
+    }
+
+    let wsConn: { sendJson: (obj: Record<string, unknown>) => void; close: () => void } | null = null;
+    let leaseTimer: ReturnType<typeof setInterval> | null = null;
+    let loopRunning = false;
+    let loopSeq = 0;
+    let vlmConsecutiveFails = 0;
+    const alertCooldownMap = new Map<string, number>();
+
+    async function notifyOwnerAlert(alertKind: string, summary: string) {
+      const now = Date.now();
+      const last = alertCooldownMap.get(alertKind) ?? 0;
+      if (now - last < 30 * 60 * 1000) return;
+      alertCooldownMap.set(alertKind, now);
+      try {
+        await bridgeApi('/api/watch/blackboard-event', {
+          method: 'POST',
+          body: JSON.stringify({ kind: 'play_alert', alertKind, summary: summary.slice(0, 180), atMs: now }),
+          timeoutMs: 3000,
+        });
+      } catch {
+        /* 告警通道容错 */
+      }
+    }
+
+    function stopCompanionLoop() {
+      loopRunning = false;
+      if (leaseTimer) {
+        clearInterval(leaseTimer);
+        leaseTimer = null;
+      }
+      if (wsConn) {
+        try { wsConn.close(); } catch { /* socket closed */ }
+        wsConn = null;
+      }
+    }
+
+    function connectControlWs(
+      onMessage: (msg: Record<string, unknown>) => void,
+      onClose: () => void,
+    ): Promise<{ sendJson: (obj: Record<string, unknown>) => void; close: () => void }> {
+      return new Promise((resolve, reject) => {
+        const wsKey = randomBytes(16).toString('base64');
+        const req = http.request({
+          host: '127.0.0.1',
+          port: sidecarPort,
+          path: '/ws/control',
+          method: 'GET',
+          headers: {
+            Connection: 'Upgrade',
+            Upgrade: 'websocket',
+            'Sec-WebSocket-Key': wsKey,
+            'Sec-WebSocket-Version': '13',
+            'X-Sidecar-Token': sidecarToken,
+          },
+        });
+        req.on('error', reject);
+        req.on('upgrade', (_res, socket) => {
+          let buf = Buffer.alloc(0);
+          socket.on('data', (chunk: Buffer) => {
+            buf = Buffer.concat([buf, chunk]);
+            while (buf.length >= 2) {
+              const opcode = buf[0] & 0x0f;
+              const masked = Boolean(buf[1] & 0x80);
+              let len = buf[1] & 0x7f;
+              let offset = 2;
+              if (len === 126) {
+                if (buf.length < 4) return;
+                len = buf.readUInt16BE(2);
+                offset = 4;
+              } else if (len === 127) {
+                if (buf.length < 10) return;
+                len = Number(buf.readBigUInt64BE(2));
+                offset = 10;
+              }
+              const maskBytes = masked ? 4 : 0;
+              if (buf.length < offset + maskBytes + len) return;
+              let payload = buf.subarray(offset + maskBytes, offset + maskBytes + len);
+              if (masked) {
+                const mask = buf.subarray(offset, offset + 4);
+                payload = Buffer.from(payload.map((b, i) => b ^ mask[i % 4]));
+              }
+              buf = buf.subarray(offset + maskBytes + len);
+              if (opcode === 0x8) {
+                socket.end();
+                return;
+              }
+              if (opcode === 0x1) {
+                try {
+                  const parsed = JSON.parse(payload.toString('utf8')) as Record<string, unknown>;
+                  onMessage(parsed);
+                } catch { /* ignore malformed ws frame */ }
+              }
+            }
+          });
+          socket.on('close', onClose);
+          socket.on('error', onClose);
+          resolve({
+            sendJson: (obj: Record<string, unknown>) => {
+              if (socket.destroyed) return;
+              const raw = Buffer.from(JSON.stringify(obj), 'utf8');
+              const mask = randomBytes(4);
+              const hdr = raw.length < 126
+                ? Buffer.from([0x81, 0x80 | raw.length])
+                : Buffer.from([0x81, 0x80 | 126, (raw.length >> 8) & 0xff, raw.length & 0xff]);
+              const maskedBuf = Buffer.allocUnsafe(raw.length);
+              for (let i = 0; i < raw.length; i++) maskedBuf[i] = raw[i] ^ mask[i % 4];
+              socket.write(Buffer.concat([hdr, mask, maskedBuf]));
+            },
+            close: () => {
+              try { socket.destroy(); } catch { /* ignore */ }
+            },
+          });
+        });
+        req.end();
+      });
+    }
+
+    const stopSidecarOnExit = () => {
+      stopCompanionLoop();
+      try {
+        if (sidecarProc && !sidecarProc.killed && sidecarProc.exitCode === null) {
+          sidecarProc.kill();
+        }
+      } catch {
+        /* 进程已退出 */
+      }
+    };
+    process.once('exit', stopSidecarOnExit);
+
+    // W252-B：自主陪伴（陪玩控制核 + SASH 记忆 + 急停锁存）
+    const companion = createSeeCompanionController({
+      sidecar: {
+        listWindows: async () => {
+          const r = await sidecarRequest<{ ok?: boolean; windows?: Array<{ hwnd: number; title: string; exeName: string; width: number; height: number; blocked: boolean; blockReason: string }> }>('/windows', 'GET');
+          return Array.isArray(r?.windows) ? r.windows : [];
+        },
+        arm: async (params) => sidecarRequest<{ ok: boolean; error?: string }>('/session/arm', 'POST', {
+          ...(params as unknown as Record<string, unknown>),
+          frameDir: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'state', 'see-shots'),
+        }),
+        disarm: async (targetState) => {
+          stopCompanionLoop();
+          return sidecarRequest<{ ok: boolean }>('/session/disarm', 'POST', { targetState: targetState || 'idle' });
+        },
+        emergencyStop: async () => {
+          stopCompanionLoop();
+          return sidecarRequest<{ ok: boolean }>('/emergency-stop', 'POST', {});
+        },
+        resetEmergency: async () => sidecarRequest<{ ok: boolean }>('/estop-reset', 'POST', {}),
+        sendActionChunk: async (ep, chunk) => {
+          wsConn?.sendJson({
+            type: 'action_chunk',
+            epoch: ep,
+            ttlMs: chunk.ttlMs,
+            mouseMode: chunk.mouseMode,
+            ...(chunk.moveTo ? { moveTo: chunk.moveTo } : {}),
+            mouseMove: chunk.mouseMove,
+            keysHold: chunk.keysHold,
+            keysTap: chunk.keysTap,
+            mouseButtons: chunk.mouseButtons,
+            intent: chunk.intent,
+          });
+        },
+      },
+      publishBlackboard: async (event) => {
+        try {
+          await bridgeApi('/api/watch/blackboard-event', {
+            method: 'POST',
+            body: JSON.stringify(event),
+            timeoutMs: 4000,
+          });
+        } catch {
+          /* 黑板未升级或离线时不阻断自主陪伴状态机 */
+        }
+      },
+      onEpisodeDigest: async (digest) => {
+        try {
+          await bridgeApi('/api/watch/blackboard-event', {
+            method: 'POST',
+            body: JSON.stringify({ kind: 'play_digest', ...digest }),
+            timeoutMs: 4000,
+          });
+        } catch {
+          /* 记忆回流容错 */
+        }
+      },
+    });
+
+    async function discoverPlayBackends() {
+      let dshLabel = 'DSH 当前主脑';
+      let dshKind: 'local' | 'cloud' = 'local';
+      let dshAvailable = false;
+      let primaryLocalModel = '';
+
+      try {
+        const br = await fetch('http://127.0.0.1:3220/api/vivian/brain-route', { signal: AbortSignal.timeout(900) });
+        if (br.ok) {
+          const j = (await br.json()) as { effective?: string; lmcModels?: string[] };
+          const eff = String(j?.effective || 'cloud');
+          dshAvailable = true;
+          if (eff === 'local_split' || eff === 'local_lmc') {
+            dshKind = 'local';
+            primaryLocalModel = Array.isArray(j?.lmcModels)
+              ? String(j.lmcModels.find((m) => m && !String(m).startsWith('LMC')) || j.lmcModels[0] || '')
+              : '';
+            const modeTxt = eff === 'local_split' ? '本地大小脑分离' : '本地全接管';
+            dshLabel = primaryLocalModel ? `跟随 DSH (${modeTxt} · ${primaryLocalModel})` : `跟随 DSH (${modeTxt})`;
+          } else {
+            dshKind = 'cloud';
+            dshLabel = '跟随 DSH (云端主脑)';
+          }
+        }
+      } catch {
+        /* DSH 3220 离线容错 */
+      }
+
+      if (!primaryLocalModel) {
+        try {
+          const res = await fetch('http://127.0.0.1:8080/v1/models', { signal: AbortSignal.timeout(800) });
+          if (res.ok) {
+            const j = (await res.json()) as { data?: Array<{ id?: string }> };
+            const first = Array.isArray(j?.data)
+              ? j.data.map((m) => String(m?.id ?? '').trim()).find((id) => id && !id.startsWith('LMC'))
+              : '';
+            if (first) primaryLocalModel = first;
+          }
+        } catch {
+          /* LMC 8080 离线容错 */
+        }
+      }
+
+      return [
+        { id: 'follow_dsh', label: dshLabel, kind: dshKind, available: dshAvailable },
+        {
+          id: 'local_primary',
+          label: primaryLocalModel ? `固定本地 :8080 (${primaryLocalModel})` : '固定本地 :8080',
+          kind: 'local' as const,
+          available: Boolean(primaryLocalModel),
+        },
+        { id: 'cloud_dsh', label: '固定云端 DSH', kind: 'cloud' as const, available: true },
+      ];
+    }
+
+    ctx.addRoute('GET', '/api/see/play/status', async (_req, res) => {
+      const status = companion.getStatus();
+      const availableBackends = await discoverPlayBackends();
+      let agentActivity = status.agentActivity;
+      if (status.state === 'idle' && !agentActivity?.active) {
+        try {
+          const aw = await fetch('http://127.0.0.1:3220/api/vivian/awareness-state', { signal: AbortSignal.timeout(350) });
+          if (aw.ok) {
+            const j = (await aw.json()) as { gear?: string; reason?: string; lastActiveAt?: number };
+            const age = Date.now() - Number(j?.lastActiveAt || 0);
+            if (j?.gear === 'active' && age >= 0 && age < 20_000) {
+              agentActivity = {
+                active: true,
+                source: 'vivian-dsh',
+                intent: String(j?.reason || '主脑自主运行中').slice(0, 120),
+                updatedAtMs: Number(j?.lastActiveAt || Date.now()),
+              };
+            }
+          }
+        } catch {
+          /* DSH 3220 离线容错 */
+        }
+      }
+      ctx.json(res, 200, { ...status, agentActivity, availableBackends });
+    }, { readOnly: true, timeoutMs: 4000 });
+
+    ctx.addRoute('POST', '/api/see/play/agent-activity', async (req, res) => {
+      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      const out = companion.recordAgentActivity({
+        source: typeof body.source === 'string' ? body.source : 'vivian',
+        intent: typeof body.intent === 'string' ? body.intent : '',
+        detail: typeof body.detail === 'string' ? body.detail : '',
+        active: body.active !== false,
+      });
+      ctx.json(res, 200, out);
+    }, { readOnly: false, timeoutMs: 4000 });
+
+    ctx.addRoute('GET', '/api/see/play/windows', async (_req, res) => {
+      const r = await companion.listWindows();
+      ctx.json(res, 200, r);
+    }, { readOnly: true, timeoutMs: 4000 });
+
+    ctx.addRoute('GET', '/api/see/play/frame', async (_req, res) => {
+      try {
+        const up = await ensureSidecarAlive();
+        if (!up) {
+          ctx.json(res, 503, { ok: false, error: 'sidecar_unavailable' });
+          return;
+        }
+        const fr = await fetch(`${sidecarBase}/frame/latest`, {
+          headers: { 'X-Sidecar-Token': sidecarToken },
+          signal: AbortSignal.timeout(1500),
+        });
+        if (!fr.ok) {
+          ctx.json(res, 404, { ok: false, error: 'no_frame' });
+          return;
+        }
+        const buf = Buffer.from(await fr.arrayBuffer());
+        const ctype = fr.headers.get('content-type') || 'image/jpeg';
+        res.statusCode = 200;
+        res.setHeader('Content-Type', ctype);
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(buf);
+      } catch (e) {
+        ctx.json(res, 502, { ok: false, error: String((e as Error)?.message || e) });
+      }
+    }, { readOnly: true, timeoutMs: 2500 });
+
+    let cachedPolicy = '';
+    try {
+      const policyPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'prompts', 'play-policy.md');
+      cachedPolicy = readFileSync(policyPath, 'utf8').slice(0, 2400);
+    } catch {
+      cachedPolicy = '输出严格 JSON ActionChunk（ttlMs, mouseMode, moveTo, mouseMove, keysHold, keysTap, mouseButtons, intent）。';
+    }
+
+    async function fetchLatestFrameDataUrl(): Promise<string> {
+      try {
+        const scRes = await fetch(`${sidecarBase}/frame/latest`, {
+          headers: { 'X-Sidecar-Token': sidecarToken },
+          signal: AbortSignal.timeout(900),
+        });
+        if (scRes.ok) {
+          const buf = Buffer.from(await scRes.arrayBuffer());
+          if (buf.length > 0) return `data:image/jpeg;base64,${buf.toString('base64')}`;
+        }
+      } catch {
+        /* sidecar 无新帧时回退通用陪看帧 */
+      }
+      try {
+        const list = (await bridgeApi('/api/see/shots', { timeoutMs: 1200 })) as { shots?: Array<{ url?: string; file?: string }> };
+        const shotUrl = String(list?.shots?.[0]?.url || '').trim();
+        if (!shotUrl) return '';
+        const raw = await fetch(`http://127.0.0.1:3100${shotUrl.startsWith('/') ? shotUrl : '/' + shotUrl}`, {
+          signal: AbortSignal.timeout(1500),
+        });
+        if (!raw.ok) return '';
+        const buf = Buffer.from(await raw.arrayBuffer());
+        return `data:image/jpeg;base64,${buf.toString('base64')}`;
+      } catch {
+        return '';
+      }
+    }
+
+    async function startCompanionLoop(epoch: number) {
+      stopCompanionLoop();
+      const up = await ensureSidecarAlive();
+      if (!up) return;
+      try {
+        wsConn = await connectControlWs(
+          (msg) => {
+            if (msg?.type === 'safety_trip') {
+              const kind = String(msg.kind || 'guard');
+              const detail = String(msg.detail || 'sidecar_trip');
+              companion.handleSidecarTrip(kind, detail);
+              if (kind === 'stop_hotkey' || kind === 'watchdog_timeout' || kind === 'ws_disconnected') {
+                void notifyOwnerAlert('safety_trip', `自主陪伴触发安全急停（${kind}：${detail}），已松开全部键鼠。`);
+              }
+              stopCompanionLoop();
+            }
+          },
+          () => {
+            if (companion.getStatus().state === 'playing') {
+              companion.handleSidecarTrip('ws_disconnected', 'control_ws_closed');
+            }
+            stopCompanionLoop();
+          },
+        );
+      } catch {
+        return;
+      }
+      loopRunning = true;
+      leaseTimer = setInterval(() => {
+        if (!loopRunning || companion.getStatus().state !== 'playing') return;
+        wsConn?.sendJson({ type: 'lease_ping', epoch });
+      }, 200);
+      leaseTimer.unref?.();
+
+      void (async () => {
+        while (loopRunning && companion.getStatus().state === 'playing') {
+          loopSeq += 1;
+          try {
+            const st = companion.getStatus();
+            const frameUrl = await fetchLatestFrameDataUrl();
+            const sashPrompt = companion.sash.formatForPrompt();
+            const userContent: Array<Record<string, unknown>> = [
+              {
+                type: 'text',
+                text: `目标窗口：${st.boundTitle} (HWND:${st.boundHwnd}) · 鼠标模式：${st.mouseMode}\n${sashPrompt}\n请输出下一步 JSON ActionChunk：`,
+              },
+            ];
+            if (frameUrl) {
+              userContent.push({ type: 'image_url', image_url: { url: frameUrl } });
+            }
+            const res = await fetch('http://127.0.0.1:8080/v1/chat/completions', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model: 'LMC CHAT NO-THINK',
+                max_tokens: 220,
+                temperature: 0.2,
+                messages: [
+                  { role: 'system', content: cachedPolicy },
+                  { role: 'user', content: userContent },
+                ],
+              }),
+              signal: AbortSignal.timeout(8000),
+            });
+            if (res.ok && loopRunning && companion.getStatus().state === 'playing') {
+              const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+              const rawText = String(data?.choices?.[0]?.message?.content ?? '').trim();
+              if (rawText) {
+                vlmConsecutiveFails = 0;
+                await companion.ingestDecisionStep({ seq: loopSeq }, rawText);
+              } else {
+                vlmConsecutiveFails += 1;
+              }
+            } else if (loopRunning && companion.getStatus().state === 'playing') {
+              vlmConsecutiveFails += 1;
+            }
+          } catch {
+            vlmConsecutiveFails += 1;
+            /* 单步视觉推理超时/离线时不阻断 lease_ping 保活 */
+          }
+          if (vlmConsecutiveFails === 3) {
+            void notifyOwnerAlert('vlm_fail_3', '自主陪伴视觉推理连续 3 次异常，已保持安全待命，请稍候检查本地模型。');
+          }
+          await new Promise((resolve) => setTimeout(resolve, 450));
+        }
+      })();
+    }
+
+    ctx.addRoute('POST', '/api/see/play/start', async (req, res) => {
+      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      const guard = guardSeeControlAction('start', body, { safetyPaused: body.safetyPaused === true });
+      if (!guard.ok) {
+        ctx.json(res, 409, { ok: false, error: guard.error });
+        return;
+      }
+      const r = await companion.startPlay({
+        hwnd: Number(body.hwnd || 0),
+        title: typeof body.title === 'string' ? body.title : undefined,
+        exeName: typeof body.exeName === 'string' ? body.exeName : undefined,
+        backend: typeof body.backend === 'string' && body.backend.trim() ? body.backend.trim() : undefined,
+        mouseMode: body.mouseMode === 'rel' ? 'rel' : 'abs',
+        inputDriver:
+          body.inputDriver === 'sendinput' ? 'sendinput'
+          : body.inputDriver === 'adb' ? 'adb'
+          : body.inputDriver === 'vigem' ? 'vigem'
+          : 'dual_bg',
+      });
+      if (r.ok && r.epoch) {
+        void startCompanionLoop(r.epoch);
+      }
+      ctx.json(res, r.status, r);
+    }, { readOnly: false, timeoutMs: 8000 });
+
+    // Lumine2 阶段2实时操作小脑融合控制核（与 companion / emergency-stop 原子联动）
+    const lumine = createLumineController({
+      onEmergencyStop: async (reason) => {
+        stopCompanionLoop();
+        await companion.emergencyStop(reason);
+      },
+      onPauseSidecar: async () => {
+        stopCompanionLoop();
+        await companion.stopPlay('watching');
+      },
+      onPublishVivianSlice: async (slice) => {
+        try {
+          await bridgeApi('/api/watch/blackboard-event', {
+            method: 'POST',
+            body: JSON.stringify({ kind: 'lumine_owner_slice', ...slice }),
+            timeoutMs: 4000,
+          });
+        } catch {
+          /* 桥离线时不阻断小脑控制核 */
+        }
+      },
+    });
+
+    ctx.addRoute('GET', '/api/see/lumine/status', async (_req, res) => {
+      ctx.json(res, 200, lumine.getStatus());
+    }, { readOnly: true, timeoutMs: 4000 });
+
+    ctx.addRoute('GET', '/api/see/lumine/slices', async (_req, res, query) => {
+      const rawSeq = query?.get?.('sinceSeq');
+      const sinceSeq = rawSeq != null && rawSeq !== '' && Number.isFinite(Number(rawSeq)) ? Number(rawSeq) : undefined;
+      const slice = lumine.drainVivianContextSlices(sinceSeq);
+      ctx.json(res, 200, { ok: true, slice });
+    }, { readOnly: true, timeoutMs: 4000 });
+
+    ctx.addRoute('GET', '/api/see/lumine/stream', async (req, res) => {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+      });
+      const writeEv = (type: string, payload: unknown) => {
+        try {
+          res.write(`event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`);
+        } catch {
+          /* 连接已关闭 */
+        }
+      };
+      writeEv('status', lumine.getStatus());
+      const unsub = lumine.subscribe((ev) => writeEv(ev.type, ev.payload));
+      const hb = setInterval(() => {
+        try { res.write(': ping\n\n'); } catch { /* ignore */ }
+      }, 15_000);
+      req.on('close', () => {
+        clearInterval(hb);
+        unsub();
+      });
+    }, { readOnly: true, timeoutMs: 0 });
+
+    ctx.addRoute('POST', '/api/see/lumine/mode', async (req, res) => {
+      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      const r = await lumine.setMode(body.mode, {
+        reason: typeof body.reason === 'string' ? body.reason : 'ui_mode_switch',
+        lockWindow: body.lockWindow as { hwnd?: number; title?: string; exeName?: string } | null | undefined,
+      });
+      ctx.json(res, r.status, r);
+    }, { readOnly: false, timeoutMs: 6000 });
+
+    ctx.addRoute('POST', '/api/see/lumine/whitelist', async (req, res) => {
+      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      const snap = lumine.updateWhitelist(body.whitelist, body.lockWindow);
+      ctx.json(res, 200, { ok: true, snapshot: snap });
+    }, { readOnly: false, timeoutMs: 4000 });
+
+    ctx.addRoute('POST', '/api/see/lumine/confirm', async (req, res) => {
+      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      const id = String(body.id || '').trim();
+      const approved = body.approved === true;
+      const r = lumine.confirmPendingAction(id, approved);
+      ctx.json(res, r.ok ? 200 : 404, r);
+    }, { readOnly: false, timeoutMs: 4000 });
+
+    ctx.addRoute('POST', '/api/see/lumine/telemetry', async (req, res) => {
+      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      if (body.telemetry) {
+        lumine.updateTelemetry(body.telemetry as DualGpuSnapshot, {
+          resident8085State: typeof body.resident8085State === 'string'
+            ? (body.resident8085State as 'running' | 'paused' | 'resuming' | 'degraded')
+            : undefined,
+        });
+      }
+      if (body.activeWindow) {
+        await lumine.onActiveWindowChanged(body.activeWindow);
+      }
+      let eventResult: unknown = null;
+      if (body.event && typeof body.event === 'object') {
+        eventResult = await lumine.ingestRawEvent(body.event as LumineRawEvent);
+      }
+      ctx.json(res, 200, { ok: true, eventResult, snapshot: lumine.getStatus() });
+    }, { readOnly: false, timeoutMs: 6000 });
+
+    ctx.addRoute('POST', '/api/see/lumine/emergency-stop', async (req, res) => {
+      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'lumine_ui_estop';
+      const snap = await lumine.emergencyStop(reason);
+      ctx.json(res, 200, { ok: true, snapshot: snap });
+    }, { readOnly: false, timeoutMs: 4000 });
+
+    ctx.addRoute('POST', '/api/see/play/stop', async (req, res) => {
+      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      const targetState = body.targetState === 'watching' ? 'watching' : 'idle';
+      stopCompanionLoop();
+      await lumine.setMode('watch_only', { reason: 'play_stop' });
+      const r = await companion.stopPlay(targetState);
+      ctx.json(res, 200, r);
+    }, { readOnly: false, timeoutMs: 8000 });
+
+    ctx.addRoute('POST', '/api/see/play/resume', async (req, res) => {
+      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      const guard = guardSeeControlAction('start', body, { safetyPaused: body.safetyPaused === true });
+      if (!guard.ok) {
+        ctx.json(res, 409, { ok: false, error: guard.error });
+        return;
+      }
+      const r = await companion.resumePlay();
+      if (r.ok && r.epoch) {
+        void startCompanionLoop(r.epoch);
+      }
+      ctx.json(res, r.status, r);
+    }, { readOnly: false, timeoutMs: 8000 });
+
+    ctx.addRoute('POST', '/api/see/emergency-stop', async (req, res) => {
+      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      guardSeeControlAction('stop', body, { safetyPaused: true });
+      const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'ui_emergency_stop';
+      await lumine.emergencyStop(reason);
+      const r = await companion.emergencyStop(reason);
+      ctx.json(res, 200, r);
+    }, { readOnly: false, timeoutMs: 4000 });
+
+    ctx.addRoute('POST', '/api/see/estop-reset', async (_req, res) => {
+      lumine.resetEmergencyStop();
+      const r = await companion.resetEmergencyStop();
+      ctx.json(res, 200, r);
+    }, { readOnly: false, timeoutMs: 4000 });
+
+    // 本机通用模型桌面操控（desktop_control）统一挂载进自动陪伴页：只读状态 + 动作闸热开关
+    ctx.addRoute('GET', '/api/see/desktop-status', async (_req, res) => {
+      try {
+        const [desk, cfgData] = await Promise.all([
+          bridgeApi<Record<string, unknown>>('/api/desktop/status', { timeoutMs: 8000 }),
+          bridgeApi<Record<string, unknown>>('/api/socialV2/config', { timeoutMs: 5000 }).catch(() => null),
+        ]);
+        const gate = (cfgData && typeof cfgData === 'object' && cfgData.config && typeof cfgData.config === 'object')
+          ? ((cfgData.config as Record<string, unknown>).actionGate as Record<string, unknown> | undefined)
+          : undefined;
+        const gateEnabled = gate?.enabled === true;
+        const allowDesktop = gate?.allowDesktop !== false;
+        ctx.json(res, 200, {
+          ok: true,
+          desktop: desk?.desktop ?? null,
+          limits: desk?.limits ?? null,
+          tracker: desk?.tracker ?? null,
+          gateEnabled,
+          allowDesktop,
+          dedicatedModelNote: desk?.dedicatedModelNote ?? null,
+        });
+      } catch (err) {
+        const reason = classifyBridgeError(err);
+        ctx.json(res, 200, { ok: false, desktop: null, tracker: null, allowDesktop: false, error: reason.detail });
+      }
+    }, { readOnly: true, timeoutMs: 10000 });
+
+    ctx.addRoute('POST', '/api/see/desktop-gate', async (req, res) => {
+      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      const allowDesktop = body.allowDesktop === true;
+      try {
+        const cfgData = await bridgeApi<Record<string, unknown>>('/api/socialV2/config', { timeoutMs: 5000 }).catch(() => null);
+        const curGate = (cfgData && typeof cfgData === 'object' && cfgData.config && typeof cfgData.config === 'object')
+          ? (((cfgData.config as Record<string, unknown>).actionGate as Record<string, unknown> | undefined) ?? {})
+          : {};
+        const nextGate = { ...curGate, enabled: allowDesktop ? curGate.enabled === true : true, allowDesktop };
+        await bridgeApi<Record<string, unknown>>('/api/socialV2/config', {
+          method: 'POST',
+          body: { actionGate: nextGate },
+          timeoutMs: 6000,
+        });
+        ctx.json(res, 200, { ok: true, allowDesktop, gateEnabled: nextGate.enabled });
+      } catch (err) {
+        const reason = classifyBridgeError(err);
+        ctx.json(res, 502, { ok: false, error: reason.detail });
+      }
+    }, { readOnly: false, timeoutMs: 8000 });
+  }
+};

@@ -1,0 +1,12 @@
+{
+  "service": {
+    "port": 3220,
+    "bind": "127.0.0.1",
+    "healthPath": "/",
+    "startCmd": ["bin", "start.bat"],
+    "stopCmd": ["bin", "stop.bat"],
+    "pidFileRel": "logs/service.pid"
+  },
+  "capabilities": ["start", "stop", "restart", "health", "surface"],
+  "surface": { "mode": "iframe", "url": "http://127.0.0.1:3220/" }
+}

@@ -1,0 +1,62 @@
+{
+  "contract": "v1",
+  "id": "settings",
+  "name": "设置",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "new",
+  "stage": "now",
+  "order": 11,
+  "icon": "gear",
+  "description": "运行信息 · 接口 · 开关 · 诊断",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "legacy:proxy:get",
+    "ui:render",
+    "api:register:post"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/selfcheck",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/version",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/version/check",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "set-save",
+      "family": "settings",
+      "label": "保存",
+      "path": "/api/settings",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "set-reset",
+      "family": "settings",
+      "label": "恢复默认",
+      "path": "/api/settings",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "always",
+      "multi": "single"
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

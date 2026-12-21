@@ -1,0 +1,564 @@
+// chat · 与 VIVIAN 直接对话（console:owner 面板会话）+ 线上/本地模型切换。
+//
+// 分层：本插件只做「同机转发 + 形状归一」，会话内容、命令解析、DSH 投递全在桥侧
+// （qq-bridge `/api/direct-chat`）。下游未就绪时 GET state 仍返回带完整默认字段的 200，
+// 前端不会白屏；写接口如实回 downstream_unavailable，不假装成功。
+//
+// 安全边界：
+//  - 桥地址固定本机回环 3100，不接受请求体里的 URL；
+//  - 控制台令牌只在服务端读取（qq-bridge/config.json → consoleToken，回退 state/console-token），
+//    只作为出站请求头 x-console-token 使用，绝不进响应体、日志或前端；
+//  - 请求体上限 32KB，文本长度 4000 字（与桥侧口径一致）。
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { BRIDGE_CONFIG } from '../../server/config.ts';
+import { probeTcp } from '../../server/probe.ts';
+
+export const pageMeta = { title: '对话', sub: 'VIVIAN 直聊 · 模型切换与会话命令', icon: 'terminal', stage: 'now', featureIds: [] };
+
+/* ------------------------------------------------------------------ */
+/* 常量                                                                */
+/* ------------------------------------------------------------------ */
+
+const BRIDGE_HOST = '127.0.0.1';
+const BRIDGE_PORT = 3100;
+const BRIDGE_BASE = `http://${BRIDGE_HOST}:${BRIDGE_PORT}`;
+const LMC_PORT = 8080;
+const DSH_FALLBACK_PORT = 3220;
+const DEFAULT_KEY = 'console:owner';
+const PROBE_TIMEOUT_MS = 800;
+const HTTP_TIMEOUT_MS = 8000;
+const SEND_TIMEOUT_MS = 60_000;
+const MAX_BODY_BYTES = 12 * 1024 * 1024;
+const MAX_TEXT_CHARS = 4000;
+const MAX_ATTACHMENTS = 6;
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+const SAFE_NAME_RE = /[^A-Za-z0-9._\u4e00-\u9fa5-]+/g;
+const TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+const COMMANDS = [
+  '/model',
+  '/model cloud',
+  '/model local',
+  '/model se local',
+  '/model se cloud',
+  '/new',
+  '/status',
+  '/silent',
+  '/active',
+];
+
+/* ------------------------------------------------------------------ */
+/* 类型                                                                */
+/* ------------------------------------------------------------------ */
+
+type JsonObject = Record<string, unknown>;
+
+type Ctx = {
+  id: string;
+  pluginDir: string;
+  addRoute: (
+    method: 'GET' | 'POST',
+    path: string,
+    handler: (req: IncomingMessage, res: ServerResponse, query: URLSearchParams) => Promise<void> | void,
+    opts: Record<string, unknown>,
+  ) => void;
+  json: (res: ServerResponse, status: number, body: unknown) => void;
+  log: (level: 'info' | 'warn' | 'error', msg: string) => void;
+};
+
+type HttpResult = { ok: boolean; status: number; body: unknown };
+
+type ChatMessage = {
+  id: string | null;
+  seq: number | null;
+  role: 'user' | 'assistant' | 'system';
+  speaker: 'owner' | 'vivian' | 'system-fact';
+  channel: 'chat' | 'watch';
+  text: string;
+  at: string | null;
+};
+
+/* ------------------------------------------------------------------ */
+/* 小工具                                                              */
+/* ------------------------------------------------------------------ */
+
+function asObject(v: unknown): JsonObject {
+  return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as JsonObject) : {};
+}
+
+function optString(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+function readJsonFile(file: string): JsonObject {
+  try {
+    if (!existsSync(file)) return {};
+    const raw = readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+    return asObject(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+/** 与 server/routes/gate.ts 同口径：配置优先，回退 qq-bridge/state/console-token。 */
+function readConsoleToken(cfg: JsonObject): string {
+  const configured = optString(cfg.consoleToken);
+  if (TOKEN_RE.test(configured)) return configured;
+  try {
+    const fallback = join(dirname(BRIDGE_CONFIG), 'state', 'console-token');
+    if (!existsSync(fallback)) return '';
+    const value = readFileSync(fallback, 'utf8').trim();
+    return TOKEN_RE.test(value) ? value : '';
+  } catch {
+    return '';
+  }
+}
+
+/** 桥侧 dsh 配置：端口从 baseUrl 解析，缺省 3220；模型字段用于下游不可达时的兜底展示。 */
+function readDshConfig(cfg: JsonObject): JsonObject {
+  return asObject(cfg.dsh);
+}
+
+function dshPortOf(dsh: JsonObject): number {
+  const baseUrl = optString(dsh.baseUrl);
+  if (baseUrl !== '') {
+    try {
+      const parsed = new URL(baseUrl);
+      const port = Number(parsed.port);
+      if (Number.isInteger(port) && port > 0 && port < 65536) return port;
+    } catch {
+      /* 非法 baseUrl 回落默认端口 */
+    }
+  }
+  return DSH_FALLBACK_PORT;
+}
+
+function bridgeHeaders(token: string): Record<string, string> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (token !== '') headers['x-console-token'] = token;
+  return headers;
+}
+
+/** 带超时的同机回环请求；网络失败 / 超时一律回 null，不抛。 */
+async function httpJson(url: string, init: RequestInit, timeoutMs: number): Promise<HttpResult | null> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { ...init, signal: ctl.signal });
+    const text = await resp.text();
+    let body: unknown = null;
+    if (text !== '') {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = text.slice(0, 400);
+      }
+    }
+    return { ok: resp.ok, status: resp.status, body };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 解析会话来源 key：只认 console:owner / console:watch；缺失、空串或任何其它值
+ * 一律回落到 DEFAULT_KEY（console:owner），不抛 400，保证旧调用方零变化。
+ */
+function resolveChatKey(raw: unknown): string {
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  return value === 'console:owner' || value === 'console:watch' ? value : DEFAULT_KEY;
+}
+
+function normalizeMessages(raw: unknown, key: string = DEFAULT_KEY): ChatMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChatMessage[] = [];
+  for (const item of raw) {
+    const msg = asObject(item);
+    const text = typeof msg.text === 'string' ? msg.text : '';
+    if (text.trim() === '') continue;
+    const roleRaw = optString(msg.role);
+    const role: ChatMessage['role'] =
+      roleRaw === 'user' || roleRaw === 'assistant' || roleRaw === 'system' ? roleRaw : 'system';
+
+    // channel 推断顺序：① 条目自带 channel → ② via==='watch' → ③ 按 key 回退（KN-239）。
+    const channelRaw = optString(msg.channel);
+    const viaRaw = optString(msg.via);
+    const channel: ChatMessage['channel'] =
+      channelRaw === 'watch' || channelRaw === 'chat'
+        ? channelRaw
+        : viaRaw === 'watch'
+          ? 'watch'
+          : key === 'console:watch'
+            ? 'watch'
+            : 'chat';
+
+    // speaker：先取自带合法值，再按 role 推断。
+    const speakerRaw = optString(msg.speaker);
+    const speaker: ChatMessage['speaker'] =
+      speakerRaw === 'owner' || speakerRaw === 'vivian' || speakerRaw === 'system-fact'
+        ? speakerRaw
+        : role === 'user'
+          ? 'owner'
+          : role === 'assistant'
+            ? 'vivian'
+            : 'system-fact';
+
+    out.push({
+      id: typeof msg.id === 'string' && msg.id !== '' ? msg.id : null,
+      seq: typeof msg.seq === 'number' && Number.isFinite(msg.seq) ? msg.seq : null,
+      role,
+      speaker,
+      channel,
+      text,
+      at: typeof msg.at === 'string' && msg.at !== '' ? msg.at : null,
+    });
+  }
+  return out;
+}
+
+function normalizeModel(raw: unknown, dsh: JsonObject): JsonObject {
+  const src = asObject(raw);
+  const provider = optString(src.provider) || optString(dsh.provider) || 'deepseek-official';
+  const model = optString(src.model) || optString(dsh.model) || 'deepseek-flash';
+  const lmcModels = Array.isArray(src.lmcModels)
+    ? src.lmcModels.filter((m): m is string => typeof m === 'string' && m.trim() !== '')
+    : [];
+  const lmcActiveModel = optString(src.lmcActiveModel) || null;
+  return {
+    provider,
+    model,
+    reasoningEffort: optString(src.reasoningEffort) || optString(dsh.reasoningEffort) || 'medium',
+    localModel: lmcActiveModel || optString(src.localModel) || optString(dsh.localModel) || 'LMC CHAT',
+    cloudModel: optString(src.cloudModel) || optString(dsh.fallbackModel) || 'deepseek-flash',
+    override: src.override ?? null,
+    usingFallback: src.usingFallback === true,
+    lmcModels,
+    lmcActiveModel,
+  };
+}
+
+function saveUploadedAttachments(rawList: unknown): string[] {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  const uploadDir = join(dirname(BRIDGE_CONFIG), 'state', 'direct-chat-uploads');
+  mkdirSync(uploadDir, { recursive: true });
+  const notes: string[] = [];
+  const slice = rawList.slice(0, MAX_ATTACHMENTS);
+  for (let i = 0; i < slice.length; i++) {
+    const item = asObject(slice[i]);
+    const rawName = optString(item.name) || `file-${i + 1}`;
+    const cleanName = basename(rawName).replace(SAFE_NAME_RE, '_').slice(0, 80) || `file-${i + 1}`;
+    const directPath = optString(item.path);
+    const b64 = optString(item.dataBase64);
+    if (b64 !== '') {
+      const buf = Buffer.from(b64, 'base64');
+      if (buf.length === 0 || buf.length > MAX_ATTACHMENT_BYTES) continue;
+      const savedPath = join(uploadDir, `${Date.now()}-${i}-${cleanName}`).replace(/\\/g, '/');
+      writeFileSync(savedPath, buf);
+      notes.push(`[附件: ${cleanName} · 路径: ${savedPath}]`);
+    } else if (directPath !== '') {
+      notes.push(`[附件: ${cleanName} · 路径: ${directPath.replace(/\\/g, '/')}]`);
+    }
+  }
+  return notes;
+}
+
+/** 读请求体并解析成对象；超过上限或非对象一律抛（调用方回 400 bad_json）。 */
+async function readJsonObject(req: IncomingMessage, maxBytes: number): Promise<JsonObject> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  await new Promise<void>((resolve, reject) => {
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('body_too_large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve());
+    req.on('error', (err) => reject(err));
+  });
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (raw === '') return {};
+  const parsed = JSON.parse(raw) as unknown;
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('body_not_object');
+  }
+  return parsed as JsonObject;
+}
+
+/* ------------------------------------------------------------------ */
+/* 注册                                                               */
+/* ------------------------------------------------------------------ */
+
+export default {
+  register(ctx: Ctx) {
+    /* --- GET /api/chat/state --------------------------------------- */
+
+    ctx.addRoute(
+      'GET',
+      '/api/chat/state',
+      async (_req: IncomingMessage, res: ServerResponse, query: URLSearchParams) => {
+        const cfg = readJsonFile(BRIDGE_CONFIG);
+        const dsh = readDshConfig(cfg);
+        const dshPort = dshPortOf(dsh);
+        const token = readConsoleToken(cfg);
+        const key = resolveChatKey(query ? query.get('key') : null);
+
+        const [bridgeProbe, lmcProbe, dshProbe] = await Promise.all([
+          probeTcp(BRIDGE_HOST, BRIDGE_PORT, PROBE_TIMEOUT_MS),
+          probeTcp(BRIDGE_HOST, LMC_PORT, PROBE_TIMEOUT_MS),
+          probeTcp(BRIDGE_HOST, dshPort, PROBE_TIMEOUT_MS),
+        ]);
+
+        let payload: JsonObject | null = null;
+        let catalog: JsonObject | null = null;
+        if (bridgeProbe.up) {
+          const [chatRes, catalogRes] = await Promise.all([
+            httpJson(
+              BRIDGE_BASE + '/api/direct-chat?key=' + encodeURIComponent(key),
+              { method: 'GET', headers: bridgeHeaders(token) },
+              HTTP_TIMEOUT_MS,
+            ),
+            httpJson(
+              BRIDGE_BASE + '/api/dsh/model',
+              { method: 'GET', headers: bridgeHeaders(token) },
+              HTTP_TIMEOUT_MS,
+            ),
+          ]);
+          if (chatRes && chatRes.ok) payload = asObject(chatRes.body);
+          if (catalogRes && catalogRes.ok) catalog = asObject(catalogRes.body);
+        }
+
+        const down = payload ?? {};
+        const downModel = payload && payload.model !== undefined ? payload.model : catalog;
+        const model = normalizeModel(downModel, dsh);
+
+        ctx.json(res, 200, {
+          ok: true,
+          bridgeOnline: bridgeProbe.up === true,
+          key,
+          sessionId: typeof down.sessionId === 'string' && down.sessionId !== '' ? down.sessionId : null,
+          dshReady:
+            typeof down.dshReady === 'boolean' ? down.dshReady : dshProbe.up === true && optString(model.model) !== '',
+          dshUp: dshProbe.up === true,
+          lmcUp: lmcProbe.up === true,
+          busy: down.busy === true,
+          role: typeof down.role === 'string' && down.role !== '' ? down.role : null,
+          model,
+          messages: normalizeMessages(down.messages, key),
+          commands: Array.isArray(down.commands)
+            ? down.commands.filter((c): c is string => typeof c === 'string' && c !== '')
+            : COMMANDS.slice(),
+        });
+      },
+      { readOnly: true, timeoutMs: 12_000 },
+    );
+
+    /* --- POST /api/chat/send --------------------------------------- */
+
+    ctx.addRoute(
+      'POST',
+      '/api/chat/send',
+      async (req: IncomingMessage, res: ServerResponse) => {
+        let body: JsonObject;
+        try {
+          body = await readJsonObject(req, MAX_BODY_BYTES);
+        } catch {
+          ctx.json(res, 400, { ok: false, error: 'bad_json' });
+          return;
+        }
+
+        const clear = body.action === 'clear';
+        const rawText = typeof body.text === 'string' ? body.text.trim() : '';
+        const attachmentNotes = clear ? [] : saveUploadedAttachments(body.attachments);
+        const text = attachmentNotes.length > 0
+          ? (rawText !== '' ? `${rawText}\n${attachmentNotes.join('\n')}` : `${attachmentNotes.join('\n')}\n请查看上述文件。`)
+          : rawText;
+        if (!clear && text === '') {
+          ctx.json(res, 400, { ok: false, error: 'text_empty' });
+          return;
+        }
+        if (text.length > MAX_TEXT_CHARS) {
+          ctx.json(res, 400, { ok: false, error: 'text_too_long', max: MAX_TEXT_CHARS });
+          return;
+        }
+
+        const cfg = readJsonFile(BRIDGE_CONFIG);
+        const token = readConsoleToken(cfg);
+        const chatKey = resolveChatKey(body.key);
+        const outbound = clear ? { action: 'clear', key: chatKey } : { text, key: chatKey };
+
+        const sent = await httpJson(
+          BRIDGE_BASE + '/api/direct-chat',
+          { method: 'POST', headers: bridgeHeaders(token), body: JSON.stringify(outbound) },
+          SEND_TIMEOUT_MS,
+        );
+
+        if (sent === null) {
+          ctx.json(res, 503, {
+            ok: false,
+            error: 'downstream_unavailable',
+            detail: 'bridge_unreachable',
+            hint: '确认 QQ 桥（127.0.0.1:3100）在跑；桥未就绪时消息不会入队',
+          });
+          return;
+        }
+
+        const payload = asObject(sent.body);
+        if (sent.status === 404 || sent.status === 405) {
+          // 跑着的桥早于面板对话上线：接口不存在 ≠ 业务拒绝，按「下游未就绪」回，别透传 404。
+          ctx.json(res, 503, {
+            ok: false,
+            error: 'downstream_unavailable',
+            detail: 'direct-chat_missing',
+            hint: '桥进程未包含 /api/direct-chat；重启桥加载新版本后自动恢复',
+          });
+          return;
+        }
+        if (!sent.ok || payload.ok === false) {
+          ctx.json(res, sent.status >= 400 ? sent.status : 502, {
+            ok: false,
+            error: 'downstream_error',
+            detail: typeof payload.error === 'string' ? payload.error : 'HTTP ' + String(sent.status),
+            status: sent.status,
+          });
+          return;
+        }
+
+        ctx.json(res, 200, {
+          ok: true,
+          kind: typeof payload.kind === 'string' ? payload.kind : null,
+          reply: typeof payload.reply === 'string' ? payload.reply : null,
+          queued: payload.queued === true,
+          sessionId: typeof payload.sessionId === 'string' && payload.sessionId !== '' ? payload.sessionId : null,
+          key: chatKey,
+          messages: normalizeMessages(payload.messages, chatKey),
+        });
+      },
+      { readOnly: false, timeoutMs: 65_000 },
+    );
+
+    /* --- POST /api/chat/model -------------------------------------- */
+
+    ctx.addRoute(
+      'POST',
+      '/api/chat/model',
+      async (req: IncomingMessage, res: ServerResponse) => {
+        let body: JsonObject;
+        try {
+          body = await readJsonObject(req, MAX_BODY_BYTES);
+        } catch {
+          ctx.json(res, 400, { ok: false, error: 'bad_json' });
+          return;
+        }
+
+        const target = typeof body.target === 'string' ? body.target.trim() : '';
+        const scopeRaw = typeof body.scope === 'string' ? body.scope.trim() : 'global';
+        const scope = scopeRaw === 'session' ? 'session' : 'global';
+        const key = typeof body.key === 'string' && body.key.trim() !== '' ? body.key.trim() : DEFAULT_KEY;
+        const effort = typeof body.reasoningEffort === 'string' ? body.reasoningEffort.trim() : '';
+
+        if (target === '' && effort === '') {
+          ctx.json(res, 400, { ok: false, error: 'target_or_effort_required' });
+          return;
+        }
+        if (target !== '' && target.length > 200) {
+          ctx.json(res, 400, { ok: false, error: 'target_too_long' });
+          return;
+        }
+        if (effort !== '' && !['low', 'medium', 'high', 'max'].includes(effort)) {
+          ctx.json(res, 400, { ok: false, error: 'effort_invalid', allowed: ['low', 'medium', 'high', 'max'] });
+          return;
+        }
+
+        const cfg = readJsonFile(BRIDGE_CONFIG);
+        const token = readConsoleToken(cfg);
+        const headers = bridgeHeaders(token);
+
+        const applied = await httpJson(
+          BRIDGE_BASE + '/api/dsh/model',
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ target: target || undefined, scope, key, reasoningEffort: effort || undefined }),
+          },
+          HTTP_TIMEOUT_MS,
+        );
+
+        if (applied && applied.ok) {
+          const payload = asObject(applied.body);
+          ctx.json(res, 200, {
+            ok: true,
+            source: 'dsh/model',
+            scope,
+            message: typeof payload.message === 'string' ? payload.message : null,
+            model: normalizeModel(payload, readDshConfig(cfg)),
+          });
+          return;
+        }
+
+        // 兼容旧桥：/api/dsh/model 尚未上线（404/405）时，思考强度回退到 /api/dsh/effort。
+        const modelMissing = applied === null || applied.status === 404 || applied.status === 405;
+        if (modelMissing && effort !== '') {
+          const fallback = await httpJson(
+            BRIDGE_BASE + '/api/dsh/effort',
+            { method: 'POST', headers, body: JSON.stringify({ reasoningEffort: effort }) },
+            HTTP_TIMEOUT_MS,
+          );
+          if (fallback && fallback.ok) {
+            ctx.json(res, 200, {
+              ok: true,
+              source: 'dsh/effort',
+              scope,
+              message: '思考强度 → ' + effort,
+              model: normalizeModel({ reasoningEffort: effort }, readDshConfig(cfg)),
+            });
+            return;
+          }
+          ctx.json(res, 503, {
+            ok: false,
+            error: 'downstream_unavailable',
+            detail: 'dsh/effort ' + (fallback === null ? 'unreachable' : 'HTTP ' + String(fallback.status)),
+          });
+          return;
+        }
+
+        if (applied === null) {
+          ctx.json(res, 503, {
+            ok: false,
+            error: 'downstream_unavailable',
+            detail: 'bridge_unreachable',
+            hint: '确认 QQ 桥（127.0.0.1:3100）在跑',
+          });
+          return;
+        }
+
+        if (modelMissing) {
+          ctx.json(res, 503, {
+            ok: false,
+            error: 'downstream_unavailable',
+            detail: 'dsh/model_missing',
+            hint: '桥进程未包含 POST /api/dsh/model；重启桥加载新版本后自动恢复',
+          });
+          return;
+        }
+
+        const payload = asObject(applied.body);
+        ctx.json(res, applied.status >= 400 ? applied.status : 502, {
+          ok: false,
+          error: 'downstream_error',
+          detail: typeof payload.error === 'string' ? payload.error : 'HTTP ' + String(applied.status),
+          status: applied.status,
+        });
+      },
+      { readOnly: false, timeoutMs: 20_000 },
+    );
+  },
+};

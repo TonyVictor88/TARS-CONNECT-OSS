@@ -1,0 +1,144 @@
+# ============================================================================
+# TARS-ANYWHERE · 手机 DSH MCP 接入片段（W36-2 模板，零密钥）
+#
+# 落点：/sdcard/stg/mcp/mcp-entry.yml
+# 用法：这是**片段**。把 `insert:` 这段并进手机 DSH profile 的 cordis.patch.yml
+#       （顶层是数组，条目里 `- insert:` 后跟要挂的插件行），或按你手机上的
+#       mcp-entry.yml 加载器要求整段引用。合并前先备份原文件。
+#
+# 为什么改挂 dsh-app-phone：
+#   PC 版 mcp-entry.yml 里挂的是 `mcp-snowluma-safe.js` —— 它强依赖 PC 上的
+#   SnowLuma / OneBot 网关（ws://127.0.0.1:3001）和 PC 绝对路径（E:\qq-agent\...）。
+#   手机 PRoot 里这两样都不存在，spawn 必然失败，还会在会话启动时留一条红字。
+#   手机上真正可用的是「手机能力桥 dsh-app-phone」（:3120，系统 App 提供），
+#   系统通讯则走本地 HTTP 桥（:3100 / :3210，见第 2 节）。
+#
+# 安全：本文件**不含任何令牌**。需要令牌的一律由设备本地文件提供
+#       （/sdcard/PhoneAgent/bridge.token），不要在这里写明文。
+# ============================================================================
+
+# ---------------------------------------------------------------------------
+# 0) 迁移：先删掉遗留的 SnowLuma MCP 条目（PC 专用）
+# ---------------------------------------------------------------------------
+# 在旧 mcp-entry.yml / cordis.patch.yml 里找到下面这条并**删除**（或加 disabled: true）：
+#
+#   - id: mcp-snowluma
+#     name: '@deepseek-ai/dsh-mcp-client'
+#     config:
+#       serverName: snowluma
+#       transport: stdio
+#       command: '<PC 上的 node.exe 绝对路径>'
+#       args: ['<PC 绝对路径>/qq-bridge/src/mcp-snowluma-safe.js']
+#
+# 只删这一条；`mcp-snowluma-host` / `mcp-web-search-safe` 同理（都指向 PC 路径）。
+# 包内仍保留 bridge/src/mcp-snowluma-safe.js 文件本身，是为了让「没改全的 import」
+# 不至于直接报错 —— 但**不要**在手机上把它挂成 MCP server。
+
+# ---------------------------------------------------------------------------
+# 1) 手机能力桥 dsh-app-phone（:3120）
+# ---------------------------------------------------------------------------
+# 说明：dsh-app-phone 是手机上的系统能力桥（HTTP，默认 127.0.0.1:3120），
+#       提供截屏 / 点按 / 输入 / 打开 App 等能力；与 TARS-CONNECT 的
+#       TARS_PHONE_BRIDGE_URL 指向同一端点。
+#
+# ⚠️ 挂载前先验证它是否真的提供 MCP（HTTP）端点（不同版本可能只开 REST）：
+#
+#   curl -s -m 2 http://127.0.0.1:3120/api/health
+#       # 200 或 401 都算「在线」；连接被拒 = 能力桥没跑
+#   curl -s -m 2 -X POST http://127.0.0.1:3120/mcp \
+#        -H 'content-type: application/json' \
+#        -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+#       # 返回 JSON-RPC initialize 结果 = 可以按下面的 transport: http 挂
+#       # 返回 404 = 该版本只开放 REST：**不要挂这一条**，按第 2 节直接用 HTTP 调，
+#       #          不要为了「挂上」去伪造一个不存在的脚本路径。
+#
+# 令牌：本片段不写令牌。若能力桥要求鉴权，由 dsh-app-phone 自己读取
+#       /sdcard/PhoneAgent/bridge.token；不要把令牌写进 YAML、argv 或日志。
+
+- insert:
+    - id: mcp-app-phone
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: dsh-app-phone
+        transport: http
+        url: 'http://127.0.0.1:3120/mcp'
+        toolCallTimeoutMs: 120000
+
+# 若上面的 /mcp 探活返回 404（只开 REST），把上面整段删掉，改用第 2 节的 HTTP 能力表。
+# 若你的 DSH 版本只支持 stdio 传输、又确实需要本地 MCP：
+#   包内 bridge/src/mcp-host-server.js 是**真实存在**的 stdio MCP server（snowluma/tts 状态），
+#   但它需要 bridge/node_modules（@modelcontextprotocol/sdk、zod）。模板如下（按需取消注释，
+#   并把 __PACK_ROOT__ 换成实际包根，例如 /sdcard/stg/vivian-connect-v2）：
+#
+# - insert:
+#     - id: mcp-comm-host
+#       name: '@deepseek-ai/dsh-mcp-client'
+#       config:
+#         serverName: tars-comm-host
+#         transport: stdio
+#         command: 'node'
+#         args: ['__PACK_ROOT__/bridge/src/mcp-host-server.js']
+#         toolCallTimeoutMs: 120000
+
+# ---------------------------------------------------------------------------
+# 2) 通用系统通讯桥能力表（本地 HTTP，agent 直接调用即可，无需 MCP 挂载）
+# ---------------------------------------------------------------------------
+# 2.1 系统通讯桥 qq-bridge（:3100）
+#     GET  /api/health                      探活
+#     GET  /api/selfcheck                   自检（配置/令牌/桥文件/deploy）
+#     GET  /monitor                         只读监控面板（monitor.public=true 时局域网可看）
+#     POST /api/phone/inbound-comm          手机通知入站（AutoX notify-comm-agent 上报）
+#     GET  /api/phone/comm/outbox           桥 → 手机 的回复/动作队列
+#     POST /api/phone/comm/ack              手机执行回执
+#     POST /api/phone/brake                 急停（AutoX 音量键/悬浮按钮也会写本地 flag）
+#     GET  /api/android-qq/outbox           androidQq 出站队列（:3100 上；503=未启用）
+#     POST /api/socialV2/send-message       发消息（需 x-agent-token，由桥签发）
+#
+# 2.2 TARS-CONNECT 本体（:3210，TARS_PLATFORM=android）
+#     GET  /api/health                      探活 + 平台标识
+#     GET  /api/status                      服务/子进程状态
+#     GET  /api/overview                    总览（含 android 平台分支）
+#     GET  /api/handoff                     双端交接快照（深脱敏，不含令牌）
+#     POST /api/handoff                     交接动作（同源 + Content-Type + 令牌 + 动作白名单）
+#     POST /api/see                         陪看/看屏
+#     POST /api/low-power                   低功耗档位
+#
+# 2.3 协作端
+#     :3080  手机 DSH Web       —— 由 DSH 自己启动；TARS 侧 dsh.baseUrl 指向它
+#     :3120  dsh-app-phone      —— 系统 App；启动脚本只探活，不代拉起
+#     :3100  通讯桥             —— scripts/start-android-connect.sh start 拉起
+#     :3210  TARS-CONNECT       —— 同上
+#
+# 2.4 手机自学习与操控能力（:3100 桥，全部 JSON；令牌走本地文件，不写进本片段）
+#     统一约定：写请求必须带 `content-type: application/json`；需要令牌时从
+#     /sdcard/PhoneAgent/bridge.token 读值放进 `x-console-token` 头，禁止写进 YAML/argv/日志。
+#
+#     GET  /api/phone/dump                  读当前界面元素树（语义节点：resId / desc / text / className）
+#     POST /api/phone/long-press            长按（{ index, durationMs } 或锚点；不接受裸像素坐标）
+#     POST /api/phone/swipe                 方向滑动（{ direction: up|down|left|right, durationMs }）
+#     GET  /api/phone/procedures?q=&appPkg= 过程库检索（返回 id / title / safetyLevel / version / 成功率摘要）
+#     POST /api/phone/procedure-run         0-LLM 回放（{ id, allowOutward? }；急停 → 租约 → 外发三道闸）
+#     POST /api/phone/procedure-save        保存/升级过程（{ procedure, note }；库内自动升版本，不覆盖历史）
+#     POST /api/phone/procedure-rollback    回退（{ id, version? }；省略 version 走「最近稳定版」自动回退）
+# 2.5 W48 自主日程队列与夜间闲时复盘（:3100 桥，均为一等能力；零大模型调用）
+#     GET  /api/phone/auto-tasks            队列快照（tasks / history / total / active；只读）
+#     POST /api/phone/auto-tasks            写请求：{ action: add|cancel|clearDone|runDue, task? , id?, brakeActive? }
+#                                           add 先过 validateAutoTaskInput；runDue 先看急停 flag，
+#                                           outward 默认严拦，仅 full_freedom + authorizedChannel=true 放行；
+#                                           写请求带 content-type: application/json + 令牌头
+#     GET  /api/phone/idle-review           最近复盘状态（冷却窗口 / 已复盘条目 / 候选摘要）
+#     POST /api/phone/idle-review           触发扫描或回执：{ action: scan|markReviewed, summary?, ok?, ids? }
+#                                           scan 只扫过程库生成回退/重修建议，不调模型；冷却期内不重复触发
+#     令牌与急停：令牌从 /sdcard/PhoneAgent/bridge.token 读；急停（brakeActive / /api/phone/brake）
+#     优先级最高，命中即整批硬拦，不执行任何任务、不写历史。
+#
+#     关于 brief：桥没有独立的 /api/phone/brief 路由。一屏速读有两种正规入口：
+#       · 过程步 `{ "action": "brief" }`（procedure-run 里 0-LLM 执行，返回 {ok,text}）；
+#       · `GET /api/phone/page-text`（只取当前页面文字，不抓元素树、不占看屏配额）。
+#     过程本体只允许语义锚点与白名单动作（open / click / type / press / wait / check / extract / brief / back），
+#     绝不允许写像素坐标 x/y —— 过程库校验会直接拒。
+
+# 调用约定：
+#   · 只连 127.0.0.1，不把上述端口暴露到 0.0.0.0；
+#   · 需要令牌的接口，令牌从 /sdcard/PhoneAgent/bridge.token 读，禁止写进提示词；
+#   · 写操作（发消息/改配置/急停复位）必须走已有闸门，不要绕过 actionGate / phone-freedom 红线。

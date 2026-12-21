@@ -1,0 +1,30 @@
+{
+  "contract": "v1",
+  "id": "console",
+  "name": "控制台",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "legacy",
+  "stage": "P1",
+  "order": 2,
+  "icon": "terminal",
+  "description": "日志流 · 三源筛选与清屏",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "legacy:proxy:get",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/logs",
+      "readOnly": true
+    }
+  ],
+  "actions": [],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

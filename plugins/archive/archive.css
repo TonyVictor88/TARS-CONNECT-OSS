@@ -1,0 +1,105 @@
+/* archive 插件 · 两档分组与回执样式。
+   由 ui.js 幂等注入 <link>；若样式表加载失败（非 200），ui.js 回退内联 <style>。
+   作用域一律 archive- 前缀，不污染全局样式表。 */
+
+.archive-group {
+  margin: 12px 0 4px;
+}
+
+.archive-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.archive-group-title {
+  font-weight: 600;
+}
+
+.archive-group-count {
+  opacity: 0.6;
+  font-size: 12px;
+}
+
+.archive-group-legacy .archive-group-title {
+  color: var(--warn);
+}
+
+.archive-reject-note {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--bad);
+}
+
+/* W93：存档占用刻度与共享 meter 结构同宽；条、刻度、数值槽共用一行。 */
+.archive-meter .meter-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.archive-meter .tui-row-label {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.archive-meter .meter-plot {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.archive-meter .meter.track {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  width: 100%;
+}
+
+.archive-meter .meter .cell {
+  flex: 1 1 0;
+  width: auto;
+}
+
+.archive-meter .meter-scale.track-scale {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.archive-meter .meter-val.track-val {
+  flex: 0 0 76px;
+  text-align: right;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+/* W93：写动作改为自然内容宽的紧凑换行组，避免 grid 单列把按钮拉成整行大块。 */
+.archive-actions .action-row,
+.action-row.archive-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.archive-actions .action-row .actions-box,
+.action-row.archive-actions .actions-box {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
+.archive-actions .action-row .opt-btn,
+.action-row.archive-actions .opt-btn {
+  flex: 0 0 auto;
+  width: auto;
+}
