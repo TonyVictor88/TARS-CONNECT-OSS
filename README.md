@@ -4,6 +4,15 @@
 
 > 协议：MIT（见 [LICENSE](./LICENSE)） · 当前版本：`v0.2.1` · 更新日志：[CHANGELOG.md](./CHANGELOG.md) · 模板与契约总索引：[docs/templates-and-contracts.md](./docs/templates-and-contracts.md)
 
+## 部署模式（可按需自由组合，互不强绑定）
+
+| 组件 / 路径 | 说明 | 是否必需 |
+| :--- | :--- | :--- |
+| **TARS 控制台**（本仓库） | 界面、插件、动作闸、`doctor.mjs` 与联网更新器 | 必需 |
+| **DSH 主脑**（独立文件夹安装） | 与本仓库完全解耦，升级或换版本不影响 TARS；在 `config.json` 填 `dsh.url`（默认 `http://127.0.0.1:3220`）即可接入 | 可选 |
+| **本地 / 云端模型** | 不装 DSH 也能直接接 Ollama / llama.cpp / 任意 OpenAI 兼容 API（填 `llm.baseUrl`） | 二选一或搭配 |
+| **外部 Agent 控制**（Antigravity / Codex / Claude Code 等） | 可直接用你的 AI Agent 执行 `AGENT-SETUP.md` 完成部署、转换角色卡，或调用本仓库 CLI/接口 | 可选（不用也能手动 3 步跑） |
+
 ## 最省心用法：让你的 AI Agent 帮你部署
 
 打开 [AGENT-SETUP.md](./AGENT-SETUP.md)，把里面的整段提示词**复制发给你的 AI 编程助手**（Antigravity / Claude Code / Codex / Cursor / Gemini CLI 等），它会自动帮你完成环境检查、配置、人设初始化（含 **SillyTavern JSON/PNG 角色卡按 [persona-conversion-guide.md](./docs/persona-conversion-guide.md) 无损转换**）与全链路体检。
