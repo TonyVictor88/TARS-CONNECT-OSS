@@ -13,6 +13,7 @@
 | `/model global <模型\|档位\|#编号>` | **全局（主脑 + 全部群/私聊 + 全部 `room-*`）** | 持久化写 `config.json`，同步全部 `roleGroups` 并对所有活跃 `orchestrator-*` / `room-*` 执行 `selectModel` |
 | `/model global clear` | 全局 | 清除全部角色分组的模型覆盖，回落全局默认 |
 | `/model se <模型\|档位>` | **仅当前群/私聊会话** | 兼容旧表 `state.sessions[key]` 与 `dsh-superagent` 最新 `room-*` 会话；统一走 `modelProfiles` 别名解析（`local` 固定解析为 `lmc/LMC CHAT`，不拿网关物理模型名撞 DSH） |
+| `/model <群号> <模型\|档位>` | **从私聊/控制台直切指定群** | 例：`/model 642809585 gemini`、`/model 642809585 local`（也支持 `/model group:<群号> <模型>` 与 `/model private:<QQ号> <模型>`） |
 | `/model <分组> <模型\|#编号\|clear>` | 指定角色分组 | 如 `/model master gemini`、`/model master local`、`/model master clear` |
 | `/model <模型\|档位>` | 当前房间所属分组 | 回执会明确说明仅改了哪个分组；要整只机器人一起切请用 `/model global <模型>` |
 
