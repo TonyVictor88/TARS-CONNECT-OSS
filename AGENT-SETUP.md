@@ -21,9 +21,11 @@
    - 是否接入 QQ 协议端（OneBot）：不需要就保持本地控制台模式；需要再让我填 `bot.qq`、`bot.ownerQQ` 和 `onebot.wsUrl/httpUrl`。
 
 3. 安全写入配置与人设（不要覆盖我已有的自定义数据）：
+   - 先阅读 `docs/templates-and-contracts.md` 了解所有人设模板、配置模板与 TARS 插件开发契约路径。
    - 更新 `qq-bridge/config.json`（保留 `deploy.updateRepo = "TonyVictor88/TARS-CONNECT-OSS"`）。
    - 安全默认值必须保持：`actionGate.allowDesktop = false`、`actionGate.allowPhone = false`、`actionGate.allowVoice = false`，除非我明确说要开启。
-   - 基于 `user-data/persona/instructions.example.md` 生成 `user-data/persona/instructions.md` 并写入我确认的名字与性格。
+   - 如果我提供了 SillyTavern JSON / PNG 角色卡或零散设定，请**严格按 `docs/persona-conversion-guide.md` 清洗并转换**（清掉 `{{char}}`/`{{user}}`、`——`/`＝` 和反向禁令，避免本地模型乱说话），然后写入 `user-data/persona/instructions.md`；否则基于 `user-data/persona/instructions.example.md` 生成。
+   - 如果以后要为 TARS 开发新插件，请严格参照 `plugins/_template/` 和 `plugins/contract/`。
 
 4. 运行体检并修复阻断项：
    - 运行 `node .\scripts\doctor.mjs --json`。

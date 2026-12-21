@@ -10,7 +10,7 @@ import {
   applyExtractedDir,
   rollbackFromBackup,
 } from '../scripts/updater.mjs';
-import { checkNodeVersion } from '../scripts/doctor.mjs';
+import { checkNodeVersion, validatePersonaText } from '../scripts/doctor.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -122,4 +122,26 @@ test('OSS-6: doctor checkNodeVersion 拦截 Node < 24', () => {
   assert.equal(checkNodeVersion('20.18.0', 24).status, 'fail');
   assert.equal(checkNodeVersion('22.12.0', 24).status, 'fail');
   assert.equal(checkNodeVersion('24.1.0', 24).status, 'ok');
+});
+
+test('OSS-7: doctor validatePersonaText 校验占位符残留、长度与排版卫生', () => {
+  assert.equal(validatePersonaText('').status, 'fail');
+  assert.equal(validatePersonaText('你好我是 {{BOT_NAME}}，请叫我 {{OWNER_CALL}}。'.repeat(5)).status, 'fail');
+  assert.equal(validatePersonaText('x'.repeat(16001)).status, 'fail');
+  assert.equal(validatePersonaText('自然说话，比如这里用了——破折号和＝等号。'.repeat(6)).status, 'warn');
+  assert.equal(validatePersonaText('我叫小北，是主人的日常搭子。平时说话自然随性，遇到不确定的事会直接坦承不确定，不凭印象乱编。聊到代码或设计时条理清楚，群聊里不主动操控电脑或手机。看图时会结合最近两句聊天抓重点，看不清就直说。').status, 'ok');
+});
+
+test('OSS-8: 静态图标、角色卡转换规范与契约总索引齐全', () => {
+  for (const rel of [
+    'assets/icons/32.png',
+    'assets/icons/256.png',
+    'assets/tars-connect.ico',
+    'docs/persona-conversion-guide.md',
+    'docs/templates-and-contracts.md',
+    'plugins/_template/manifest.json',
+    'plugins/contract/manifest.json',
+  ]) {
+    assert.equal(fs.existsSync(path.join(ROOT, rel)), true, `缺少 ${rel}`);
+  }
 });

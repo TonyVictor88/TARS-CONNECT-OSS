@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.1 (2026-12-21)
+- 补齐 `assets/`（应用图标、favicon、`.ico`、`DIN` / `MiSans` 字体），修复开源包静态资源 404。
+- 新增 **docs/persona-conversion-guide.md**：给用户自己的 AI Agent 使用的角色卡（SillyTavern V2/V3 JSON、PNG `chara`、纯文本）无损转换与防乱说话清洗规范。
+- 新增 **docs/templates-and-contracts.md**：统一索引人设模板、角色卡转换规范、配置模板、`plugins/_template/` 插件开发骨架、`plugins/contract/` 契约规范与 CLI 工具，并在 `AGENT-SETUP.md` 和 `README.md` 显式指向。
+- 升级 **scripts/doctor.mjs**：补齐 `validatePersonaText` 人设完整性与卫生校验（检查空文件、过短/过长、未替换 `{{...}}` 占位符、破折号 `——` 与全角等号 `＝`）。
+
 ## v0.2.0 (2026-12-21)
 - 新增 **AGENT-SETUP.md**：一段复制即可交给用户自己 AI Agent 软件（Antigravity / Claude Code / Codex / Cursor 等）完成全自动部署、体检与人设配置的提示词。
 - 新增 **start.bat / stop.bat** 一键启停脚本，强制校验 Node.js >= 24。

@@ -2,11 +2,13 @@
 
 开源版 **TARS 控制台 + 专属 DSH 桥接 + 自主陪伴与本机键鼠操控框架**（已脱敏，不含任何个人隐私、聊天记忆、API Key 或闭源第三方宿主权重）。
 
-> 协议：MIT（见 [LICENSE](./LICENSE)） · 当前版本：`v0.2.0` · 更新日志：[CHANGELOG.md](./CHANGELOG.md)
+> 协议：MIT（见 [LICENSE](./LICENSE)） · 当前版本：`v0.2.1` · 更新日志：[CHANGELOG.md](./CHANGELOG.md) · 模板与契约总索引：[docs/templates-and-contracts.md](./docs/templates-and-contracts.md)
 
 ## 最省心用法：让你的 AI Agent 帮你部署
 
-打开 [AGENT-SETUP.md](./AGENT-SETUP.md)，把里面的整段提示词**复制发给你的 AI 编程助手**（Antigravity / Claude Code / Codex / Cursor / Gemini CLI 等），它会自动帮你完成环境检查、配置、人设初始化与全链路体检。
+打开 [AGENT-SETUP.md](./AGENT-SETUP.md)，把里面的整段提示词**复制发给你的 AI 编程助手**（Antigravity / Claude Code / Codex / Cursor / Gemini CLI 等），它会自动帮你完成环境检查、配置、人设初始化（含 **SillyTavern JSON/PNG 角色卡按 [persona-conversion-guide.md](./docs/persona-conversion-guide.md) 无损转换**）与全链路体检。
+
+开发新插件或查契约直接看：[docs/templates-and-contracts.md](./docs/templates-and-contracts.md)（直达 `plugins/_template/`、`plugins/contract/` 与默认人设模板）。
 
 ## 手动快速开始（Windows）
 

@@ -18,6 +18,49 @@ export function checkNodeVersion(versionStr = process.versions.node, minMajor = 
   };
 }
 
+/** 校验人设文件内容完整性与排版卫生（防止占位符残留、过长爆上下文或破折号/等号污染本地模型）。 */
+export function validatePersonaText(text, { minChars = 80, maxChars = 16000 } = {}) {
+  const raw = String(text ?? '').trim();
+  const len = raw.length;
+  const issues = [];
+  const warnings = [];
+
+  if (len === 0) {
+    issues.push('人设文件为空');
+  } else if (len < minChars) {
+    warnings.push(`内容偏短（${len} 字，建议 >= ${minChars} 字）`);
+  } else if (len > maxChars) {
+    issues.push(`内容过长（${len} 字 > 上限 ${maxChars} 字，易挤爆上下文）`);
+  }
+
+  const placeholders = raw.match(/\{\{\s*[a-zA-Z0-9_]+\s*\}\}/g) || [];
+  if (placeholders.length > 0) {
+    const uniq = [...new Set(placeholders)].slice(0, 5);
+    issues.push(`存在未替换占位符：${uniq.join(', ')}`);
+  }
+
+  const emDashCount = (raw.match(/——/g) || []).length;
+  const eqCount = (raw.match(/＝/g) || []).length;
+  if (emDashCount > 0) warnings.push(`含 ${emDashCount} 处破折号「——」（易诱导本地模型复读）`);
+  if (eqCount > 0) warnings.push(`含 ${eqCount} 处全角等号「＝」（易诱导本地模型复读）`);
+
+  const status = issues.length ? 'fail' : (warnings.length ? 'warn' : 'ok');
+  const detailParts = [`${len} 字`];
+  if (issues.length) detailParts.push(...issues);
+  if (warnings.length) detailParts.push(...warnings);
+
+  return {
+    id: 'persona',
+    required: false,
+    status,
+    chars: len,
+    detail: `user-data/persona/instructions.md：${detailParts.join('；')}`,
+    fix: status === 'ok'
+      ? ''
+      : '参照 docs/persona-conversion-guide.md 替换占位符、清洗「——/＝」并控制合理长度',
+  };
+}
+
 function cmdExists(name) {
   try {
     execFileSync(process.platform === 'win32' ? 'where.exe' : 'which', [name], { stdio: 'ignore' });
@@ -78,13 +121,18 @@ export async function runDoctor({ root = ROOT } = {}) {
   }
 
   const personaPath = path.join(root, 'user-data', 'persona', 'instructions.md');
-  checks.push({
-    id: 'persona',
-    required: false,
-    status: fs.existsSync(personaPath) ? 'ok' : 'warn',
-    detail: fs.existsSync(personaPath) ? 'user-data/persona/instructions.md 已就绪' : '尚未初始化自定义人设文件',
-    fix: fs.existsSync(personaPath) ? '' : '复制 user-data/persona/instructions.example.md 为 instructions.md 并修改名字',
-  });
+  if (fs.existsSync(personaPath)) {
+    const personaText = fs.readFileSync(personaPath, 'utf8');
+    checks.push(validatePersonaText(personaText));
+  } else {
+    checks.push({
+      id: 'persona',
+      required: false,
+      status: 'warn',
+      detail: '尚未初始化自定义人设文件',
+      fix: '复制 user-data/persona/instructions.example.md 为 instructions.md，或按 docs/persona-conversion-guide.md 转换角色卡',
+    });
+  }
 
   // 安全默认值提醒
   if (cfg?.socialV2?.actionGate) {

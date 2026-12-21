@@ -1,0 +1,15 @@
+# 模板与契约总索引（给用户与 AI Agent 快速定位）
+
+在开始改人设、改配置或开发新插件前，先看本索引，避免重复造轮子或写错位置：
+
+| 用途 | 路径 | 说明 |
+| :--- | :--- | :--- |
+| **开局引导提示词** | [AGENT-SETUP.md](../AGENT-SETUP.md) | 交给用户自己的 AI Agent 完成一键环境检查、配置、人设与体检 |
+| **默认人设模板** | [user-data/persona/instructions.example.md](../user-data/persona/instructions.example.md) | 标准三段式 Markdown 模板（`身份 / 说话方式 / 安全边界`）；运行时拷贝为 `instructions.md`，更新永不覆盖 |
+| **角色卡转换规范** | [docs/persona-conversion-guide.md](./persona-conversion-guide.md) | 把 SillyTavern V2/V3 JSON、PNG `chara` 卡无损转为 `instructions.md` 的清洗规则与防乱说话规范 |
+| **配置文件模板** | [qq-bridge/config.example.json](../qq-bridge/config.example.json) | 含安全默认值（`allowDesktop`/`allowPhone`/`allowVoice` 默认关闭）与联网更新仓库地址 |
+| **TARS 插件开发模板** | [plugins/_template/](../plugins/_template/) | 新增控制台插件的最小骨架（`manifest.json` + `index.ts` + `ui.js` + `README.md`） |
+| **TARS 插件契约与规范** | [plugins/contract/](../plugins/contract/) | 插件路由、权限、视觉样式（`W38` / `W214`：零 `innerHTML`、零裸 `#hex`、零空 `catch`）契约说明 |
+| **全链路体检 CLI** | [scripts/doctor.mjs](../scripts/doctor.mjs) | 检查 Node ≥ 24、配置、人设完整性与卫生、模型探活、可选工具与端口 |
+| **联网更新与回滚 CLI** | [scripts/updater.mjs](../scripts/updater.mjs) | GitHub Releases 检查、SHA-256 校验、代码/数据隔离应用与回滚 |
+| **电脑操控总索引** | [docs/desktop-control-and-lumine2-index.md](./desktop-control-and-lumine2-index.md) | 本机通用键鼠 `desktop_control` 与预留 `Lumine 2` 游戏小脑说明 |
