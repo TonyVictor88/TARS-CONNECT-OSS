@@ -5,14 +5,14 @@
 // 许可：AGPL-3.0-only（另受 LICENSE-ADDITIONAL 第 7(b)/7(c) 条约束：保留署名/项目名/仓库地址，
 //       不得歪曲来源或冒认原创，修改版须标明区别）
 // 上游逐字片段与逐条改动记录：
-//   ../vendor/whalelife/core-memory-5b762f2/PATCHES.md
-//   ../vendor/whalelife/plugin-autonomy-3618867/PATCHES.md
+//   ./core/document-store.mjs 为本项目净室重写的 MIT 实现（无 AGPL 源码来源）。
+//   plugin-autonomy-3618867（以下 Intents / 校验函数仍保留 AGPL-3.0-only 归属说明）。
 //   whalelife-plugin-bilibili 未随附 vendor 源码：本文件只按其公开只读接口语义
 //   自行实现 fetchBilibiliContext（B 站公开 view/reply/player-v2），未复制上游代码。
 //
-// 本文件是 TARS/VIVIAN 侧的**适配层**（非上游原文）：把两处 vendor 摘取件接成
+// 本文件是 TARS/VIVIAN 侧的**适配层**（非上游原文）：把文档存储与意图子集接成
 // 按需 MCP 工具组。只接当前能用的部分，逐项说明见下：
-//   ✅ core-memory document-store —— 完整接入（read/save 带 revision 乐观并发）。
+//   ✅ ./core/document-store.mjs —— MIT 净室实现（read/save 带 revision 乐观并发）。
 //   ✅ plugin-autonomy 的 Intents 意图 CRUD + requestId 幂等回执 —— 接入可行子集。
 //   ❌ plugin-autonomy 的调度节拍/优先级/自唤醒（runtime.ts）—— 依赖宿主
 //      enqueueTransient/planCheck，桥无对应契约，不接。
@@ -26,7 +26,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { DocumentStore } from '../vendor/whalelife/core-memory-5b762f2/document-store.mjs'
+import { DocumentStore } from './core/document-store.mjs'
 import { validateMemoryWrite, createSnapshotManager } from './memory-write-gate.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -188,7 +188,7 @@ export class WhalelifeAdapter {
     return { store, id }
   }
 
-  // ── core-memory document-store：透明的带版本号 JSON 读-改-写 ──────────────
+  // ── core/document-store（MIT 净室实现）：透明的带版本号 JSON 读-改-写 ──────
   async docRead(session, key) {
     const { store, id } = this.#store(session)
     const safeKey = text(key, '文档 key', 64)

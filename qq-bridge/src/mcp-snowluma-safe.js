@@ -4757,9 +4757,9 @@ server.tool(
   }
 );
 
-// ══ whalelife 摘取件（按需工具组）═══════════════════════════════════════════
-// 来源：whalelife / whalelife-plugin-autonomy（AGPL-3.0-only，归属头见
-// src/whalelife-adapter.mjs 与 vendor/whalelife/*/PATCHES.md）。本地自用。
+// ══ whalelife / 会话文档（按需工具组）═══════════════════════════════════════
+// 文档存储由 src/core/document-store.mjs 提供（MIT 净室实现）；意图 CRUD 适配
+// 归属说明见 src/whalelife-adapter.mjs（含 plugin-autonomy 既有 AGPL-3.0-only 声明）。
 // 这三个都不进 CORE_TOOL_SET ⇒ 落在 TOOL_CATALOG，模型用 qq_tool_call 按需调，
 // 不往每轮 tools/list 塞 schema。权限面：只读写桥侧 state/whalelife 下的自有 JSON
 // 文档，无命令执行、无任意文件访问、无外发，与 memory_* 同属纯数据操作。
@@ -4771,7 +4771,7 @@ const whalelifeOk = (data) => ({ content: [{ type: 'text', text: serializeModelD
 
 server.tool(
   'whalelife_doc_read',
-  '读一份自己的会话文档（带版本号）。whalelife 摘取的 document-store：按会话与 key 隔离，返回 revision/data；文档不存在返回 revision=null。改之前必须先读，拿到 revision 才能保存。',
+  '读一份自己的会话文档（带版本号）。由 MIT 净室实现的 document-store 提供：按会话与 key 隔离，返回 revision/data；文档不存在返回 revision=null。改之前必须先读，拿到 revision 才能保存。',
   {
     session: z.string().optional().describe('会话标识，如 group:群号 或 private:QQ号；只做隔离，留空/省略记为 default'),
     key: z.string().describe('文档 key：1–64 个小写字母、数字、下划线或连字符，以字母开头')

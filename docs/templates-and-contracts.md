@@ -17,3 +17,4 @@
 | **电脑操控总索引** | [docs/desktop-control-and-lumine2-index.md](./desktop-control-and-lumine2-index.md) | 本机通用键鼠 `desktop_control` 与预留 `Lumine 2` 游戏小脑说明 |
 | **斜杠快捷指令契约** | [docs/slash-commands.md](./slash-commands.md) | `/model global|se`、`/route`、`/reset`、`/compact`、`/rotate`、`/groups`、`/silent` 全量说明与回归红线 |
 | **`dsh-superagent` 设置导引** | [docs/superagent-setup-guide.md](./superagent-setup-guide.md) | 独立 DSH 接入、`cordis.patch.yml` 最小片段、单房间模型隔离、误归档自愈与热更新实践 |
+| **扩展边界与更新策略** | [docs/extension-and-update-policy.md](./extension-and-update-policy.md) | Core / Brain / Channel 分离、自定义插件目录与 `user-data/update-policy.json` 跳过策略 |

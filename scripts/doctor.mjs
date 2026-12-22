@@ -79,7 +79,7 @@ const consoleFiles = [
 const bridgeFiles = [
   'qq-bridge/package.json', 'qq-bridge/src/bridge.js', 'qq-bridge/src/whalelife-adapter.mjs',
   'qq-bridge/scripts/patch-snowluma-sdk.mjs',
-  'qq-bridge/vendor/whalelife/core-memory-5b762f2/document-store.mjs',
+  'qq-bridge/src/core/document-store.mjs',
 ];
 
 function isFile(file) {

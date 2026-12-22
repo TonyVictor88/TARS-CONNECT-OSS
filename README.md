@@ -60,7 +60,7 @@ flowchart LR
 
 ## 部署模式与当前交付边界
 
-先读 [运行资源清单](docs/runtime-requirements.md)。本版公开树缺插件规则、桥安装钩子及记忆适配文件，未补齐时相应入口不可用。Android 包还需核对 `SPEC.md` 与布局。
+先读 [运行资源清单](docs/runtime-requirements.md) 与 [扩展边界与更新策略](docs/extension-and-update-policy.md)。控制台插件规则、桥安装补丁及 MIT 净室文档存储已随仓内置；Android 包仍需核对 `SPEC.md` 与布局。
 
 | 组件 / 路径 | 说明 | 是否必需 |
 | :--- | :--- | :--- |
@@ -102,7 +102,9 @@ node .\scripts\doctor.mjs --offline --json
 ## 使用更新包与本地备份
 
 本仓库通过 **GitHub Releases 更新包** 分发（每次发行包含 `tars-connect-oss-v<version>.zip` 与校验清单 `manifest.json`）。以下路径不会从更新包直接覆盖或删除。
-`qq-bridge/config.json`、`qq-bridge/state/`、`user-data/`、`state/`、`logs/`、`archives/`、`persona/`、`runtime/`、`.env`、`dsh/`、`SnowLuma/`、`tools/`。
+`qq-bridge/config.json`、`qq-bridge/state/`、`qq-bridge/runtime-hints.json`、`launcher-config.json`、`plugins/custom/`、`user-data/plugins/`、`user-data/`、`state/`、`logs/`、`archives/`、`persona/`、`runtime/`、`.env`、`dsh/`、`SnowLuma/`、`tools/`。
+
+如果你移除了 QQ 链路或需要跳过指定内置组件，可在 `user-data/update-policy.json` 配置 `skipComponents` 与 `preservePaths`（详见 [扩展边界与更新策略](./docs/extension-and-update-policy.md)）。
 
 应用前请停用写入服务并核对预览中的 `created`、`replaced` 和 `migrateConfig`。配置迁移会单独备份原文件并补齐缺失字段，已有字段值保留。请保护含原始配置的本地备份。应用出错时更新器尝试撤回本次写入，若进程中断，请使用对应的 `backupDir` 手动回滚。新格式备份只删除本次新增且内容未变化的文件，遇到 `conflicts` 请保留现场、逐项核对。旧格式备份缺少哈希和新增清单，只能覆盖恢复已有副本。
 

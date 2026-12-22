@@ -17,6 +17,10 @@ import { pathToFileURL } from 'node:url';
 export const PROTECTED_PATHS = Object.freeze([
   'qq-bridge/config.json',
   'qq-bridge/state',
+  'qq-bridge/runtime-hints.json',
+  'launcher-config.json',
+  'plugins/custom',
+  'user-data/plugins',
   'user-data',
   'state',
   'logs',
@@ -31,10 +35,60 @@ export const PROTECTED_PATHS = Object.freeze([
   '.git',
 ]);
 
-export function isProtectedRelPath(relPath) {
+/** 可选的组件跳过 / 路径保留策略文件（位于受保护的 user-data/ 下） */
+export const UPDATE_POLICY_PATH = 'user-data/update-policy.json';
+
+function normalizePolicyPath(raw) {
+  if (typeof raw !== 'string') throw new Error('update-policy 路径必须为字符串');
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed.startsWith('/') || /[:\\\0]/.test(trimmed)) {
+    throw new Error('update-policy 含非法路径：' + raw);
+  }
+  const parts = trimmed.split('/');
+  if (parts.some(p => !p || p === '.' || p === '..')) {
+    throw new Error('update-policy 含非法路径：' + raw);
+  }
+  return parts.join('/');
+}
+
+function normalizeRelList(value, field) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error(`update-policy.${field} 必须为字符串数组`);
+  return [...new Set(value.map(normalizePolicyPath))];
+}
+
+function matchesRelPrefix(relPath, list) {
+  if (!list.length) return false;
   const norm = String(relPath ?? '').replace(/\\/g, '/').replace(/^\/+/, '');
   const key = norm.toLowerCase();
-  return PROTECTED_PATHS.some(p => key === p.toLowerCase() || key.startsWith(p.toLowerCase() + '/'));
+  return list.some(p => {
+    const target = p.toLowerCase();
+    return key === target || key.startsWith(target + '/');
+  });
+}
+
+/** 读取 user-data/update-policy.json；缺失时返回空策略，损坏或含越界路径时抛错中止更新 */
+export function loadUpdatePolicy(targetDir) {
+  const policyFile = checkedPath(targetDir, UPDATE_POLICY_PATH);
+  if (!fs.existsSync(policyFile)) {
+    return { exists: false, skipComponents: [], preservePaths: [] };
+  }
+  const obj = readObject(policyFile);
+  return {
+    exists: true,
+    skipComponents: normalizeRelList(obj.skipComponents, 'skipComponents'),
+    preservePaths: normalizeRelList(obj.preservePaths, 'preservePaths'),
+  };
+}
+
+export function isPolicySkippedRelPath(relPath, policy) {
+  if (!policy) return false;
+  return matchesRelPrefix(relPath, policy.skipComponents || [])
+    || matchesRelPrefix(relPath, policy.preservePaths || []);
+}
+
+export function isProtectedRelPath(relPath) {
+  return matchesRelPrefix(relPath, PROTECTED_PATHS);
 }
 
 export function compareSemver(a, b) {
@@ -258,18 +312,21 @@ export function applyExtractedDir({ extractedDir, targetDir, dryRun = false, bac
   let backupDir;
   let prepared = false;
   try {
+    const policy = loadUpdatePolicy(targetDir);
     const files = listFilesRecursive(extractedDir);
     const skippedProtected = files.filter(isProtectedRelPath);
-    const update = files.filter(rel => !isProtectedRelPath(rel));
+    const skippedPolicy = files.filter(rel => !isProtectedRelPath(rel) && isPolicySkippedRelPath(rel, policy));
+    const update = files.filter(rel => !isProtectedRelPath(rel) && !isPolicySkippedRelPath(rel, policy));
     const plan = update.map(rel => {
       const dst = checkedPath(targetDir, rel);
       const src = checkedPath(extractedDir, rel);
       return { rel, before: digest(dst), after: sha256File(src), mode: fs.statSync(fs.existsSync(dst) ? dst : src).mode & 0o777 };
     });
+    const skipConfigMigration = isPolicySkippedRelPath(CONFIG, policy);
     const cfg = checkedPath(targetDir, CONFIG);
     const ex = checkedPath(update.includes(DEFAULTS) ? extractedDir : targetDir, DEFAULTS);
     let migration;
-    if (fs.existsSync(ex) && fs.existsSync(cfg)) {
+    if (!skipConfigMigration && fs.existsSync(ex) && fs.existsSync(cfg)) {
       const before = digest(cfg);
       const current = readObject(cfg);
       const merged = migrateConfigDefaults(current, readObject(ex));
@@ -279,7 +336,7 @@ export function applyExtractedDir({ extractedDir, targetDir, dryRun = false, bac
       }
     }
     const summary = {
-      ok: true, dryRun, updatedCount: update.length, skippedProtected,
+      ok: true, dryRun, updatedCount: update.length, skippedProtected, skippedPolicy,
       created: plan.filter(f => f.before === null).map(f => f.rel),
       replaced: plan.filter(f => f.before !== null && f.rel !== CONFIG).map(f => f.rel),
       migrateConfig: !!migration,
@@ -330,8 +387,9 @@ export function rollbackFromBackup({ backupDir, targetDir } = {}) {
     }
     if (!path.basename(backup).startsWith('txn-') && !fs.existsSync(path.join(backupDir, JOURNAL))) {
       // 兼容旧备份。旧版没有新增清单，不能推断哪些文件可删。
+      const policy = loadUpdatePolicy(targetDir);
       for (const rel of listFilesRecursive(backupDir)) {
-        if (isProtectedRelPath(rel)) continue;
+        if (isProtectedRelPath(rel) || isPolicySkippedRelPath(rel, policy)) continue;
         const dst = checkedPath(targetDir, rel);
         fs.mkdirSync(path.dirname(dst), { recursive: true });
         fs.copyFileSync(checkedPath(backupDir, rel), dst);
