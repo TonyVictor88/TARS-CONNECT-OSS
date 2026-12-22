@@ -21,7 +21,11 @@ if %NODE_MAJOR% LSS 24 (
 if not exist "qq-bridge\config.json" (
   echo [INFO] 首次启动：正在运行初始化脚本...
   powershell -ExecutionPolicy Bypass -File ".\scripts\setup.ps1"
+  if errorlevel 1 exit /b 1
 )
+
+node scripts/doctor.mjs --offline
+if errorlevel 1 exit /b 1
 
 echo [INFO] 正在启动 TARS-CONNECT-OSS 控制台（http://127.0.0.1:3210）...
 start "" "http://127.0.0.1:3210"
@@ -29,4 +33,5 @@ node server/index.ts --port 3210
 if errorlevel 1 (
   echo [ERROR] 控制台异常退出，请运行 node scripts/doctor.mjs 排查。
   pause
+  exit /b 1
 )

@@ -53,7 +53,7 @@
       "eventOnly": true,
       "motionFrames": false,
       "audio": { "enabled": false },
-      "subtitle": { "enabled": true, "intervalMs": 1500 }
+      "watch": { "subtitle": { "enabled": true, "intervalMs": 1500 } }
     }
   }
 }

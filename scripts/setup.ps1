@@ -2,7 +2,8 @@
 # 承诺：绝不覆盖已有的 qq-bridge/config.json、user-data/ 或个人记忆！
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-Write-Host "=== TARS-CONNECT-OSS v0.2.0 Setup ===" -ForegroundColor Cyan
+$version = (Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+Write-Host "=== TARS-CONNECT-OSS v$version Setup ===" -ForegroundColor Cyan
 Write-Host "Root: $root"
 
 # 1. 严格检查 Node.js >= 24
@@ -40,7 +41,8 @@ if (-not (Test-Path $cfgPath)) {
 # 4. 安全初始化通用人设模板（仅不存在时复制）
 $personaPath = Join-Path $root "user-data\persona\instructions.md"
 $personaExample = Join-Path $root "user-data\persona\instructions.example.md"
-if ((Test-Path $personaExample) -and (-not (Test-Path $personaPath))) {
+if (-not (Test-Path -LiteralPath $personaPath)) {
+  if (-not (Test-Path -LiteralPath $personaExample -PathType Leaf)) { throw "Missing persona template" }
   Copy-Item $personaExample $personaPath
   Write-Host "[OK] Initialized user-data\persona\instructions.md from template." -ForegroundColor Yellow
 } else {
@@ -60,8 +62,12 @@ foreach ($tool in @("ffmpeg", "python", "git")) {
 # 6. 运行 doctor 体检
 Write-Host ""
 Write-Host "Running doctor self-check..." -ForegroundColor Cyan
-node (Join-Path $root "scripts\doctor.mjs")
+node (Join-Path $root "scripts\doctor.mjs") --init --offline
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "Initialization files preserved. Preflight failed. See AGENT-SETUP.md." -ForegroundColor Red
+  exit 1
+}
 Write-Host ""
-Write-Host "Setup complete! You can:" -ForegroundColor Cyan
+Write-Host "Initialization complete. Finish the persona and run doctor again before launch." -ForegroundColor Cyan
 Write-Host "  - Double-click start.bat to launch the console (http://127.0.0.1:3210)"
 Write-Host "  - Or paste AGENT-SETUP.md into your own AI Agent to finish configuring automatically."

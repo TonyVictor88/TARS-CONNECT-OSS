@@ -489,7 +489,8 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (pathname === '/api/health') {
-      sendJson(res, 200, handleHealth());
+      const mountedPlugins = getMountedRuntimes().filter(rt => rt.routes.length > 0 && !rt.errors.size).length;
+      sendJson(res, 200, { ...handleHealth(), mountedPlugins });
       return;
     }
 
