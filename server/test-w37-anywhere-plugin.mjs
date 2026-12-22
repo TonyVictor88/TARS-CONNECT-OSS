@@ -1057,12 +1057,27 @@ check(
     && /hint: '回放失败/.test(bridgeSrc),
 );
 
-check(
-  '10.7 启动时按需导入 seed-procedures.mjs：文件缺失不影响启动',
-  /await import\('\.\/seed-procedures\.mjs'\)\.catch\(\(\) => null\)/.test(bridgeSrc)
-    && /typeof seedMod\.ensureSeedProcedures === 'function'/.test(bridgeSrc)
-    && /预置过程失败（已忽略，不影响启动）/.test(bridgeSrc),
-);
+{
+  const { ensureSeedProcedures } = await import('../qq-bridge/src/phone-evolve/library.mjs');
+  const { section, loadBlock } = await import('../tests/source-fixture.mjs');
+  const boot = section(bridgeSrc, '// W45：预置过程库', '// 自重更新（2026-11-05）：**listen');
+  const entries = [];
+  const logs = [];
+  const start = seed => loadBlock('', '(async () => { ' + boot + '\n})()', {
+    getProcedureLibrary: () => ({
+      list: async () => entries,
+      saveProcedure: async proc => { entries.push(proc); return { ok: true, version: 1 }; },
+    }),
+    ensureSeedProcedures: seed, cfg: {}, log: line => logs.push(line),
+  });
+  await start(ensureSeedProcedures);
+  await start(ensureSeedProcedures);
+  await start(async () => { throw new Error('missing seed module'); });
+  check('10.7 缺失可选种子不影响启动，真实种子只初始化一次',
+    entries.length === 6 && new Set(entries.map(x => x.id)).size === 6
+      && logs.at(-1).includes('预置过程失败（已忽略，不影响启动）')
+      && logs.at(-1).includes('missing seed module'));
+}
 
 const promptEndpoints = [
   '/api/phone/dump', '/api/phone/brief', '/api/phone/tap', '/api/phone/long-press',

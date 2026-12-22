@@ -152,7 +152,7 @@ import { createPhoneRemote } from './phone-remote.js';
 // 五组模块各自的判据留在模块里；桥这边只负责鉴权、租约与把它们的结论如实回给调用方。
 import { COMM_CHANNELS, normalizeInboundCommEvent, createCommDeduper, createCommDispatcher, buildMobileMcpCapabilities } from './comm-bridge.mjs';
 import { FREEDOM_MODES, DEFAULT_POLICY_MODE, createEmergencyBrake, createShizukuRunner, checkFreedomSafety } from './phone-freedom.mjs';
-import { createProcedureLibrary } from './phone-evolve/library.mjs';
+import { createProcedureLibrary, ensureSeedProcedures } from './phone-evolve/library.mjs';
 import { createCatalog as createProcedureCatalog } from './phone-evolve/catalog.mjs';
 import { runProcedureById } from './phone-evolve/run.mjs';
 import { createAndroidDriver } from './phone-evolve/android-driver.mjs';
@@ -46220,16 +46220,14 @@ if (!lines.length) return '';
   await consoleServer.bridgeListening;
 
   // W45：预置过程库（QQ 富媒体自学习骨架：qq.send_album_image / qq.send_sticker / qq.reply_latest 等）。
-  // 文件由 phone-evolve 负责落位；还没到（或旧部署没带）就静默跳过 —— 缺它绝不能影响桥启动。
+  // 只补缺失的预置定义。绝不在启动时执行手机过程。
   try {
-    const seedMod = await import('./seed-procedures.mjs').catch(() => null);
-    if (seedMod && typeof seedMod.ensureSeedProcedures === 'function') {
-      const seeded = await seedMod.ensureSeedProcedures(getProcedureLibrary(cfg), { log: (line) => log('[phone-evolve] ' + line) });
-      if (seeded && seeded.ok === true) {
-        log(`[phone-evolve] 预置过程完成：新建 ${seeded.created ?? 0} 条 / 跳过 ${seeded.skipped ?? 0} 条`);
-      }
+    const phone = cfg.socialV2?.phone;
+    if (phone?.enabled === false || phone?.seedProcedures === false) {
+      log('[phone-evolve] 预置过程已关闭');
     } else {
-      log('[phone-evolve] 未找到 seed-procedures.mjs（或未导出 ensureSeedProcedures），跳过预置过程');
+      const seeded = await ensureSeedProcedures(getProcedureLibrary(cfg));
+      log(`[phone-evolve] 预置过程${seeded.ok ? '完成' : '未全部写入'}：新建 ${seeded.created} 条 / 跳过 ${seeded.skipped} 条 / 失败 ${seeded.failed} 条`);
     }
   } catch (error) {
     log('[phone-evolve] 预置过程失败（已忽略，不影响启动）：' + (error?.message ?? error));
