@@ -24,7 +24,7 @@ import os from 'node:os';
 import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handleWrite, checkOrigin } from '../plugins/write-gate.ts';
-import { issueBoundToken } from '../plugins/runtime.ts';
+import { tryIssueBoundToken } from '../plugins/runtime.ts';
 import { handleTokenIssue } from './tokens.ts';
 import { readBridgeConsoleToken } from '../data/local/bridge-client.ts';
 import { readPorts } from '../data/local/paths.ts';
@@ -812,7 +812,11 @@ export async function handleHandoffTokenIssue(req: IncomingMessage, res: ServerR
         return;
       }
 
-      const issued = issueBoundToken(HANDOFF_PLUGIN_ID, HANDOFF_TOKEN_FAMILY);
+      const issued = tryIssueBoundToken(HANDOFF_PLUGIN_ID, HANDOFF_TOKEN_FAMILY);
+      if (!issued) {
+        sendJson(res, 429, { ok: false, error: 'token_capacity' });
+        return;
+      }
       sendJson(res, 200, {
         ok: true,
         token: issued.token,

@@ -9,7 +9,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { loadPlugins, PLUGIN_ID_RE } from '../plugins/loader.ts';
-import { issueBoundToken, actionFamily } from '../plugins/runtime.ts';
+import { tryIssueBoundToken, actionFamily } from '../plugins/runtime.ts';
 import { handleWrite } from '../plugins/write-gate.ts';
 
 /**
@@ -87,7 +87,11 @@ export async function handleTokenIssue(req: IncomingMessage, res: ServerResponse
         }
       }
 
-      const issued = issueBoundToken(pluginId, family);
+      const issued = tryIssueBoundToken(pluginId, family);
+      if (!issued) {
+        sendJson(res, 429, { ok: false, error: 'token_capacity' });
+        return;
+      }
       sendJson(res, 200, {
         ok: true,
         token: issued.token,

@@ -129,6 +129,7 @@ export function isProtectedPlugin(id: string, manifestProtected: boolean): boole
 const LEGACY_TOKEN_TTL_MS = 10 * 60 * 1000;
 /** 内存绑定 token TTL：600s（§C.8） */
 const BOUND_TOKEN_TTL_MS = 600 * 1000;
+const BOUND_TOKEN_CAP = 1024; // 现有清单含壳级动作不到 200 个绑定对，额外留出扩展空间
 const DEFAULT_TIMEOUT_MS = 8000;
 const MIN_TIMEOUT_MS = 1000;
 const AUDIT_CAP = 100;
@@ -363,20 +364,32 @@ export type IssuedBoundToken = { token: string; expiresAt: number };
  * 发放入口（§C.8）：同一 pluginId+action 已有未用未过期 token 时复用（单飞复用，不重复签发）。
  * audit 只留非明文的申请记录，绝不写 token 值，也不落盘。
  */
-export function issueBoundToken(pluginId: string, action: string): IssuedBoundToken {
+export function tryIssueBoundToken(pluginId: string, action: string): IssuedBoundToken | null {
   const now = Date.now();
+  const family = actionFamily(action);
+  let reusable: BoundToken | undefined;
   for (const t of boundTokens.values()) {
-    if (t.consumed || now > t.expiresAt) continue;
-    if (t.pluginId === pluginId && actionFamily(t.action) === actionFamily(action)) {
-      return { token: t.token, expiresAt: t.expiresAt };
+    if (t.consumed || now > t.expiresAt) {
+      boundTokens.delete(t.token);
+    } else if (t.pluginId === pluginId && actionFamily(t.action) === family) {
+      reusable = t;
     }
   }
+  if (reusable) return { token: reusable.token, expiresAt: reusable.expiresAt };
+  if (boundTokens.size >= BOUND_TOKEN_CAP) return null;
   const token = randomBytes(24).toString('hex');
   const expiresAt = now + BOUND_TOKEN_TTL_MS;
   boundTokens.set(token, { token, pluginId, action, expiresAt, consumed: false });
   tokenAudit.push({ pluginId, action, issuedAt: now, consumedAt: null });
   if (tokenAudit.length > AUDIT_CAP) tokenAudit.shift();
   return { token, expiresAt };
+}
+
+// 保留原有直接调用契约，容量耗尽时不淘汰仍有效的凭据。
+export function issueBoundToken(pluginId: string, action: string): IssuedBoundToken {
+  const issued = tryIssueBoundToken(pluginId, action);
+  if (!issued) throw Object.assign(new Error('token_capacity'), { code: 'token_capacity' });
+  return issued;
 }
 
 /**
