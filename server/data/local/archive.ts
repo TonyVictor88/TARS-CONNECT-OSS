@@ -1062,7 +1062,7 @@ export async function createArchive(): Promise<OpsResult> {
     inFlight.add(id);
     await rename(tmpDir, path.join(OPS_ARCHIVE_DIR, id));
 
-    const pruned = pruneOldArchives();
+    const pruned = await pruneAfterCreate();
 
     const items = files
       .slice()
@@ -1083,6 +1083,8 @@ export async function createArchive(): Promise<OpsResult> {
         redacted: redacted.total,
         acl: acl.detail === 'non_windows_skip' ? 'mode_0700' : 'hardened',
         pruned: pruned.removed,
+        pruneOk: pruned.ok,
+        pruneFailed: pruned.failed,
       },
     };
   } catch (err) {
@@ -1262,18 +1264,17 @@ function archiveIdTime(id: string): number {
  * 轮转：只动 OPS_ARCHIVE_DIR 下 snap-/persona- 形状的旧批次，合计保留最近 keepCount 份；
  * 每类型至少留最新 1 份；pre-restore-* / .tmp-* / legacy / inFlight 一律不删。
  */
-export function pruneOldArchives(keepCount = readArchiveKeep()): {
-  ok: boolean;
-  keep: number;
-  removed: string[];
-  kept: string[];
-} {
+type PruneResult = { ok: boolean; keep: number; removed: string[]; kept: string[]; failed: string[] };
+
+function planPrune(keepCount: number) {
   const keep = Number.isInteger(keepCount) && keepCount >= 1 ? Math.min(keepCount, KEEP_MAX) : KEEP_FALLBACK;
+  const result: PruneResult = { ok: true, keep, removed: [], kept: [], failed: [] };
   let names: string[] = [];
   try {
     names = fs.readdirSync(OPS_ARCHIVE_DIR);
-  } catch {
-    return { ok: true, keep, removed: [], kept: [] };
+  } catch (error) {
+    result.ok = (error as NodeJS.ErrnoException).code === 'ENOENT';
+    return { result, drop: [] as string[] };
   }
   const candidates: Array<{ id: string; kind: 'snap' | 'persona'; at: number }> = [];
   for (const id of names) {
@@ -1281,8 +1282,10 @@ export function pruneOldArchives(keepCount = readArchiveKeep()): {
     if (!kind) continue;
     if (inFlight.has(id)) continue;
     try {
-      if (!fs.statSync(path.join(OPS_ARCHIVE_DIR, id)).isDirectory()) continue;
+      if (!fs.lstatSync(path.join(OPS_ARCHIVE_DIR, id)).isDirectory()) continue;
     } catch {
+      result.ok = false;
+      result.failed.push(id);
       continue;
     }
     candidates.push({ id, kind, at: archiveIdTime(id) });
@@ -1294,17 +1297,50 @@ export function pruneOldArchives(keepCount = readArchiveKeep()): {
     const newest = candidates.find((c) => c.kind === kind);
     if (newest && !keptSet.has(newest.id)) keptSet.add(newest.id);
   }
-  const removed: string[] = [];
-  for (const c of candidates) {
-    if (keptSet.has(c.id)) continue;
+  result.kept = candidates.filter(c => keptSet.has(c.id)).map(c => c.id);
+  return { result, drop: candidates.filter(c => !keptSet.has(c.id)).map(c => c.id) };
+}
+
+function recordPrune(result: PruneResult, id: string, success: boolean) {
+  if (success) result.removed.push(id);
+  else {
+    result.ok = false;
+    result.failed.push(id);
+  }
+}
+
+// 保持原有同步调用契约。删除结果以文件系统复核为准。
+export function pruneOldArchives(keepCount = readArchiveKeep()): PruneResult {
+  const { result, drop } = planPrune(keepCount);
+  for (const id of drop) {
+    const dir = path.join(OPS_ARCHIVE_DIR, id);
     try {
-      fs.rmSync(path.join(OPS_ARCHIVE_DIR, c.id), { recursive: true, force: true });
-      removed.push(c.id);
+      fs.rmSync(dir, { recursive: true, force: true });
+      recordPrune(result, id, !fs.lstatSync(dir, { throwIfNoEntry: false }));
     } catch {
-      /* 单个删不掉不影响其余 */
+      recordPrune(result, id, false);
     }
   }
-  return { ok: true, keep, removed, kept: candidates.filter((c) => keptSet.has(c.id)).map((c) => c.id) };
+  return result;
+}
+
+// 创建完成后按原策略串行轮转。部分目录被占用时新存档仍然有效。
+async function pruneAfterCreate(): Promise<PruneResult> {
+  const { result, drop } = planPrune(readArchiveKeep());
+  for (const id of drop) {
+    const dir = path.join(OPS_ARCHIVE_DIR, id);
+    if (inFlight.has(id)) { recordPrune(result, id, false); continue; }
+    inFlight.add(id);
+    try {
+      await rm(dir, { recursive: true, force: true });
+      recordPrune(result, id, !fs.lstatSync(dir, { throwIfNoEntry: false }));
+    } catch {
+      recordPrune(result, id, false);
+    } finally {
+      inFlight.delete(id);
+    }
+  }
+  return result;
 }
 
 /* ================================================================== */
@@ -1665,7 +1701,7 @@ export async function createSnapshot(): Promise<OpsResult> {
     inFlight.add(id);
     await rename(tmpDir, path.join(OPS_ARCHIVE_DIR, id));
 
-    const pruned = pruneOldArchives();
+    const pruned = await pruneAfterCreate();
 
     const items = files
       .slice()
@@ -1689,6 +1725,8 @@ export async function createSnapshot(): Promise<OpsResult> {
         bridgeState: bridgeState.length,
         acl: acl.detail === 'non_windows_skip' ? 'mode_0700' : 'hardened',
         pruned: pruned.removed,
+        pruneOk: pruned.ok,
+        pruneFailed: pruned.failed,
       },
     };
   } catch (err) {
