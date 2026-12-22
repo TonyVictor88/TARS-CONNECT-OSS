@@ -7520,6 +7520,7 @@ const LEASE_PEER_TIMEOUT_MS = 2000;
 const LEASE_DROP_LOG_MS = 60 * 1000;
 const leaseRuntime = {
   generation: 0,         // Invalidate queued work even if leadership is regained.
+  onRoleChange: null,
   ready: false,          // false = 没启用租约（老路径 / 测试夹具），门禁一律放行
   cfg: null,             // { mode, priority, preferred, peers:[{url,token}], ttlSec, graceSec }
   token: '',             // 访问 peers 的令牌（缺省 = 本端 consoleToken）
@@ -7832,6 +7833,7 @@ function leaseApplyRole(next, { holder, expiresAt, why } = {}) {
   leaseRuntime.role = next;
   if (prev !== next) {
     leaseRuntime.generation++;
+    leaseRuntime.onRoleChange?.(next);
     const exp = expiresAt ? new Date(expiresAt).toISOString() : '—';
     log(`[lease] 角色 ${next}（holder=${holder || '—'}, expires=${exp}${why ? `, ${why}` : ''}）`);
   }
@@ -17146,6 +17148,7 @@ async function main() {
   // DSH 可用性探活 + 重启容错队列：
   // DSH 重启期间收到的 QQ 消息先入队（不丢），DSH 恢复后按序补投。
   let dshReady = false;
+  let dshMuxReady = false;
   // 2026-11-05：连续失败计数。单次探测失败 **不** 判不可用 —— DSH 在跑推理时
   // `settings.describe` 会偶发超时（实测 18:2x 两次抖动），单次即翻 false 会把
   // 正常消息误入队、还会（旧配置下）往对话里播报「系统服务重启中」。
@@ -17617,6 +17620,7 @@ async function main() {
             setupSleepTimerV2(key);
             scheduleProactiveCheckV2(key);
           }
+          restoreSelfWakesOnBootV2();
           log('桥接模式已确定为 reserved2，恢复有限睡眠定时器');
         }
         void flushQueue().catch((error) => log('补投队列异常:', error?.message ?? error));
@@ -17638,6 +17642,7 @@ async function main() {
             setupSleepTimerV2(key);
             scheduleProactiveCheckV2(key);
           }
+          restoreSelfWakesOnBootV2();
           log('桥接模式已进入二代仿真模式，重建有限睡眠定时器');
         }
         log(`桥接模式已切换为: ${currentMode}`);
@@ -21227,6 +21232,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               setupSleepTimerV2(key);
               scheduleProactiveCheckV2(key);
             }
+            restoreSelfWakesOnBootV2();
             log('控制台：模式进入二代仿真模式，重建有限睡眠定时器');
           }
           log(`控制台：模式已设置为 ${requestedMode}${next.closedAgentPreset ? `（closed-agent preset: ${next.closedAgentPreset}）` : ''}${dshSynced ? '' : ' [仅本地，DSH 未同步]'}`);
@@ -22953,9 +22959,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           } else {
             log('控制台：二代 AI 已恢复');
             for (const key of socialV2.conversations.keys()) {
-            setupSleepTimerV2(key);
-            scheduleProactiveCheckV2(key);
-          }
+              setupSleepTimerV2(key);
+              scheduleProactiveCheckV2(key);
+            }
+            restoreSelfWakesOnBootV2();
           }
           saveSocialV2State();
           sendJson({ ok: true, paused: socialV2.paused });
@@ -25246,7 +25253,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const armed = scheduleSelfWakeTimerV2(key, st.selfWake);
           // W230-D（审计 R5）：排钟成功必须落一行结构化日志（含到点时刻、延时、是否允许睡中）。
           log(`[selfWake:set] ${key} ${delayMin}min 后（at=${new Date(Number(st.selfWake.at)).toISOString()}，allowDuringSleep=${st.selfWake.allowDuringSleep === true}，timer=${armed ? 'armed' : 'not_armed'}）`);
-          sendJson({ ok: true, key, selfWake: st.selfWake, delayMinutes: delayMin });
+          sendJson({ ok: true, key, selfWake: st.selfWake, delayMinutes: delayMin, armed });
           return;
         }
         // ── W233-A：主脑态势感知主动调控（查态 / 调档 / 盯梢任务）。
@@ -37781,7 +37788,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   function normalizeSelfWakeV2(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const at = Number(raw.at);
-    if (!Number.isFinite(at) || at <= 0) return null;
+    if (!Number.isFinite(at) || at <= 0 || at > 8.64e15) return null;
     return {
       id: String(raw.id ?? '').slice(0, 32) || crypto.randomBytes(8).toString('hex'),
       at,
@@ -39561,14 +39568,20 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   convergeSuperAgentTeamV2();
   // W230-D（R1）：重启后把存活的 selfWake 重新排钟 —— 之前只有注释声称会重排，定时器实际全丢。
   // 纯判定在 low-power.mjs 的 decideSelfWakeBootAction（可单测），这里只负责写回与排钟。
-  (function restoreSelfWakesOnBootV2() {
-    if (cfg.socialV2?.enabled === false || socialV2.paused) return;
-    if (currentMode !== 'reserved2') return;
+  function canRunSelfWakesV2() {
+    return dshReady && dshMuxReady && isActiveRole() && currentMode === 'reserved2'
+      && cfg.socialV2?.enabled !== false && !socialV2.paused;
+  }
+
+  function restoreSelfWakesOnBootV2() {
+    if (!canRunSelfWakesV2()) return;
     const nowMs = Date.now();
     let dirty = false;
     for (const [key, st] of socialV2.conversations) {
+      if (st?.selfWakeTimer || !isSessionAllowedInCurrentMode(key)) continue;
       const sw = normalizeSelfWakeV2(st?.selfWake);
       if (!sw) continue;
+      st.selfWake = sw;
       const plan = decideSelfWakeBootAction({ at: sw.at, now: nowMs });
       if (plan.action === 'reschedule') {
         log(`[selfWake:boot] ${key} 重排（还有 ${Math.round(plan.delayMs / 1000)}s，at=${new Date(Number(sw.at)).toISOString()}）`);
@@ -39582,15 +39595,11 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
         log(`[selfWake:boot] ${key} 过期 ${Math.round(plan.staleMs / 60000)}min（>30min），作废`);
       }
       if (plan.action === 'reschedule' || plan.action === 'late_fire') {
-        if (!scheduleSelfWakeTimerV2(key, st.selfWake)) {
-          log(`[selfWake:boot] ${key} 排钟失败（at 无效或已过期），清空`);
-          st.selfWake = null;
-          dirty = true;
-        }
+        scheduleSelfWakeTimerV2(key, st.selfWake);
       }
     }
     if (dirty) saveSocialV2State();
-  })();
+  }
   // W12：崩在半路的那一轮**绝不重放**。st.inFlightAutonomousTurn 是上次进程留给自己的便条：
   // 「我投出去了一轮自主唤醒，没等到收尾」。重启时看到它就说明结局未知 ——
   // 记一条 uncertain 经历，然后清掉；不重发、不重放、不替她补一句（那会是凭空多出来的话）。
@@ -43565,14 +43574,23 @@ if (!lines.length) return '';
   function scheduleSelfWakeTimerV2(key, selfWake) {
     cancelSelfWakeV2(key);
     const at = Number(selfWake?.at);
-    if (!Number.isFinite(at) || at <= Date.now()) return false;
+    if (!canRunSelfWakesV2() || !isSessionAllowedInCurrentMode(key) || !Number.isFinite(at) || at <= 0) return false;
     const delay = Math.max(1000, Math.min(2 ** 31 - 1, at - Date.now()));
     const st = getSocialV2State(key);
-    st.selfWakeTimer = setTimeout(() => {
+    const { id, version } = selfWake;
+    const timer = setTimeout(() => {
+      if (st.selfWakeTimer !== timer || socialV2.conversations.get(key) !== st) return;
       st.selfWakeTimer = null;
+      const current = st.selfWake;
+      if (!canRunSelfWakesV2() || !current || current.id !== id || current.version !== version || current.at !== at) return;
+      if (at > Date.now()) {
+        scheduleSelfWakeTimerV2(key, current);
+        return;
+      }
       fireSelfWakeV2(key);
     }, delay);
-    st.selfWakeTimer.unref?.();
+    st.selfWakeTimer = timer;
+    timer.unref?.();
     return true;
   }
 
@@ -43650,8 +43668,9 @@ if (!lines.length) return '';
         media: [],
         time: Date.now(),
       }).catch((err) => console.warn('[selfWake] sse degraded:', err?.message ?? err));
+    } else {
+      void sendWakePromptV2(key, 'selfWake', { wakeDetail: sw.reason }).catch((error) => log(`[selfWake] 唤醒异常 ${key}:`, error?.message ?? error));
     }
-    void sendWakePromptV2(key, 'selfWake', { wakeDetail: sw.reason }).catch((error) => log(`[selfWake] 唤醒异常 ${key}:`, error?.message ?? error));
     log(`[selfWake] ${key} 闹钟到点（${sw.reason || '未写原因'}）`);
     return true;
   }
@@ -44905,7 +44924,11 @@ if (!lines.length) return '';
       let framesThisStream = 0;
       try {
         log('连接 DSH 事件流…');
-        for await (const envelope of api.events.mux({})) {
+        const onOpen = () => {
+          dshMuxReady = true;
+          restoreSelfWakesOnBootV2();
+        };
+        for await (const envelope of api.events.mux({}, undefined, onOpen)) {
           framesThisStream += 1;
           const frame = envelope.payload;
           // 会话开场快照：只喂 token 账本。它含**历史** turn/end，绝不能让它们走
@@ -45582,6 +45605,7 @@ if (!lines.length) return '';
       } catch (error) {
         log('事件流中断:', error?.message ?? error);
       } finally {
+        dshMuxReady = false;
         // WebSocket 正常关闭和异常中断都会走到这里；必须清掉旧 turn 相关状态，
         // 否则重连后旧 collector/标记残留会导致回复重复累加或误判。
         collectors.clear(); // 清除旧 turn collector，避免重连后残留导致重复累加
@@ -46526,6 +46550,10 @@ if (!lines.length) return '';
   // 角色租约：端口已占住 → 起选举。放在「连 SnowLuma 之前」是有意的：
   // 第一轮选举还没落定（或已经判定为 standby）时，handleIncoming 的门禁已经生效，
   // 不会出现「先收了几条消息再决定谁干活」的窗口。
+  leaseRuntime.onRoleChange = (role) => {
+    if (role === 'active') restoreSelfWakesOnBootV2();
+    else for (const key of socialV2.conversations.keys()) cancelSelfWakeV2(key);
+  };
   initRoleLease(cfg, consoleServer.bridgeToken);
 
   // SnowLuma 尚未就绪时不阻塞桥接启动：SDK 自带后台重连，DSH 侧照常连接。
