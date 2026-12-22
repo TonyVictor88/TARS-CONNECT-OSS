@@ -290,15 +290,20 @@ export function inferLmcTierFromModels(payload: unknown): { models: string[]; ti
 async function probeLmcGatewayOnce(
   fetchFn: typeof fetch,
   base: string,
+  parent: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<LmcGatewayProbe> {
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
+  const signal = parent ? AbortSignal.any([ac.signal, parent]) : ac.signal;
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    const res = await fetchFn(`${base}/v1/models`, { signal: ac.signal });
+    const res = await fetchFn(`${base}/v1/models`, { signal });
+    signal.throwIfAborted();
     if (!res.ok) {
       return { online: false, hasLmcChat: false, models: [], tier: '256k', maxModelLen: null, error: `HTTP ${res.status}` };
     }
     const body = await res.json();
+    signal.throwIfAborted();
     const { models, tier, maxModelLen } = inferLmcTierFromModels(body);
     const hasLmcChat = models.includes('LMC CHAT') || models.length > 0;
     return {
@@ -323,19 +328,93 @@ async function probeLmcGatewayOnce(
   }
 }
 
-export async function probeLmcGateway(deps: BrainRouteDeps = {}): Promise<LmcGatewayProbe> {
+type ProbeOptions = {
+  signal?: AbortSignal;
+  deadline?: number;
+  sample?: (probe: LmcGatewayProbe) => void;
+};
+
+function retryDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    function finish() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    }
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener('abort', finish, { once: true });
+    if (signal?.aborted) finish();
+  });
+}
+
+export async function probeLmcGateway(deps: BrainRouteDeps = {}, opts: ProbeOptions = {}): Promise<LmcGatewayProbe> {
   const fetchFn = deps.fetchImpl ?? fetch;
   const base = (deps.lmcBaseUrl ?? DEFAULT_LMC_BASE).replace(/\/+$/, '');
-  const maxAttempts = deps.fetchImpl ? 1 : 3;
-  let last: LmcGatewayProbe | null = null;
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    last = await probeLmcGatewayOnce(fetchFn, base);
-    if (last.online && last.hasLmcChat) return last;
-    if (attempt < maxAttempts) {
-      await new Promise((resolve) => setTimeout(resolve, 2500));
-    }
+  const remaining = () => (opts.deadline ?? Infinity) - Date.now();
+  let last: LmcGatewayProbe = { online: false, hasLmcChat: false, models: [], tier: '256k', maxModelLen: null, error: 'probe_timeout' };
+  for (let attempt = 1; attempt <= 3 && !opts.signal?.aborted && remaining() > 0; attempt++) {
+    last = await probeLmcGatewayOnce(fetchFn, base, opts.signal, Math.min(PROBE_TIMEOUT_MS, remaining()));
+    if (opts.signal?.aborted || remaining() <= 0) break;
+    opts.sample?.(last);
+    if (last.online && last.hasLmcChat) break;
+    if (attempt < 3) await retryDelay(Math.min(2500, remaining()), opts.signal);
   }
-  return last!;
+  return last;
+}
+
+// W248 原有的启动/状态刷新探测共享一次后台任务。读取只等待首样本，不能被重试和切换占满。
+export function createBrainRouteMonitor(deps: BrainRouteDeps = {}, warn: (detail: string) => void = console.warn) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let last: LmcGatewayProbe | null = null;
+  let observedAt: number | null = null;
+  let first: Promise<void> | null = null;
+
+  function refresh() {
+    if (signal.aborted || first || (observedAt !== null && Date.now() - observedAt < 1000)) return;
+    const initial = readBrainRouteState(deps);
+    const deadline = Date.now() + 18_000; // 三次 4s 探测和两次 2.5s 退避，含调度余量
+    let ready!: () => void;
+    first = new Promise<void>((resolve) => { ready = resolve; });
+    void probeLmcGateway(deps, {
+      signal, deadline,
+      sample(probe) {
+        last = probe;
+        observedAt = Date.now();
+        ready();
+      },
+    }).then(async (probe) => {
+      if (signal.aborted || Date.now() >= deadline || switchInFlight || initial.effective === 'cloud'
+        || (initial.transition && initial.transition.phase !== 'confirmed')) return;
+      const current = readBrainRouteState(deps);
+      // 跨手动切换、重载或进程重启的旧结果不能据以回退。
+      if (initial.transition?.id !== current.transition?.id || initial.updatedAt !== current.updatedAt
+        || initial.state !== current.state) return;
+      const out = await reconcileBrainRouteOnProbe(probe, deps);
+      if (out.record.transition?.phase === 'failed') warn(out.record.lastError || '脑路由回退未确认');
+    }).catch(() => {
+      if (!signal.aborted) warn('脑路由后台探测或协调失败，请检查路由状态文件');
+    }).finally(() => { first = null; ready(); });
+  }
+
+  async function read() {
+    refresh();
+    if (first && !last) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([first, new Promise<void>((resolve) => { timer = setTimeout(resolve, 1100); })]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const probe = last ?? { online: false, hasLmcChat: false, models: [], tier: '256k', maxModelLen: null, error: 'pending' };
+    return {
+      ...readBrainRouteState(deps),
+      lmcProbe: { ...probe, checking: !!first, observedAt: observedAt === null ? null : new Date(observedAt).toISOString() },
+    };
+  }
+
+  return { read, refresh, dispose: () => controller.abort() };
 }
 
 async function postJsonSafe(
@@ -496,12 +575,12 @@ async function switchBrainRouteImpl(
   }
   writeBrainRouteState(pending, deps);
   if (local) {
-    probe = await probeLmcGateway(deps);
+    probe = await probeLmcGateway(deps, { deadline });
+    if (Date.now() >= deadline) return failed('switch_expired', '主脑探测超时');
     if (!probe.online || !probe.hasLmcChat) {
       return failed('lmc_unavailable', probe.error ?? 'LMC :8080 未在线或未加载模型');
     }
     if (targetMode === 'local_split') {
-      if (Date.now() >= deadline) return failed('switch_expired', '主脑探测超时');
       const small = await ensureSplitSmallBrain(fetchFn);
       if (!small.ok) return failed('standalone_unavailable', small.detail);
       standalonePort = small.port;

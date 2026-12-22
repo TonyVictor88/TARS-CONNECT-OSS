@@ -1375,25 +1375,34 @@ function createBrainRouteBar(ui, ctx) {
     } else if (tx && tx.cleanupError) {
       hint.textContent += ' · ' + tx.cleanupError;
     }
+    const sample = snap && snap.lmcProbe;
+    if (sample && sample.checking && !sample.observedAt && (!tx || tx.phase === 'confirmed')) {
+      hint.textContent = ':8080 正在探测，尚无结果';
+    } else if (sample && sample.observedAt) {
+      hint.textContent += ' · 探测于 ' + formatShortTime(sample.observedAt) + (sample.checking ? '（复核中）' : '');
+    }
     if (snap && Array.isArray(snap.history) && snap.history.length > 0) {
       bar.title = snap.history.slice(-5).map((h) => (h.at || '') + ' ' + h.from + '->' + h.to + ' [' + (h.ok ? 'OK' : 'FAIL') + '] ' + (h.error || h.reason || '')).join('\n');
     }
   }
+  let readId = 0;
   async function refresh() {
     if (!bar.isConnected) return;
     if (typeof document !== 'undefined' && document.hidden) return;
+    const id = ++readId;
     try {
       const data = ctx && ctx.api && typeof ctx.api.get === 'function'
         ? await ctx.api.get('/api/vivian/brain-route')
         : await fetch('/api/vivian/brain-route').then((r) => (r.ok ? r.json() : null));
-      if (bar.isConnected && data) paint(data);
+      if (bar.isConnected && id === readId && data) paint(data);
     } catch (err) {
-      if (bar.isConnected) hint.textContent = '状态探测失败: ' + String(err && err.message ? err.message : err);
+      if (bar.isConnected && id === readId) hint.textContent = '状态探测失败: ' + String(err && err.message ? err.message : err);
     }
   }
   async function doSwitch(mode) {
     if (busy) return;
     busy = true;
+    readId++;
     btnCloud.disabled = true;
     btnLmc.disabled = true;
     btnSplit.disabled = true;
