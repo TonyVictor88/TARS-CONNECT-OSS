@@ -225,10 +225,11 @@ export async function runDoctor({
     ? [path.resolve(sub.scriptPath.trim())]
     : [file('tools/subtitle-ocr/ocr.py'), file('qq-bridge/tools/subtitle-ocr/ocr.py')];
   const workerPresent = candidates.some(isFile);
-  add('subtitle_ocr', false, workerPresent,
-    workerPresent ? '存在字幕脚本，未测试识别效果' : '未找到字幕脚本 tools/subtitle-ocr/ocr.py',
+  const enabled = source ? null : sub?.enabled !== false;
+  add('subtitle_ocr', false, enabled === false || workerPresent,
+    enabled === false ? '已明确关闭字幕 OCR，未尝试执行' : workerPresent ? '存在字幕脚本，未测试识别效果' : '未找到字幕脚本 tools/subtitle-ocr/ocr.py',
     '按需提供可信工作程序，核对 socialV2.see.watch.subtitle.scriptPath 和 Python 模型',
-    { workerPresent, inferenceVerified: false });
+    { enabled, workerPresent, inferenceVerified: false });
   add('image_ocr', false, false, '未验证独立 QQ 图片预读，不能由字幕工作程序推断', '请向维护者核对入口和样本');
   for (const name of ['ffmpeg', 'python', 'git']) {
     const found = cmdExists(name);

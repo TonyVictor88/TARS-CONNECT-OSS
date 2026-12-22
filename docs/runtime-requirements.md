@@ -9,7 +9,13 @@
 | 桥加载 | `whalelife-adapter.mjs` 静态导入 `qq-bridge/vendor/whalelife/core-memory-5b762f2/document-store.mjs` | 需要维护者的修改版本、依赖、PATCHES.md 与署名材料。适配层依赖 revision 和并发写入语义 |
 | 普通文本聊天 | 聊天插件 → 桥 direct-chat → DSH 会话。需要已就绪的主脑和已挂载的聊天插件 | 检查聊天路径的模拟回执。独立模型端点响应不能替代此步骤 |
 | 字幕 | 优先取 `socialV2.see.watch.subtitle.scriptPath`，再依次查项目根、桥根下的 `tools/subtitle-ocr/ocr.py`。显式路径建议为绝对路径 | Python 程序接受 `--min-score`，标准输入每行图片路径，标准输出逐行 JSON。需要工作程序、模型和离线样本。单独的 QQ 图片预读未验证 |
+| QQ 图片预读 | 此版未定位独立图片 OCR 工作程序或调用协议 | 待提供入口和离线样本，不能通过字幕体检推断 |
+| WD 标签器 | `plugins/wd-tagger/tagger-worker.py`，模型在 `runtime/models/wd-tagger/<modelId>/`。需 `model.onnx` 和 `selected_tags.csv` | `/api/wd-tagger/status` 可查文件和工作程序状态。缺模型时预热返回 `model_not_downloaded`，请先确认来源和用户意愿。标签结果不能替代文字识别 |
 | Android | `scripts/android/pack-tars-anywhere.mjs` 要求 `SPEC.md`，控制台另需上面的规则。包内 `connect/` 与 `bridge/` 分离 | 确认桥到 server 的导入映射、移动端配置位置和宿主依赖。打包成功也需单独验证装载 |
+
+### 字幕的离线验收
+
+`enabled=false` 时不拉起进程。启用后先核对 `pythonPath` 或 `SUBTITLE_OCR_PYTHON` 和上述脚本，明确模型来源。体检只查文件，`inferenceVerified` 仍为 false。可用临时路径运行 `node --test server/test-image-ocr-worker.mjs`，测试替身模拟工作程序按输入的 `path` 原样回传一行 UTF-8 JSON。成功应含 `ok=true`、`lines` 数组（每项含 `text` 和 `score`）和耗时 `ms`，失败应含 `ok=false` 与 `why`。收到匹配结果后才能把工作程序记为就绪。测试未采集屏幕，也未验证真实模型的准确率。
 
 ## 配置核对
 
