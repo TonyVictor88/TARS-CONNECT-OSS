@@ -100,6 +100,29 @@ async function fixture(t, fn) {
   });
 }
 
+test('TARS-051 a rejected candidate cleans up before import returns', t =>
+  fixture(t, async ({ failAt, state, install, unchanged }) => {
+    globalThis.__cleaned = 0;
+    t.after(() => { delete globalThis.__cleaned; });
+    failAt((src, dst) => dst === state);
+    const res = await install('candidate', 'return async () => { await new Promise(r=>setImmediate(r)); globalThis.__cleaned++; };');
+    assert.equal(res.ok, false);
+    unchanged();
+    assert.equal(globalThis.__cleaned, 1);
+  }));
+
+test('TARS-051 a successful upgrade waits for the replaced registration, not the new one', t =>
+  fixture(t, async ({ install, runtime, route }) => {
+    globalThis.__cleaned = [];
+    t.after(() => { delete globalThis.__cleaned; });
+    assert.ok((await install('one', 'return async () => { await new Promise(r=>setImmediate(r)); globalThis.__cleaned.push("one"); };')).ok);
+    assert.ok((await install('two', 'return () => globalThis.__cleaned.push("two");')).ok);
+    assert.ok(route('two'));
+    assert.deepEqual(globalThis.__cleaned, ['one']);
+    await runtime.disableAllPlugins();
+    assert.deepEqual(globalThis.__cleaned, ['one', 'two']);
+  }));
+
 for (const fault of ['rename', 'register', 'state']) {
   test('TARS-052 preserve old disk, routes and settings on ' + fault + ' failure', t =>
     fixture(t, async ({ failAt, target, state, install, unchanged }) => {
@@ -147,6 +170,31 @@ test('TARS-052 installed protection survives an unprotected replacement manifest
     const result = await install('candidate');
     assert.equal(result.error, 'protected_plugin');
     unchanged();
+  }));
+
+test('TARS-051 shutting down during a new install prevents late publication', t =>
+  fixture(t, async ({ target, route, runtime }) => {
+    const ready = Promise.withResolvers(), wait = Promise.withResolvers();
+    globalThis.__ready = ready.resolve;
+    globalThis.__wait = wait.promise;
+    const fresh = 'new-fixture';
+    const records = globalThis.__fixtureRecords;
+    const added = { ...records[0], id: fresh, dir: path.join(path.dirname(target), fresh) };
+    Object.defineProperty(globalThis, '__fixtureRecords', {
+      configurable: true, get: () => fs.existsSync(added.dir) ? [...records, added] : records,
+    });
+    const installation = runtime.importPluginZip(pack({
+      'manifest.json': JSON.stringify({ id: fresh, defaultEnabled: true }),
+      'index.ts': code('new', 'globalThis.__ready(); await globalThis.__wait;')
+    }), feature);
+    assert.equal(await Promise.race([ready.promise, installation]), undefined);
+    await runtime.disableAllPlugins();
+    wait.resolve();
+    const result = await installation;
+    assert.equal(result.ok, false);
+    assert.equal(result.error, 'busy');
+    assert.equal(result.detail.rollback, 'complete');
+    assert.equal(route('new'), false);
   }));
 
 test('TARS-052 isolated candidate, single publication, distinct backups', t =>

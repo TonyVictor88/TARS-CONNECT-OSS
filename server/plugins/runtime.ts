@@ -565,6 +565,7 @@ export async function readJsonObject(req: IncomingMessage, limit = Infinity): Pr
 type InternalRuntime = PluginRuntime & {
   ctx: PluginCtx;
   /** 摘挂：清空全部已注册路由（unmount 后 matcher 不再命中）。 */
+  sealRoutes(): void;
   clearRoutes(): void;
   /** 重挂前复位：清路由 / 故障状态，供重新 register。 */
   resetRuntimeState(): void;
@@ -573,6 +574,7 @@ type InternalRuntime = PluginRuntime & {
 export function createRuntime(input: { record: PluginRecord; features: FeatureGetter }): PluginRuntime {
   const { record, features } = input;
   const routes: InternalRoute[] = [];
+  let acceptingRoutes = true;
   const errors = new Map<string, string>();
   // 单飞互斥：flightKey → 入场时刻；命中即 409。Map 留存 startedAt 供拒绝响应计算 elapsedMs。
   const inflight = new Map<string, { startedAt: number }>();
@@ -588,6 +590,10 @@ export function createRuntime(input: { record: PluginRecord; features: FeatureGe
     pluginDir: record.dir,
 
     addRoute(method, path, handler, opts) {
+      if (!acceptingRoutes) {
+        writePluginLog(record.id, 'warn', '注册期已结束，忽略迟到的路由');
+        return;
+      }
       // §2.1 校验 5：opts.readOnly 必填
       if (opts === null || typeof opts !== 'object' || typeof opts.readOnly !== 'boolean') {
         throw new Error('opts.readOnly required');
@@ -886,10 +892,13 @@ export function createRuntime(input: { record: PluginRecord; features: FeatureGe
     },
     fault,
     ctx,
+    sealRoutes() { acceptingRoutes = false; },
     clearRoutes() {
+      acceptingRoutes = false;
       routes.splice(0, routes.length);
     },
     resetRuntimeState() {
+      acceptingRoutes = false;
       routes.splice(0, routes.length);
       errors.clear();
       fault = null;
@@ -934,61 +943,115 @@ type Entry = {
   importMtime: number | null;
   registerError: string | null;
   generation?: number;
+  namedDisable?: () => unknown;
+  dispose?: () => Promise<void>;
+  idle?: Promise<void>;
+  cleaning?: Promise<void>;
 };
 
 const entries = new Map<string, Entry>();
+let shutdownEpoch = 0;
 const usedRoutes = new Map<string, string>();
 
-async function registerEntry(entry: Entry, features: FeatureGetter, staging = false): Promise<boolean> {
-  const { record } = entry;
+async function waitForRelease(task: Promise<void>): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      task.then(() => true),
+      new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 800); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runDisposer(entry: Entry, dispose: () => Promise<void>): Promise<void> {
+  const task = dispose().finally(() => { entry.cleaning = undefined; });
+  entry.cleaning = task;
+  if (!await waitForRelease(task)) writePluginLog(entry.record.id, 'warn', '清理超过 800ms，完成前拒绝重新挂载');
+}
+
+// 所有回调只属于一次注册。即使模块 URL 和命名空间复用，资源也不能跨代残留。
+function releaseEntry(entry: Entry): Promise<void> {
+  const dispose = entry.dispose;
+  entry.dispose = undefined;
+  if (dispose) entry.idle = runDisposer(entry, dispose);
+  return entry.idle ?? Promise.resolve();
+}
+
+function registerEntry(entry: Entry, features: FeatureGetter, staging = false): Promise<boolean> {
   const generation = (entry.generation ?? 0) + 1;
   entry.generation = generation;
   for (const r of entry.rt.routes) usedRoutes.delete(`${r.method} ${r.path}`);
   entry.rt.resetRuntimeState();
-  // 注册期间只允许插件触碰暂存路由表。挂载被撤销时，迟到的 register 不能重新发布路由。
+  const previous = releaseEntry(entry);
+  const task = previous.then(() => {
+    if (entry.generation !== generation) return false;
+    if (entry.cleaning) {
+      entry.registerError = '旧注册仍在清理，请稍后重试';
+      return false;
+    }
+    return activate(entry, features, staging, generation);
+  });
+  // 迟到的注册要自行回收，下一轮必须等它结束才可复用模块级资源。
+  entry.idle = task.then(() => {}, err => writePluginLog(entry.record.id, 'warn', '注册异常 ' + String(err)));
+  return task;
+}
+
+async function activate(entry: Entry, features: FeatureGetter, staging: boolean, generation: number): Promise<boolean> {
+  const { record } = entry;
   const rt = createRuntime({ record, features }) as InternalRuntime;
   let meta = entry.meta;
   let service = entry.service;
+  let plugin = entry.mod;
+  let namedDisable = entry.namedDisable;
+  let cleanup: (() => unknown) | undefined;
+  let onDisable: (() => unknown) | undefined;
+  const dispose = async () => {
+    // 两种契约彼此独立，某个回调卡住不能阻止另一个开始释放。
+    await Promise.all([cleanup, onDisable].map(async fn => {
+      if (!fn) return;
+      try { await fn(); }
+      catch (err) { writePluginLog(record.id, 'warn', '停用钩子异常 ' + String(err)); }
+    }));
+  };
   entry.meta = null;
   entry.service = null;
   let registerError: string | null = null;
   try {
-    // §13.5：import URL 带 index.ts 的 mtime 作 cache-bust 后缀；mtime 未变才复用已缓存模块引用，
-    // 一旦文件被改（reload / 停用后重挂）即换新 URL 重新 import，禁止复用旧模块命名空间。
     const indexPath = join(record.dir, 'index.ts');
     let mtimeMs: number | null = null;
-    try {
-      mtimeMs = statSync(indexPath).mtimeMs;
-    } catch {
-      mtimeMs = null;
-    }
-    const suffix = staging ? '&install=' + randomBytes(8).toString('hex') : '';
-    const modUrl = `${pathToFileURL(indexPath).href}?t=${mtimeMs ?? Date.now()}${suffix}`;
-    const cacheHit = entry.mod !== null && entry.importMtime !== null && entry.importMtime === mtimeMs;
-    let plugin = entry.mod;
-    if (!cacheHit) {
-      const mod = await import(modUrl);
-      plugin = mod?.default;
-      if (!plugin || typeof plugin.register !== 'function') {
-        throw new Error('缺少默认导出 register(ctx)');
-      }
+    try { mtimeMs = statSync(indexPath).mtimeMs; } catch { mtimeMs = null; }
+    if (!plugin || entry.importMtime === null || entry.importMtime !== mtimeMs) {
+      const suffix = staging ? '&install=' + randomBytes(8).toString('hex') : '';
+      const mod = await import(`${pathToFileURL(indexPath).href}?t=${mtimeMs ?? Date.now()}${suffix}`);
       if (entry.generation !== generation) return false;
-      entry.mod = plugin;
+      plugin = mod?.default;
+      if (!plugin || typeof plugin.register !== 'function') throw new Error('缺少默认导出 register(ctx)');
+      namedDisable = typeof mod.onDisable === 'function' ? mod.onDisable : undefined;
       entry.importMtime = mtimeMs;
-      meta = (mod as Record<string, unknown> | undefined)?.pageMeta ?? null;
-      service = (mod as Record<string, unknown> | undefined)?.service ?? null;
+      meta = mod.pageMeta ?? null;
+      service = mod.service ?? null;
     }
-    await plugin.register(rt.ctx);
+    const hook = plugin.onDisable ?? namedDisable;
+    if (typeof hook === 'function') onDisable = hook.bind(plugin);
+    const result = await plugin.register(rt.ctx);
+    if (typeof result === 'function' && result !== hook) cleanup = result as () => unknown;
   } catch (err) {
     registerError = (err as Error)?.message || String(err) || 'register failed';
   }
-  if (entry.generation !== generation) return false;
+  rt.sealRoutes();
+  if (entry.generation !== generation) {
+    await runDisposer(entry, dispose);
+    return false;
+  }
   entry.registerError = registerError;
   if (registerError) {
     rt.clearRoutes();
     entry.mod = null;
     entry.rt.errors.set(record.id, registerError);
     entry.rt.fault = { status: 'broken', reason: registerError };
+    await runDisposer(entry, dispose);
     return false;
   }
 
@@ -1005,6 +1068,7 @@ async function registerEntry(entry: Entry, features: FeatureGetter, staging = fa
     rt.clearRoutes();
     entry.mod = null;
     entry.registerError = reason;
+    await runDisposer(entry, dispose);
     return false;
   }
 
@@ -1012,6 +1076,9 @@ async function registerEntry(entry: Entry, features: FeatureGetter, staging = fa
     usedRoutes.set(`${r.method} ${r.path}`, record.id);
   }
   entry.rt = rt;
+  entry.mod = plugin;
+  entry.namedDisable = namedDisable;
+  entry.dispose = cleanup || onDisable ? dispose : undefined;
   entry.meta = meta;
   entry.service = service;
   return true;
@@ -1163,6 +1230,8 @@ export async function mountAllPlugins(
   records: PluginRecord[],
   features: FeatureGetter,
 ): Promise<PluginRuntime[]> {
+  const epoch = shutdownEpoch;
+  await Promise.all([...entries.keys()].map(unmountPluginAndWait));
   entries.clear();
   usedRoutes.clear();
 
@@ -1179,13 +1248,14 @@ export async function mountAllPlugins(
   const bootRecords = registered.added.length > 0 ? loadPlugins().items : records;
 
   for (const record of bootRecords) {
+    if (epoch !== shutdownEpoch) break;
     if (!record.enabled) continue;
     if (record.status !== 'ok') continue;
 
     const rt = createRuntime({ record, features }) as InternalRuntime;
     const entry: Entry = { record, rt, mod: null, meta: null, service: null, importMtime: null, registerError: null };
-    await registerEntry(entry, features);
     entries.set(record.id, entry);
+    await registerEntry(entry, features);
   }
 
   return getMountedRuntimes();
@@ -1252,7 +1322,7 @@ export async function reloadPlugin(id: string, features: FeatureGetter): Promise
   return { ok: true, needsRestart: false, routes: entry.rt.routes };
 }
 
-export type UnmountResult = { ok: true; alreadyUnmounted: boolean };
+export type UnmountResult = { ok: true; alreadyUnmounted: boolean; cleanupPending?: true };
 
 /**
  * 摘除插件：把该插件注册的 method+path 从统一 matcher 摘掉；
@@ -1266,41 +1336,24 @@ export function unmountPlugin(id: string): UnmountResult {
     usedRoutes.delete(`${r.method} ${r.path}`);
   }
   entry.rt.clearRoutes();
-  // 可选停用钩子：插件借此释放自持资源（如镜像监听端口）；抛错只记日志，不影响摘路由。
-  try {
-    if (entry.mod && typeof entry.mod.onDisable === 'function') {
-      Promise.resolve(entry.mod.onDisable()).catch((err: unknown) => {
-        writePluginLog(id, 'warn', `onDisable 钩子异常：${(err as Error).message || String(err)}`);
-      });
-    }
-  } catch (err) {
-    writePluginLog(id, 'warn', `onDisable 钩子异常：${(err as Error).message || String(err)}`);
-  }
+  void releaseEntry(entry);
   return { ok: true, alreadyUnmounted: false };
 }
 
-/** 停机/重启前调用所有已挂载插件的 onDisable() 钩子，释放镜像端口等自持资源（最多等 800ms）。 */
+// 保留同步摘路由的接口。HTTP、重扫和替换需要等待异步资源释放。
+export async function unmountPluginAndWait(id: string): Promise<UnmountResult> {
+  const entry = entries.get(id);
+  const result = unmountPlugin(id);
+  if (entry?.idle && (!await waitForRelease(entry.idle) || entry.cleaning)) {
+    return { ...result, cleanupPending: true };
+  }
+  return result;
+}
+
+/** 停机时先撤销所有发布资格，再并发等待清理，沿用 800ms 停机预算。 */
 export async function disableAllPlugins(): Promise<void> {
-  const tasks: Promise<unknown>[] = [];
-  for (const [id, entry] of entries.entries()) {
-    if (entry.mod && typeof entry.mod.onDisable === 'function') {
-      try {
-        tasks.push(
-          Promise.resolve(entry.mod.onDisable()).catch((err: unknown) => {
-            writePluginLog(id, 'warn', `onDisable 钩子异常：${(err as Error).message || String(err)}`);
-          }),
-        );
-      } catch (err) {
-        writePluginLog(id, 'warn', `onDisable 钩子异常：${(err as Error).message || String(err)}`);
-      }
-    }
-  }
-  if (tasks.length > 0) {
-    await Promise.race([
-      Promise.allSettled(tasks),
-      new Promise<void>((r) => setTimeout(r, 800)),
-    ]);
-  }
+  shutdownEpoch++;
+  await Promise.allSettled([...entries.keys()].map(unmountPluginAndWait));
 }
 
 export type DoctorInfo = {
@@ -1581,10 +1634,11 @@ export async function rescanPlugins(features: FeatureGetter): Promise<RescanOutc
       const dirGone = !freshIds.has(id) || !existsSync(entry.record.dir);
       if (dirGone) {
         // 彻底摘除：摘路由 → 删注册表条目（同时清 pageMeta 派生源）→ 剪持久化状态键。
-        unmountPlugin(id);
+        const releasing = unmountPluginAndWait(id);
         entries.delete(id);
         removePersistedState(id);
         removed.push(id);
+        await releasing;
       }
     }
 
@@ -1653,6 +1707,7 @@ export async function importPluginZip(
 
   const incomingSub = join(INCOMING_DIR, randomBytes(16).toString('hex'));
   importBusy = true;
+  const epoch = shutdownEpoch;
   // 覆盖场景状态（提升到函数作用域，供外层 catch 回滚）。
   let backupDir: string | null = null;
   let backupRel: string | null = null;
@@ -1662,15 +1717,12 @@ export async function importPluginZip(
   let parked = false;
   let installed = false;
   let candidate: Entry | null = null;
-  function rollback(status: number, error: string, detail: Record<string, unknown> = {}): ImportOutcome {
+  async function rollback(status: number, error: string, detail: Record<string, unknown> = {}): Promise<ImportOutcome> {
     const id = importingId;
     if (candidate) {
       candidate.rt.clearRoutes();
-      const mod = candidate.mod;
-      if (mod?.onDisable) {
-        void Promise.resolve().then(() => mod.onDisable?.()).catch(err =>
-          writePluginLog(id, 'warn', '候选插件清理失败 ' + String(err)));
-      }
+      await releaseEntry(candidate);
+      if (candidate.cleaning) detail = { ...detail, cleanupPending: true };
     }
     try {
       if (installed) {
@@ -1773,6 +1825,11 @@ export async function importPluginZip(
       });
     }
 
+    // 停用后可立即升级。先等旧注册退出，超时在移动目录前失败。
+    const live = entries.get(id);
+    if (live?.idle && !await waitForRelease(live.idle)) return importFail(409, 'busy');
+    if (live?.cleaning || epoch !== shutdownEpoch || live !== entries.get(id)) return importFail(409, 'busy');
+
     if (existed && force) {
       const persisted = readPersistedState()?.plugins[id]?.enabled;
       preservedEnabled = typeof persisted === 'boolean' ? persisted : Boolean(existingRec?.enabled);
@@ -1820,35 +1877,36 @@ export async function importPluginZip(
     // 闸 6：实际安装路径上的 schema / 依赖 / 路由仍必须通过正式 loader。
     const fresh = loadPlugins();
     const rec = fresh.items.find((r) => r.id === id);
-    if (!rec) return rollback(400, 'manifest_invalid', { reason: 'loader 未收录该插件' });
-    if (rec.status === 'conflict') return rollback(409, 'route_conflict', { conflict: rec.error, routes: rec.routes });
+    if (!rec) return await rollback(400, 'manifest_invalid', { reason: 'loader 未收录该插件' });
+    if (rec.status === 'conflict') return await rollback(409, 'route_conflict', { conflict: rec.error, routes: rec.routes });
     if (rec.problems.length > 0 || rec.status === 'broken' || rec.status === 'blocked') {
-      return rollback(400, 'manifest_invalid', { issues: rec.problems.slice(0, 5) });
+      return await rollback(400, 'manifest_invalid', { issues: rec.problems.slice(0, 5) });
     }
 
     const enabled = backupDir ? preservedEnabled : m.defaultEnabled === true;
     const previous = entries.get(id);
     const generation = previous?.generation;
+    if (previous?.cleaning || epoch !== shutdownEpoch) return await rollback(409, 'busy');
     if (enabled) {
       const rt = createRuntime({ record: rec, features }) as InternalRuntime;
       candidate = { record: rec, rt, mod: null, meta: null, service: null, importMtime: null, registerError: null };
       if (!await registerEntry(candidate, features, true)) {
-        return rollback(400, 'manifest_invalid', { reason: '注册挂载失败',
+        return await rollback(400, 'manifest_invalid', { reason: '注册挂载失败',
           registerError: candidate.registerError ? stripInternalPaths(candidate.registerError) : null });
       }
-      if (previous !== entries.get(id) || generation !== previous?.generation) return rollback(409, 'busy');
+      if (epoch !== shutdownEpoch || previous !== entries.get(id) || generation !== previous?.generation) return await rollback(409, 'busy');
       const conflict = candidate.rt.routes.some(r => {
         const owner = usedRoutes.get(r.method + ' ' + r.path);
         return owner !== undefined && owner !== id;
       });
-      if (conflict) return rollback(409, 'route_conflict');
+      if (conflict) return await rollback(409, 'route_conflict');
     }
     // 状态文件落盘至路由切换之间没有异步间隙。旧版直到这一刻仍可匹配。
     try {
       persistPluginEnabledSync(id, enabled);
     } catch (error) {
       console.error('[import] 启用态落盘失败', error);
-      return rollback(500, 'persist_failed', { reason: '启用态落盘失败' });
+      return await rollback(500, 'persist_failed', { reason: '启用态落盘失败' });
     }
     if (previous) unmountPlugin(id);
     if (candidate) {
@@ -1860,8 +1918,10 @@ export async function importPluginZip(
     if (parked) cleanupDir(parkedDir);
     parked = installed = false;
     candidate = null;
+    await previous?.idle;
 
     const warnings: string[] = [];
+    if (previous?.cleaning) warnings.push('旧版资源仍在清理，请检查插件日志');
     if (backupDir && backupRel) {
       warnings.push(`已覆盖同名插件，旧版本备份在 ${backupRel}`);
     }
@@ -1880,7 +1940,7 @@ export async function importPluginZip(
   } catch (err) {
     console.error(`[import] 未预期异常: ${(err as Error).message || String(err)}`);
     cleanupDir(incomingSub);
-    return rollback(500, 'persist_failed', { reason: '导入过程发生内部错误' });
+    return await rollback(500, 'persist_failed', { reason: '导入过程发生内部错误' });
   } finally {
     importingId = '';
     importBusy = false;

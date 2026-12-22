@@ -21,7 +21,7 @@ import type { ActionDef, PluginRecord } from '../plugins/loader.ts';
 import {
   persistPluginEnabled,
   mountPlugin,
-  unmountPlugin,
+  unmountPluginAndWait,
   reloadPlugin,
   getDoctorInfo,
   lastTokenAudit,
@@ -385,7 +385,11 @@ export async function handlePluginAction(
             return;
           }
         } else {
-          unmountPlugin(id);
+          const disabled = await unmountPluginAndWait(id);
+          if (disabled.cleanupPending) {
+            sendJson(res, 200, { ok: true, id, enabled, cleanupPending: true, needsRestart: true });
+            return;
+          }
         }
 
         sendJson(res, 200, { ok: true, id, enabled, needsRestart: false });

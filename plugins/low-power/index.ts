@@ -46,9 +46,7 @@ const KEEPALIVE_INTERVAL_MS = 15_000;
 const KEEPALIVE_PROBE_TIMEOUT_MS = 800;
 
 let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
-let keepaliveBusy = false;
-let keepaliveMode = '';
-let keepaliveTarget = '';
+let keepaliveEpoch = 0;
 
 function startLowPowerKeepalive(ctx: {
   log?: (level: 'info' | 'warn' | 'error', msg: string) => void;
@@ -56,9 +54,14 @@ function startLowPowerKeepalive(ctx: {
   if (typeof ctx.log !== 'function') return;
   if (keepaliveTimer) return;
   const log = ctx.log;
+  const epoch = ++keepaliveEpoch;
+  let keepaliveBusy = false;
+  let keepaliveMode = '';
+  let keepaliveTarget = '';
 
   const keepalive = createLocalLlmKeepalive({
     probe: async () => {
+      if (epoch !== keepaliveEpoch) return false;
       try {
         const res = await fetch('http://127.0.0.1:' + KEEPALIVE_PORT + '/v1/models', {
           signal: AbortSignal.timeout(KEEPALIVE_PROBE_TIMEOUT_MS),
@@ -70,6 +73,7 @@ function startLowPowerKeepalive(ctx: {
       }
     },
     start: async (modelId) => {
+      if (epoch !== keepaliveEpoch) return false;
       try {
         const res = await startStandaloneModel({ model: modelId, port: KEEPALIVE_PORT });
         if (!res.ok) {
@@ -101,11 +105,11 @@ function startLowPowerKeepalive(ctx: {
   }
 
   async function tick(): Promise<void> {
-    if (keepaliveBusy) return;
+    if (epoch !== keepaliveEpoch || keepaliveBusy) return;
     keepaliveBusy = true;
     try {
       await refreshSnapshot();
-      await keepalive.tick();
+      if (epoch === keepaliveEpoch) await keepalive.tick();
     } catch (err) {
       log('warn', '[low-power:keepalive] tick failed: ' + String(err));
     } finally {
@@ -122,6 +126,7 @@ function startLowPowerKeepalive(ctx: {
 
 /** 插件摘挂/停机钩子：释放保活定时器（runtime 摘挂或 disableAllPlugins 时调用）。 */
 export function onDisable(): void {
+  keepaliveEpoch++;
   if (keepaliveTimer) clearInterval(keepaliveTimer);
   keepaliveTimer = null;
 }
