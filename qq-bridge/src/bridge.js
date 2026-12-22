@@ -736,7 +736,7 @@ function renameWithRetry(from, to, attempts = 4) {
     } catch (error) {
       lastError = error;
       if (error?.code !== 'EPERM' && error?.code !== 'EBUSY' && error?.code !== 'EACCES') throw error;
-      // 同步忙等一小会儿：调用点大多在启动/收尾路径，不值得为它改成异步。
+      if (i + 1 === attempts) break; // 最后一次失败后无需等待
       try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40 * (i + 1)); } catch {}
     }
   }
@@ -879,11 +879,11 @@ async function probeLmcGateway(timeoutMs = 1200) {
 }
 
 // 原子写 JSON 文件：先写唯一临时文件再 rename，避免进程中断写坏配置，也避免固定临时名被并发/符号链接攻击利用。
-function atomicWriteJson(file, obj) {
+function atomicWriteJson(file, obj, space = 2) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, space) + '\n', { encoding: 'utf8', mode: 0o600 });
     renameWithRetry(tmp, file);
   } catch (error) {
     // 失败时别把随机名临时文件留在 state/ 里当垃圾。
@@ -17485,9 +17485,10 @@ async function main() {
       resetRotationCounters(st);
     }
     saveState();
-    saveSocialV2State();
+    const persisted = saveSocialV2State();
     stopRetiredSessionWork(sessionId, key);
     log(`会话权限已变化，停用旧映射 ${key} -> ${sessionId}`);
+    return persisted;
   }
 
   function reconcileSessionPolicies() {
@@ -38286,10 +38287,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     return out;
   }
 
-  function saveSocialV2State() {
+  function saveSocialV2State(conversations = socialV2.conversations) {
     // 单写者：待机端一行都不落盘。它这份 state 不会被 active 使用，写了也只是
     // 让「下次切换后新主用的是旧记忆」这件事更难发现。
-    if (!stateWriteAllowed('social-v2.json（二代状态）')) return;
+    if (!stateWriteAllowed('social-v2.json（二代状态）')) return false;
     try {
       const obj = {
         paused: socialV2.paused,
@@ -38310,7 +38311,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           epoch: currentAwarenessGearEpoch,
         },
       };
-      for (const [key, st] of socialV2.conversations) {
+      for (const [key, st] of conversations) {
         obj.conversations[key] = {
           wakeConfig: st.wakeConfig,
           recentMessages: st.recentMessages.slice(-200),
@@ -38401,9 +38402,11 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           friendDayTotal: Math.max(0, Number(socialV2.moodGlobal.friendDayTotal) || 0)
         }
         : null;
-      atomicWriteJson(SOCIAL_V2_FILE, obj);
+      atomicWriteJson(SOCIAL_V2_FILE, obj, 0);
+      return true;
     } catch (error) {
       log('保存 socialV2 状态失败:', error?.message ?? error);
+      return false;
     }
   }
 
@@ -39376,7 +39379,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     return before - st.activeTopics.length;
   }
 
-  function appendMemoryV2(st, category, content, extra = {}) {
+  function appendMemoryV2(st, category, content, extra = {}, persist = true) {
     if (!st) return;
     const text = redactKnownTokensOnly(String(content ?? '')).trim();
     const cat = String(category || '').trim();
@@ -39460,7 +39463,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
         }
       }
     }
-    saveSocialV2State();
+    if (persist) saveSocialV2State();
   }
 
   /**
@@ -42194,30 +42197,36 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
         reason: decision.reason,
         at: Date.now()
       });
-    // 1) 长期记忆（同一份存储：activeTopics，下次唤醒会出现在【进行中的话题】里）
-    //    替换语义：先删掉所有旧交接，再写新的 ⇒ 记忆里最多 1 条（否则会堆积、淹没 persona）。
-    dropHandoffTopicsV2(st);
-    appendMemoryV2(st, 'activeTopic', handoff.memory);
-    // 2) 交接块交给下一次唤醒 prompt
-    st.rotationHandoff = { text: handoff.text, at: Date.now(), from: oldSession };
-    // 3) 计数清零必须在 retireSession 之前/之后都行，但必须在**保存之前**
-    if (aggregated) resetAggregatedRotationCounters(memberEntries);
-    else resetRotationCounters(st);
-    for (const member of rotationMembers) {
-      if (member === key) continue;
-      const mst = socialV2.conversations.get(member);
-      if (!mst) continue;
-      dropHandoffTopicsV2(mst);
-      appendMemoryV2(mst, 'activeTopic', handoff.memory);
-      mst.rotationHandoff = { text: handoff.text, at: Date.now(), from: oldSession };
-      mst.rotationPending = { from: oldSession, reason: decision.reason, tokens: decision.tokens, at: Date.now() };
-      saveSocialV2State();
+    // 先在副本里准备所有入口。同一份交接只发布完整快照，任一写入失败都不能提前退役。
+    const at = Date.now();
+    const staged = new Map(socialV2.conversations);
+    const alarms = [];
+    for (const member of memberEntries) {
+      const original = member.st;
+      const next = { ...original, activeTopics: Array.isArray(original.activeTopics) ? original.activeTopics.map(t => t && { ...t }) : [] };
+      dropHandoffTopicsV2(next);
+      appendMemoryV2(next, 'activeTopic', handoff.memory, {}, false);
+      next.rotationHandoff = { text: handoff.text, at, from: oldSession };
+      next.rotationPending = { from: oldSession, reason: decision.reason, tokens: decision.tokens, at };
+      staged.set(member.key, next);
+      if (original.selfWakeTimer && original.selfWake) alarms.push(member);
     }
-    // 4) 换会话（异步停旧会话 + 归档）；共享主脑必须级联退役，避免任何入口指向死会话。
-    retireSession(key, { cascadeShared: aggregated });
+    if (aggregated) resetAggregatedRotationCounters(memberEntries.map(m => staged.get(m.key)));
+    else resetRotationCounters(staged.get(key));
+    if (!saveSocialV2State(staged)) throw new Error('交接未持久化，保留原会话');
+    for (const m of memberEntries) Object.assign(m.st, staged.get(m.key));
+
+    // 退役会清计时器、更新令牌并再次保存。只重排当时仍有效的闹钟。
+    let persisted;
+    try {
+      persisted = retireSession(key, { cascadeShared: aggregated });
+    } finally {
+      for (const m of alarms) {
+        if (!m.st.selfWakeTimer && m.st.selfWake) scheduleSelfWakeTimerV2(m.key, m.st.selfWake);
+      }
+    }
     markStaleSubagentBindingsForParent(oldSession);
-    st.rotationPending = { from: oldSession, reason: decision.reason, tokens: decision.tokens, at: Date.now() };
-    saveSocialV2State();
+    if (persisted === false && !saveSocialV2State()) throw new Error('已退役旧会话，更新后的令牌持久化失败');
     appendActivity(`会话轮转：${oldSession} → 新会话（原因：${decision.reason}；未读 ${Array.isArray(st.unread) ? st.unread.length : 0} 条保留）`);
     log(`[reserved2] 会话轮转 ${key}：${oldSession} → 新会话（${decision.reason}，基数来源 ${decision.source}）`);
     return { from: oldSession, reason: decision.reason, tokens: decision.tokens };
