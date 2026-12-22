@@ -24866,49 +24866,61 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const digest = crypto.createHash('sha256').update(`${target}\n${clientMessageId}\n${text}`).digest('hex');
           const idemKey = `${target}:${clientMessageId}`;
           const now = Date.now();
-          for (const [key, val] of SUPERAGENT_IDEMPOTENCY.entries()) {
-            if (now - val.at > SUPERAGENT_IDEMPOTENCY_TTL_MS) SUPERAGENT_IDEMPOTENCY.delete(key);
+          for (const [key, val] of SUPERAGENT_IDEMPOTENCY) {
+            if (!val.pending && now - val.at > SUPERAGENT_IDEMPOTENCY_TTL_MS) SUPERAGENT_IDEMPOTENCY.delete(key);
           }
           const prior = SUPERAGENT_IDEMPOTENCY.get(idemKey);
           if (prior) {
             if (prior.digest !== digest) { sendJson({ ok: false, error: 'idempotency-conflict' }, 409); return; }
-            sendJson({ ...prior.response, idempotent_replay: true });
+            if (prior.pending) await prior.pending;
+            sendJson({ ...prior.response, idempotent_replay: true }, prior.status);
             return;
           }
-          const keyParts = target.split(':');
-          let sent;
+          if (SUPERAGENT_IDEMPOTENCY.size >= 2000) {
+            const oldest = [...SUPERAGENT_IDEMPOTENCY].find(([, entry]) => !entry.pending);
+            if (!oldest) { sendJson({ ok: false, error: 'send-queue-busy' }, 503); return; }
+            SUPERAGENT_IDEMPOTENCY.delete(oldest[0]);
+          }
+
+          // 同一房间同一键只允许一个在途操作。明确拒绝可重试，传输未知保留至缓存过期。
+          const { promise, resolve } = Promise.withResolvers();
+          const entry = { digest, at: now, pending: promise, status: 200, response: null };
+          SUPERAGENT_IDEMPOTENCY.set(idemKey, entry);
           try {
-            sent = await sendMessagesV2(target, [text], [], null, null);
+            const sent = await sendMessagesV2(target, [text], [], null, null);
+            const receipt = sent.deliveries?.[0];
+            entry.response = {
+              ok: true, room_key: target, room_kind: target.split(':')[0], sent: sent.length,
+              message_id: sent.messageIds?.[0] || null, client_message_id: clientMessageId,
+              delivery: receipt?.status, queue_id: receipt?.queue_id, local_id: receipt?.local_id
+            };
+            try {
+              recordSentMessagesV2(target, sent);
+              const st = getSocialV2State(target);
+              st.lastAiReplyAt = Date.now();
+              idleHeartbeat?.noteAiSent?.(target, Date.now());
+              ownerProactiveRhythm?.noteAiReply?.(target, Date.now(), text);
+              lowPower?.noteActivity?.('ai_reply', Date.now(), target);
+              st.lastActionAt = st.lastAiReplyAt;
+              if (st.wakeConfig) st.wakeConfig.noActionCount = 0;
+              saveSocialV2State();
+              scheduleReplyCheckV2(target);
+            } catch {
+              entry.response.warning = 'post-send-bookkeeping-failed';
+              log('[comm/send] 传输已受理，后续记账失败 ' + target);
+            }
           } catch (error) {
-            sendJson({ ok: false, error: 'send-failed', detail: redactSuperAgentSecrets(error?.message ?? error) }, 502);
-            return;
+            const unknown = error?.deliveryUnknown === true || error?.name === 'TimeoutError' || error?.name === 'AbortError';
+            entry.status = 502;
+            entry.response = { ok: false, error: 'send-failed', client_message_id: clientMessageId,
+              delivery: unknown ? 'unknown' : 'failed', detail: redactSuperAgentSecrets(error?.message ?? error) };
+            if (!unknown) SUPERAGENT_IDEMPOTENCY.delete(idemKey);
+          } finally {
+            entry.at = Date.now();
+            entry.pending = null;
+            resolve();
           }
-          recordSentMessagesV2(target, sent);
-          const st = getSocialV2State(target);
-          st.lastAiReplyAt = Date.now();
-          idleHeartbeat?.noteAiSent?.(target, Date.now());
-          ownerProactiveRhythm?.noteAiReply?.(target, Date.now(), String(text ?? ''));
-          lowPower?.noteActivity?.('ai_reply', Date.now(), target);
-          st.lastActionAt = st.lastAiReplyAt;
-          if (st.wakeConfig) st.wakeConfig.noActionCount = 0;
-          saveSocialV2State();
-          scheduleReplyCheckV2(target);
-          const messageId = Array.isArray(sent.messageIds) && sent.messageIds[0] ? String(sent.messageIds[0]) : '';
-          const response = {
-            ok: true,
-            room_key: target,
-            room_kind: keyParts[0],
-            sent: Array.isArray(sent) ? sent.length : 0,
-            message_id: messageId || null,
-            client_message_id: clientMessageId
-          };
-          SUPERAGENT_IDEMPOTENCY.set(idemKey, { at: now, digest, response });
-          while (SUPERAGENT_IDEMPOTENCY.size > 2000) {
-            const oldest = SUPERAGENT_IDEMPOTENCY.keys().next().value;
-            if (!oldest) break;
-            SUPERAGENT_IDEMPOTENCY.delete(oldest);
-          }
-          sendJson(response);
+          sendJson(entry.response, entry.status);
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/socialV2/unread') {
