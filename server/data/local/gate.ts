@@ -43,13 +43,13 @@ export function gateSummary(gate: Gate): string {
   return `她还能看、能想、能对话，但${cut.join('、')}。`;
 }
 
-function readActionGateFromConfig(): Gate {
+function readActionGateFromConfig(): Gate | null {
   try {
     const obj = JSON.parse(fs.readFileSync(BRIDGE_CONFIG, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
     const sv2 = obj.socialV2 && typeof obj.socialV2 === 'object' ? (obj.socialV2 as Record<string, unknown>) : {};
     return normalizeGate(sv2.actionGate);
   } catch {
-    return normalizeGate(null);
+    return null;
   }
 }
 
@@ -57,6 +57,7 @@ function readActionGateFromConfig(): Gate {
 export async function getGate(): Promise<Record<string, unknown>> {
   const ports = readPorts();
   const gate = readActionGateFromConfig();
+  if (!gate) return { ok: false, error: 'config_corrupt', actionGate: null };
   const online = await probePort(ports.bridgeCtrl);
   let live: Gate | null = null;
   let liveError: string | null = null;

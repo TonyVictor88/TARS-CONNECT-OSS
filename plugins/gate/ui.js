@@ -190,7 +190,7 @@ function renderNotes(ui, noteBox, g) {
   }
   const bridge = (g && g.bridge) || {};
   if (!isOnline(g)) {
-    notes.push(ui.el('div', 'gate-warn', 'QQ 桥不在线 · 闸状态可能不是实际生效值'));
+    notes.push(ui.el('div', 'gate-warn', '无法读取动作闸状态，请检查桥配置并刷新'));
   } else if (bridge.online === false) {
     const port = bridge.port != null ? String(bridge.port) : '3100';
     notes.push(ui.el('div', 'gate-warn', 'QQ 桥 ' + port + ' 未连接 · 闸状态可能不是实际生效值'));
@@ -338,6 +338,7 @@ async function persistKey(ctx, def, refs, rootRefs) {
   } else {
     // 失败：红字透出真实 error，开关回滚写入前原状态
     const err = (res && res.error) || 'unknown';
+    if (res && (res.status === 409 || err === 'config_changed')) void ctx.refresh();
     refs.errEl.textContent = String(err);
     showResult(rootRefs, false, String(err));
     const prevSt = stateOf(prev, def);
@@ -389,8 +390,8 @@ export default {
 
     if (!isOnline(g)) {
       root.appendChild(ui.emptyState(
-        'QQ 桥不在线', 'GET /api/gate',
-        '行为闸状态暂不可用；QQ 桥恢复后此处显示各行为门的开 / 关与来源。',
+        '动作闸状态不可用', 'GET /api/gate',
+        '请检查桥配置是否存在并可正常解析，核对后重新打开此页。',
       ));
       root.__gateState = { sig: 'offline', refs: { rows: new Map(), noteBox: null } };
       return root;

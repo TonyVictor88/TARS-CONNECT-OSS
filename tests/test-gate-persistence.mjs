@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { registerHooks } from 'node:module';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { source, loadBlock, section } from './source-fixture.mjs';
 import { GATE_KINDS, gateCheck, normalizeGate } from '../qq-bridge/src/action-gate.js';
 
@@ -140,6 +140,62 @@ test('TARS-016 source labels and polling distinguish stale, unknown and matching
   assert.notEqual(sourceTag(stale.bridge, key, example), '');
   assert.notEqual(sourceTag({ ...same.bridge, gateSupported: false }, key, example), '');
   assert.notEqual(sourceTag(report(null).bridge, key, example), '');
+});
+
+function simulateFs(t, object, name, wrap) {
+  const old = object[name];
+  object[name] = wrap(old);
+  syncBuiltinESMExports();
+  t.after(() => { object[name] = old; syncBuiltinESMExports(); });
+}
+
+for (const phase of ['backup', 'readback']) {
+  test('TARS-016 preserve concurrent revocation during ' + phase, async t => {
+    init({ ...example, allowDesktop: true });
+    let interrupted = 0;
+    const revoke = () => {
+      interrupted++;
+      init({ ...example, allowDesktop: false, fromOtherWriter: true });
+    };
+    if (phase === 'backup') {
+      simulateFs(t, fs.promises, 'copyFile', copy => async (...args) => {
+        await copy(...args);
+        if (args[0] === config) revoke();
+      });
+    } else {
+      simulateFs(t, fs.promises, 'rename', rename => async (...args) => {
+        await rename(...args);
+        if (args[1] === config) revoke();
+      });
+      simulateFs(t, fs, 'renameSync', rename => (...args) => {
+        rename(...args);
+        if (args[1] === config) revoke();
+      });
+    }
+    const response = await post({ allowSend: false });
+    assert.equal(interrupted, 1);
+    assert.deepEqual(read(), { ...example, allowDesktop: false, fromOtherWriter: true });
+    assert.equal(response.status, 409);
+    assert.equal(response.data.error, 'config_changed');
+  });
+}
+
+test('TARS-016 failed sync does not leave a copy of the config in a temporary file', async t => {
+  init(example);
+  simulateFs(t, fs, 'fsyncSync', () => () => { throw Object.assign(Error('synthetic'), { code: 'EIO' }); });
+  assert.equal((await post({ allowSend: false })).status, 500);
+  assert.deepEqual(read(), example);
+  assert.deepEqual(fs.readdirSync(dir).filter(f => f.includes('.tmp-')), []);
+});
+
+test('TARS-016 unreadable gate is not presented as a confirmed off state', async () => {
+  fs.writeFileSync(config, '{');
+  const readback = await getGate();
+  assert.equal(readback.ok, false);
+  assert.equal(readback.error, 'config_corrupt');
+  assert.equal(readback.actionGate, null);
+  assert.equal((await post({ lockAll: true })).status, 500);
+  assert.equal(fs.readFileSync(config, 'utf8'), '{');
 });
 
 test('TARS-016 online sync requires matching bridge-side permissions', async (t) => {
