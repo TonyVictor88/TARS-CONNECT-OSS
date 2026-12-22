@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 /** 受保护的用户数据路径：更新器永不覆盖或删除 */
 export const PROTECTED_PATHS = Object.freeze([
@@ -259,7 +260,7 @@ function extractZip(zipPath, destDir) {
   }
 }
 
-if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
   const cmd = args[0] || 'check';
   const getArg = (name, fallback = '') => {
