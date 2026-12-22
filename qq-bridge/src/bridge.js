@@ -17170,6 +17170,25 @@ async function main() {
   const QUEUE_HINT_COOLDOWN_MS = 30_000;
   const queueRetries = new Map(); // key -> 连续补投失败次数（用于退避/暂停恢复）
 
+  const queueRetryAfter = new Map();
+  let queueFlushTimer = null;
+  let queueFlushAt = 0;
+  function scheduleQueueFlush(delay) {
+    const due = Date.now() + delay;
+    if (queueFlushTimer && queueFlushAt <= due) return;
+    if (queueFlushTimer) clearTimeout(queueFlushTimer);
+    queueFlushAt = due;
+    queueFlushTimer = setTimeout(() => {
+      queueFlushTimer = null;
+      void flushQueue().catch(error => log('补投队列异常', error?.message ?? error));
+    }, delay);
+  }
+  function forgetQueued(key) {
+    queued.delete(key);
+    queueRetryAfter.delete(key);
+    queueRetries.delete(key);
+  }
+
   // reset 竞态导致 ensureSession 抛「会话创建期间已重置」时，把消息放回队列稍后重试。
   // 已在队列中的相同文本不重复入队。
   const enqueueForRetry = (key, promptText, opts = {}) => {
@@ -17183,7 +17202,8 @@ async function main() {
       queued.set(key, items);
     }
     queueRetries.delete(key); // 新消息入队视为新的机会，重置退避计数
-    setTimeout(() => { flushQueue(); }, 3000);
+    queueRetryAfter.delete(key);
+    scheduleQueueFlush(3000);
   };
 
   // 从 DSH settings 读取桥接模式；命名空间未注册时回退本地 state/mode.json
@@ -17482,70 +17502,66 @@ async function main() {
   let flushingQueue = false;
   let flushQueueAgain = false;
   const flushQueue = async () => {
-    // 尾沿重跑：单飞锁只是「别并发跑」，不能把后来的请求直接丢掉。
-    // 旧写法在 flush 正在 await 时（一次失败可能卡上 60 秒）把重试定时器的调用直接 return，
-    // 于是**再也没有人重新排一次 flush**，队列里的消息会一直躺到下次收到新消息为止。
+    if (!dshReady || !isActiveRole()) return;
     if (flushingQueue) { flushQueueAgain = true; return; }
     flushingQueue = true;
     try {
-      const entries = [...queued.entries()];
-      queued.clear();
-      for (const [key, items] of entries) {
-        let sent = 0;
-        let failed = 0;
-        for (let i = 0; i < items.length; i++) {
-          const item = items[i];
-          try {
-            const [kind, idStr] = key.split(':');
-            const id = Number(idStr);
-            if (!modeAllowed(key, kind, id, cfg, currentMode)) {
-              log(`补投跳过未授权会话 ${key}（当前模式 ${currentMode}）`);
-              continue;
-            }
-            const result = await deliverPrompt(key, item.promptText, { farewell: item.farewell, silent: item.silent, media: item.media ?? [], wakeReason: item.wakeReason });
-            if (!result.ok) {
-              log(`补投失败 ${key}: ${result.error || '未知错误'}`);
-              failed += 1;
-              const rest = items.slice(i);
-              const existing = queued.get(key) ?? [];
-              queued.set(key, rest.concat(existing));
-              break;
-            }
-            queueRetries.delete(key);
-            sent += 1;
-          } catch (error) {
-            log(`补投异常 ${key}: ${error?.message ?? error}`);
-            failed += 1;
-            // 当前项 + 剩余项整体放回，避免丢失；旧消息优先
-            const rest = items.slice(i);
-            const existing = queued.get(key) ?? [];
-            queued.set(key, rest.concat(existing));
+      // 保持队列可见，只有同一份队列中的对应项可以被确认，重置后绝不把旧项塞回。
+      for (const [key, items] of [...queued]) {
+        if (queued.get(key) !== items) continue;
+        const remaining = (queueRetryAfter.get(key) ?? 0) - Date.now();
+        if (remaining > 0) { scheduleQueueFlush(remaining); continue; }
+        let sent = 0, failed = 0, deferred = 0, canceled = 0;
+        for (const item of items.slice()) {
+          if (queued.get(key) !== items || items[0] !== item) break;
+          if (!isActiveRole() || !dshReady) { deferred++; break; }
+          if (!isSessionAllowedInCurrentMode(key)) {
+            canceled += items.length;
+            items.length = 0;
+            log('补投撤销未授权会话 ' + key);
             break;
           }
-        }
-        log(`已补投 ${key}: 成功 ${sent} 条，失败 ${failed} 条`);
-        if (failed > 0) {
-          const retries = (queueRetries.get(key) ?? 0) + 1;
-          queueRetries.set(key, retries);
-          if (retries > 5) {
-            log(`补投持续失败，暂停快速重试，队列保留 (${key})，60 秒后恢复一次`);
-            setTimeout(() => {
-              queueRetries.delete(key);
-              flushQueue();
-            }, 60000);
-          } else {
-            const delay = Math.min(3000 * Math.pow(2, retries - 1), 60000);
-            setTimeout(() => { flushQueue(); }, delay);
+          let accepted = false;
+          try {
+            const result = await deliverPrompt(key, item.promptText, {
+              farewell: item.farewell, silent: item.silent, media: item.media ?? [],
+              wakeReason: item.wakeReason, silenceMark: item.silenceMark === true,
+              offlineItem: item, onPromptAccepted: () => { accepted = true; }
+            });
+            if (result?.standby || result?.queued || result?.retried || result?.deferred) {
+              deferred++;
+              break;
+            }
+            if (result?.skipped) canceled++;
+            else if (result?.ok) sent++;
+            else throw Error(result?.error || '未知错误');
+          } catch (error) {
+            if (queued.get(key) !== items || items[0] !== item) break;
+            if (!accepted) {
+              failed++;
+              log('补投失败 ' + key + ' ' + String(error?.message ?? error));
+              const retries = (queueRetries.get(key) ?? 0) + 1;
+              const delay = Math.min(3000 * 2 ** (retries - 1), 60000);
+              queueRetries.set(key, Math.min(retries, 6));
+              queueRetryAfter.set(key, Date.now() + delay);
+              scheduleQueueFlush(delay);
+              break;
+            }
+            sent++;
+            log('补投已受理，后续处理失败，不重复提交 ' + key);
           }
+          if (queued.get(key) !== items || items[0] !== item) break;
+          items.shift();
+          queueRetries.delete(key);
+          queueRetryAfter.delete(key);
         }
+        if (!items.length && queued.get(key) === items) forgetQueued(key);
+        log(`已补投 ${key}: 成功 ${sent} 条，失败 ${failed} 条，暂缓 ${deferred} 条，取消 ${canceled} 条`);
       }
     } finally {
       flushingQueue = false;
-      if (flushQueueAgain) {
-        flushQueueAgain = false;
-        // 队列里还有东西才继续；用 setTimeout 让出一次事件循环，避免同步递归。
-        if (queued.size > 0) setTimeout(() => { flushQueue(); }, 200);
-      }
+      if (flushQueueAgain && queued.size) scheduleQueueFlush(200);
+      flushQueueAgain = false;
     }
   };
   const checkDsh = async () => {
@@ -17599,6 +17615,8 @@ async function main() {
         log(`桥接模式已切换为: ${currentMode}`);
         lastMode = currentMode;
       }
+      // 待机队列不启快速重试，下一次活动端就绪检查时再尝试。
+      if (queued.size && isActiveRole() && !flushingQueue) scheduleQueueFlush(0);
     } else if (dshReady) {
       // 连续失败才判掉线（见 dshMissCount 注释）。抖动只计数不动作。
       dshMissCount += 1;
@@ -29320,7 +29338,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             cancelPendingEntry(pe).catch(() => {});
           }
           pending.delete(key);
-          queued.delete(key);
+          forgetQueued(key);
           queuedHintAt.delete(key);
           sessionPromises.delete(key);
           drainPromptQueue(key, '会话已重置');
@@ -29384,6 +29402,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           }
           pending.clear();
           queued.clear();
+          queueRetryAfter.clear();
+          queueRetries.clear();
           queuedHintAt.clear();
           sessionPromises.clear();
           drainAllPromptQueues('工作区已清空');
@@ -36433,7 +36453,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
         cancelPendingEntry(pe).catch(() => {});
       }
       pending.delete(key);
-      queued.delete(key);
+      forgetQueued(key);
       queuedHintAt.delete(key);
       sessionPromises.delete(key);
       drainPromptQueue(key, '会话已重置');
@@ -40094,7 +40114,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       return { ok: true, skipped: true };
     };
     if (wakeBlocked()) return skipWake();
+    const offlineCanceled = () => opts.offlineItem && queued.get(key)?.[0] !== opts.offlineItem;
+    if (offlineCanceled()) return { ok: true, skipped: true, canceled: true };
     if (!dshReady) {
+      if (opts.offlineItem) return { ok: true, deferred: true };
       const items = queued.get(key) ?? [];
       if (items.length >= QUEUE_MAX) {
         items.shift();
@@ -40115,6 +40138,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     } catch (error) {
       log(`[wake] ${key} 建会话失败：${error?.message ?? error}`);
       if (String(error?.message ?? error).includes('会话创建期间已重置')) {
+        if (opts.offlineItem) return { ok: false, error: '会话创建期间已重置' };
         enqueueForRetry(key, promptText, opts);
         return { ok: true, retried: true };
       }
@@ -40261,6 +40285,9 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       ? `${companionNoteWithWatchTimeline(stateKey)}\n\n${withSlangContext(promptText, slangOpts)}`
       : `${noScreenNote}${withSlangContext(promptText, slangOpts)}`;
     let content = [{ type: 'text', text: headText }, ...mediaParts, ...screenParts];
+    if (!isActiveRole()) return { ok: true, skipped: true, standby: true };
+    if (offlineCanceled()) return { ok: true, skipped: true, canceled: true };
+    if (wakeBlocked()) return skipWake();
     // 媒体解析成功后再标记退场，避免解析异常时残留退场标记。
     if (!isCurrentSession(routedKey, sessionId)) throw new Error('投递前会话已重置或权限已变化');
     if (opts.farewell) social.exitingSessions.add(sessionId);
@@ -40293,6 +40320,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       if (autonomousTurn) markAutonomousTurnEndV2(key, sessionId);
       throw error;
     }
+    if (accepted.result.ok && typeof opts.onPromptAccepted === 'function') opts.onPromptAccepted();
     if (accepted.result.ok && opts.wakeReason) {
       // 只有真正投递成功才提交「首轮内容已发」 —— 被拒/异常时保持未发，重试那一发仍是全量。
       if (wakeSnapshot) planPromptDelta(sessionId, { snapshotGuide: true });
