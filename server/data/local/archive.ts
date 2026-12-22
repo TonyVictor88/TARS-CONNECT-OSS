@@ -23,7 +23,7 @@ import {
   rm,
   copyFile,
 } from 'node:fs/promises';
-import { openSync, fsyncSync, closeSync, writeSync } from 'node:fs';
+import { openSync, fsyncSync, closeSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import {
   LAUNCHER_CONFIG,
@@ -682,25 +682,6 @@ function mergeRedacted(live: unknown, restored: unknown): unknown {
   return restored;
 }
 
-function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== typeof b) return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    return a.every((v, i) => deepEqual(v, b[i]));
-  }
-  if (a && b && typeof a === 'object') {
-    const ka = Object.keys(a as Record<string, unknown>);
-    const kb = Object.keys(b as Record<string, unknown>);
-    if (ka.length !== kb.length) return false;
-    return ka.every((k) => deepEqual(
-      (a as Record<string, unknown>)[k],
-      (b as Record<string, unknown>)[k],
-    ));
-  }
-  return false;
-}
-
 function randomHex(n: number): string {
   return createHash('sha256').update(`${process.pid}-${Date.now()}-${Math.random()}`).digest('hex').slice(0, n * 2);
 }
@@ -711,14 +692,14 @@ async function writeAtomic(dest: string, buf: Buffer): Promise<void> {
   let wroteTmp = false;
   try {
     await mkdir(path.dirname(dest), { recursive: true });
-    const fd = openSync(tmp, 'w');
+    const fd = openSync(tmp, 'wx', 0o600);
+    wroteTmp = true;
     try {
-      writeSync(fd, buf, 0, buf.length, 0);
+      fs.writeFileSync(fd, buf);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
-    wroteTmp = true;
     await rename(tmp, dest);
   } catch (err) {
     if (wroteTmp) {
@@ -1821,154 +1802,177 @@ function rootGuard(mf: Record<string, unknown>): OpsFail | null {
   return null;
 }
 
-/** restore dryRun：返回将覆盖 / 将新建清单，不写盘。 */
-export async function planRestore(rawId: string): Promise<OpsResult> {
-  const loc = locateBatch(rawId);
-  if (!loc) return { ok: false, status: 400, error: 'path_escape' };
-  if (!fs.existsSync(loc.dir)) return { ok: false, status: 404, error: 'archive_not_found' };
-  const mf = readManifestAt(loc.dir);
-  if (!mf) return { ok: false, status: 500, error: 'manifest_missing' };
+type RestoreItem = ManifestEntry & {
+  archived: string; target: string; redacted: boolean;
+  before: string | null; after: string; backup: string;
+};
 
-  const guard = rootGuard(mf);
-  if (guard) return guard;
-
-  const files = manifestEntries(mf);
-  const plan: Array<{ name: string; bytes: number; action: 'overwrite' | 'create'; target: string }> = [];
-  for (const f of files) {
-    // README.txt 是包内说明文档，没有活源可写回，不进 restore 计划。
-    if (f.name === 'README.txt') continue;
-    const target = safeTargetInVivian(f.name);
-    if (!target) return { ok: false, status: 400, error: 'path_escape', detail: f.name };
-    plan.push({ name: f.name, target, bytes: f.bytes, action: fs.existsSync(target) ? 'overwrite' : 'create' });
+// 恢复和预演共用校验。不存在与无权读取必须分开，不能跟随目录联接写到别处。
+function regularPath(root: string, name: string): boolean {
+  const parts = name.split('/');
+  let at = root;
+  for (let i = -1; i < parts.length; i++) {
+    if (i >= 0) at = path.join(at, parts[i]);
+    const st = fs.lstatSync(at, { throwIfNoEntry: false });
+    if (!st) return false;
+    if (i === parts.length - 1 ? !st.isFile() : !st.isDirectory()) throw Error('invalid path: ' + name);
   }
-  return {
-    ok: true,
-    value: {
-      id: rawId,
-      dryRun: true,
-      willOverwrite: plan.filter((p) => p.action === 'overwrite').length,
-      willCreate: plan.filter((p) => p.action === 'create').length,
-      files: plan,
-    },
-  };
+  return true;
 }
 
-/** restore confirm：先备份被覆盖文件到 <id>.restore-bak，逐文件 tmp+rename 原子替换，失败回滚。 */
-export async function executeRestore(rawId: string): Promise<OpsResult> {
+async function checkedRestore(rawId: string): Promise<OpsResult<RestoreItem[]>> {
   const loc = locateBatch(rawId);
   if (!loc) return { ok: false, status: 400, error: 'path_escape' };
-  if (!fs.existsSync(loc.dir)) return { ok: false, status: 404, error: 'archive_not_found' };
+  if (!regularPath(loc.dir, 'manifest.json')) return { ok: false, status: 500, error: 'manifest_missing' };
   const mf = readManifestAt(loc.dir);
   if (!mf) return { ok: false, status: 500, error: 'manifest_missing' };
-
   const guard = rootGuard(mf);
   if (guard) return guard;
 
   const entries = manifestEntries(mf);
-  const redactedByFile = mf.redacted && typeof mf.redacted === 'object'
-    ? (mf.redacted as Record<string, unknown>).byFile
-    : null;
-  const backupDir = path.join(OPS_ARCHIVE_DIR, `${rawId}.restore-bak`);
-  await rm(backupDir, { recursive: true, force: true });
-  await mkdir(backupDir, { recursive: true });
+  if (!Array.isArray(mf.files) || mf.files.length !== entries.length ||
+      (mf.sha256 !== undefined && mf.sha256 !== manifestDigest(entries))) throw Error('manifest_invalid');
+  const byFile = (mf.redacted as { byFile?: Record<string, number> } | undefined)?.byFile;
+  const seen = new Set<string>();
+  const items: RestoreItem[] = [];
+  for (const f of entries) {
+    const archived = safeJoinInside(loc.dir, f.name);
+    const target = safeTargetInVivian(f.name);
+    if (!target || !archived || /[\\:\0]/.test(f.name) || f.name.split('/').some(p => !p || p === '.' || p === '..')) {
+      return { ok: false, status: 400, error: 'path_escape', detail: f.name };
+    }
+    const key = process.platform === 'win32' ? target.toLowerCase() : target;
+    if (seen.has(key)) throw Error('duplicate: ' + f.name);
+    seen.add(key);
+    if (!regularPath(loc.dir, f.name)) throw Error('存档内缺文件 ' + f.name);
+    const content = await hashFileStream(archived);
+    if (content.size !== f.bytes || content.sha256 !== f.sha256) throw Error('hash_or_size: ' + f.name);
+    if (f.name === 'README.txt') continue;
+    const before = regularPath(VIVIAN_ROOT, f.name) ? (await hashFileStream(target)).sha256 : null;
+    items.push({ ...f, archived, target, before, after: f.sha256, backup: '',
+      redacted: !!byFile && Object.prototype.hasOwnProperty.call(byFile, f.name) });
+  }
+  if (!items.length) throw Error('empty_restore');
+  return { ok: true, value: items };
+}
 
-  const backedUp: string[] = [];
-  const restored: string[] = [];
-  const rollback: Array<{ from: string; to: string }> = [];
-
+export async function planRestore(rawId: string): Promise<OpsResult> {
   try {
-    for (const f of entries) {
-      // README.txt 不写回活源。
-      if (f.name === 'README.txt') continue;
-      const archived = safeJoinInside(loc.dir, f.name);
-      const target = safeTargetInVivian(f.name);
-      if (!archived || !target) return { ok: false, status: 400, error: 'path_escape', detail: f.name };
-      if (!fs.existsSync(archived)) {
-        return { ok: false, status: 500, error: 'restore_failed', detail: `存档内缺文件 ${f.name}` };
-      }
-      const archivedBuf = await readFile(archived);
-      let outBuf = archivedBuf;
-      const isRedactedJson = !!(redactedByFile && Object.prototype.hasOwnProperty.call(redactedByFile, f.name));
-
-      if (isRedactedJson) {
-        let live: unknown = null;
-        try {
-          live = JSON.parse((await readFile(target, 'utf8')).replace(/^\uFEFF/, ''));
-        } catch {
-          live = null;
-        }
-        const archivedJson = tryParseJson(archivedBuf);
-        if (archivedJson !== null) {
-          outBuf = Buffer.from(JSON.stringify(mergeRedacted(live, archivedJson), null, 2) + '\n', 'utf8');
-        }
-      }
-
-      if (fs.existsSync(target)) {
-        const bakFull = safeJoinInside(backupDir, f.name);
-        if (!bakFull) return { ok: false, status: 400, error: 'path_escape', detail: f.name };
-        await mkdir(path.dirname(bakFull), { recursive: true });
-        await copyFile(target, bakFull);
-        backedUp.push(f.name);
-        rollback.push({ from: bakFull, to: target });
-      }
-
-      await mkdir(path.dirname(target), { recursive: true });
-      await writeAtomic(target, outBuf);
-
-      // 读回比对：明文拷贝比 sha256；合并 JSON 比对解析后的对象。
-      const rb = await readbackTarget(target, outBuf, isRedactedJson);
-      if (!rb.ok) throw new Error(`readback ${f.name}: ${rb.detail}`);
-      restored.push(f.name);
-    }
-    return {
-      ok: true,
-      value: {
-        id: rawId,
-        restored: restored.length,
-        backedUp: backedUp.length,
-        backupDir,
-        files: restored,
-      },
-    };
+    const checked = await checkedRestore(rawId);
+    if (!checked.ok) return checked;
+    const files = checked.value.map(({ name, target, bytes, before }) =>
+      ({ name, target, bytes, action: before === null ? 'create' : 'overwrite' }));
+    const willCreate = files.filter(f => f.action === 'create').length;
+    return { ok: true, value: { id: rawId, dryRun: true, willOverwrite: files.length - willCreate, willCreate, files } };
   } catch (err) {
-    for (const r of rollback) {
-      try {
-        await copyFile(r.from, r.to);
-      } catch {
-        /* 回滚失败不再二次覆写 */
-      }
-    }
-    return {
-      ok: false,
-      status: 500,
-      error: 'restore_failed',
-      detail: String((err as Error).message || err),
-    };
+    return { ok: false, status: 500, error: 'restore_failed', detail: String(err) };
   }
 }
 
-async function readbackTarget(target: string, outBuf: Buffer, mergedJson: boolean): Promise<{ ok: boolean; detail?: string }> {
-  let buf: Buffer;
+async function requireLive(item: RestoreItem, expected: string | null): Promise<void> {
+  const current = regularPath(VIVIAN_ROOT, item.name) ? (await hashFileStream(item.target)).sha256 : null;
+  if (current !== expected) throw Error('目标已变化 ' + item.name);
+}
+
+async function replaceChecked(item: RestoreItem, source: string, before: string | null, after: string) {
+  const tmp = item.target + '.tmp-' + randomHex(8);
+  let staged = false;
   try {
-    buf = await readFile(target);
-  } catch {
-    return { ok: false, detail: '读不回目标文件' };
+    await copyFile(source, tmp, fs.constants.COPYFILE_EXCL);
+    staged = true;
+    if ((await hashFileStream(tmp)).sha256 !== after) throw Error('staged hash: ' + item.name);
+    const handle = await fs.promises.open(tmp, 'r+');
+    try { await handle.sync(); } finally { await handle.close(); }
+    await requireLive(item, before);
+    await rename(tmp, item.target);
+    staged = false;
+  } finally {
+    if (staged) await rm(tmp, { force: true });
   }
-  if (!mergedJson) {
-    if (buf.length !== outBuf.length || sha256Buf(buf) !== sha256Buf(outBuf)) {
-      return { ok: false, detail: '字节 / 哈希不一致' };
+}
+
+/** 共用创建锁。先备份并记录全量计划，逐文件发布，以摘要区分本次写入与外部变更。 */
+export async function executeRestore(rawId: string): Promise<OpsResult> {
+  if (createBusy || inFlight.has(rawId)) return { ok: false, status: 409, error: 'inflight' };
+  createBusy = true;
+  inFlight.add(rawId);
+  const applied: RestoreItem[] = [];
+  const madeDirs = new Set<string>();
+  let txn = '';
+  try {
+    const checked = await checkedRestore(rawId);
+    if (!checked.ok) return checked;
+    const items = checked.value;
+    txn = path.join(OPS_ARCHIVE_DIR, rawId + '.' + randomHex(8) + '.restore-bak');
+    await mkdir(OPS_ARCHIVE_DIR, { recursive: true });
+    await mkdir(txn, { mode: 0o700 });
+    const acl = await hardenArchiveAcl(txn);
+    if (!acl.ok) throw Error('acl_harden_failed: ' + acl.detail);
+    const backupDir = path.join(txn, 'original');
+    await mkdir(backupDir);
+    for (const item of items) {
+      if (item.before !== null) {
+        item.backup = path.join(backupDir, item.name);
+        await mkdir(path.dirname(item.backup), { recursive: true });
+        await requireLive(item, item.before);
+        await copyFile(item.target, item.backup, fs.constants.COPYFILE_EXCL);
+        if ((await hashFileStream(item.backup)).sha256 !== item.before) throw Error('backup hash: ' + item.name);
+      }
+      if (item.redacted) {
+        const raw = await readFile(item.archived);
+        if (sha256Buf(raw) !== item.sha256) throw Error('archive changed: ' + item.name);
+        const json = JSON.parse(raw.toString('utf8').replace(/^\uFEFF/, ''));
+        const live = item.backup ? JSON.parse((await readFile(item.backup, 'utf8')).replace(/^\uFEFF/, '')) : null;
+        const buf = Buffer.from(JSON.stringify(mergeRedacted(live, json), null, 2) + '\n');
+        item.archived = path.join(txn, 'merged', item.name);
+        await writeAtomic(item.archived, buf);
+        item.after = sha256Buf(buf);
+      }
     }
-    return { ok: true };
+    const journal = items.map(({ name, before, after }) => ({ name, before, after }));
+    await writeAtomic(path.join(txn, 'plan.json'), Buffer.from(JSON.stringify({ id: rawId, root: VIVIAN_ROOT, journal })));
+    for (const item of items) {
+      await requireLive(item, item.before);
+      let parent = VIVIAN_ROOT;
+      for (const part of ['', ...item.name.split('/').slice(0, -1)]) {
+        parent = path.join(parent, part);
+        try {
+          await mkdir(parent);
+          madeDirs.add(parent);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !fs.lstatSync(parent).isDirectory()) throw error;
+        }
+      }
+      await replaceChecked(item, item.archived, item.before, item.after);
+      applied.push(item);
+      await requireLive(item, item.after);
+    }
+    return { ok: true, value: { id: rawId, restored: applied.length,
+      backedUp: items.filter(i => i.backup).length, backupDir, files: applied.map(i => i.name) } };
+  } catch (err) {
+    const failed: string[] = [];
+    for (const item of applied.reverse()) {
+      try {
+        if (item.before === null) {
+          await requireLive(item, item.after);
+          await fs.promises.unlink(item.target);
+        } else {
+          await replaceChecked(item, item.backup, item.after, item.before);
+        }
+        await requireLive(item, item.before);
+      } catch { failed.push(item.name); }
+    }
+    for (const d of [...madeDirs].sort((a, b) => b.length - a.length)) {
+      try { await fs.promises.rmdir(d); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failed.push(d); }
+    }
+    const rollback = failed.length ? 'incomplete ' + failed.join(', ') : applied.length ? 'complete' : 'not_started';
+    return { ok: false, status: 500, error: 'restore_failed',
+      detail: String(err) + ' rollback=' + rollback + (txn ? ' backup=' + txn : '') };
+  } finally {
+    inFlight.delete(rawId);
+    createBusy = false;
   }
-  let targetJson: unknown;
-  let expectJson: unknown;
-  try {
-    targetJson = JSON.parse(buf.toString('utf8').replace(/^\uFEFF/, ''));
-    expectJson = JSON.parse(outBuf.toString('utf8').replace(/^\uFEFF/, ''));
-  } catch {
-    return { ok: false, detail: '回读 JSON 解析失败' };
-  }
-  return deepEqual(targetJson, expectJson) ? { ok: true } : { ok: false, detail: 'JSON 对象不一致' };
 }
 
 /** delete：新批次可删；旧批次（E:\qq-agent）只读，403 legacy_readonly；在写批次禁删。 */
