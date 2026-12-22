@@ -64,6 +64,8 @@ const TREE_RULES = [
 
 const FILE_RULES = [
   { src: 'package.json', rel: 'connect/package.json' },
+  // 控制台直接复用桥的纯函数。移动端桥放在同级 bridge/，保留控制台的相对导入路径。
+  { src: 'qq-bridge/src/action-gate.js', rel: 'connect/qq-bridge/src/action-gate.js', optional: true },
   { src: 'SPEC.md', rel: 'connect/SPEC.md' },
   // 真机启动必需：plugins 路由会读 plugin-rules.json，并动态 import plugin-check-core.mjs。
   // 迷你演练源树没有这两件，测试夹具用 optional 放行；真仓库打包必须带上。

@@ -6,9 +6,11 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { REPO_ROOT } from './runtime-paths.ts';
 
 /** TARS-CONNECT 本机根（所有活数据源真源）。 */
-export const TARS_CONNECT_ROOT = '<TARS_ROOT>';
+export const TARS_CONNECT_ROOT = path.resolve(REPO_ROOT);
 export const ROOT = TARS_CONNECT_ROOT;
 
 export const LOG_DIR = path.join(TARS_CONNECT_ROOT, 'logs');
@@ -16,7 +18,9 @@ export const LOG_DIR = path.join(TARS_CONNECT_ROOT, 'logs');
 /** 看守意图账本（只读快照，迁自老面板 gui/.watchdog.json）。 */
 export const WD_FILE = path.join(TARS_CONNECT_ROOT, 'runtime', 'state', 'watchdog.json');
 
-export const ARCHIVE_DIR = 'E:\\qq-agent\\archives';
+export const ARCHIVE_DIR = process.env.TARS_LEGACY_ARCHIVE_DIR
+  ? path.resolve(process.env.TARS_LEGACY_ARCHIVE_DIR)
+  : path.join(TARS_CONNECT_ROOT, 'legacy', 'archives');
 export const ARCHIVE_EXPORT_DIR = path.join(ARCHIVE_DIR, 'exports');
 
 /* ------------------------------------------------------------------ */
@@ -32,7 +36,7 @@ export const BRIDGE_CONFIG = path.join(BRIDGE_DIR, 'config.json');
 
 /**
  * 夹具镜像根：TARS_ARCHIVE_ROOT 把 vivian 源根与新归档根整体指向镜像目录（验收干跑用）；
- * 生产缺省即 TARS_CONNECT_ROOT。不影响旧批次只读根 E:\qq-agent\archives。
+ * 生产缺省即 TARS_CONNECT_ROOT。不影响 TARS_LEGACY_ARCHIVE_DIR 指定的旧批次只读根。
  */
 const OPS_ROOT = process.env.TARS_ARCHIVE_ROOT
   ? path.resolve(process.env.TARS_ARCHIVE_ROOT)
@@ -52,7 +56,7 @@ export const LEGACY_ARCHIVE_DIR = ARCHIVE_DIR;
 export const TL_TOOL = path.join(BRIDGE_DIR, 'state', 'tool-calls.jsonl');
 export const TL_ACTIVITY = path.join(BRIDGE_DIR, 'state', 'qq-activity.log');
 export const TL_DSH = path.join(
-  process.env.APPDATA || '<USER_HOME>\\AppData\\Roaming',
+  process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
   'dsh-shell',
   'logs',
   'host.log',

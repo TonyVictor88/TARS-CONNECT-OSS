@@ -93,6 +93,8 @@ node .\scripts\doctor.mjs
 
 ---
 
+控制台按模块位置解析仓库根，与启动目录无关。旧批次只读目录默认在 `legacy/archives`，如需沿用其他位置请显式设置 `TARS_LEGACY_ARCHIVE_DIR`。已有 `TARS_ARCHIVE_ROOT` 只重定向 Vivian 和新归档，不能重定向桥配置。两个归档目录请保持分离。
+
 ## 联网更新（按更新包部署，代码/数据严格分离，一键回滚）
 
 本仓库通过 **GitHub Releases 更新包** 分发（每次发行包含 `tars-connect-oss-v<version>.zip` 与校验清单 `manifest.json`）。以下路径不会从更新包直接覆盖或删除。
