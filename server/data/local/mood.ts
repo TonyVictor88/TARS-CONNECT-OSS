@@ -2,7 +2,7 @@
  * M2 /api/mood —— 心智自持记忆（/api/memory/*）优先，桥侧 :3100 与 social-v2.json 降级兜底。
  *
  * 读取优先级：
- *  1. 自持记忆服务 POST /api/memory/query（scope='mood'）→ moodSource='memory'；
+ *  1. 已配置的回环快照服务 POST /api/memory/query（scope='mood'）→ moodSource='memory'；
  *  2. 记忆未命中或不可用时，回退桥在线 GET /api/socialV2/mood → moodSource='bridge_fallback'；
  *  3. 均不可用时退读 state/social-v2.json 最后落盘值（标 stale）→ moodSource='local_file_stale'。
  * 影子样本独立统计，config.json 全程只读，对外返回形状完全向后兼容。
@@ -16,7 +16,6 @@ import { bridgeApi, probePort } from './bridge-client.ts';
 import { AWARENESS_DEFAULT_PORT, awarenessGetJson } from './low-power.ts';
 
 const MEMORY_QUERY_TIMEOUT_MS = 1500;
-const DEFAULT_SELF_PORT = 3210;
 const MOOD_DIMS = ['开心', '踏实', '甜蜜', '心疼', '担心', '难过', '吃醋'];
 const MOOD_TIERS = [
   { max: 19, name: '很低', hint: '话更短，能两三个字就不多说，不想主动开口' },
@@ -39,6 +38,8 @@ type NormalizedMood = { total: number; emotions: Record<string, number>; updated
 function normalizeMood(raw: unknown): NormalizedMood | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
+  if (o.stale === true || o.ok === false) return null;
+  if (typeof o.total !== 'number' && !(typeof o.total === 'string' && o.total.trim())) return null;
   const total = Number(o.total);
   if (!Number.isFinite(total)) return null;
   const src = o.emotions && typeof o.emotions === 'object' ? (o.emotions as Record<string, unknown>) : {};
@@ -111,7 +112,7 @@ function readLocalGlobalMood(): { mood: NormalizedMood; friendTier: { maxTotalPe
   }
 }
 
-function resolveMemoryBaseUrl(): string {
+function resolveMemoryBaseUrl(): string | null {
   const envUrl = (process.env.TARS_MEMORY_BASE_URL ?? '').trim();
   if (envUrl) {
     try {
@@ -121,9 +122,27 @@ function resolveMemoryBaseUrl(): string {
       }
     } catch { /* 非法或非回环 URL 忽略 */ }
   }
-  const envPort = Number(process.env.PORT);
-  const port = Number.isInteger(envPort) && envPort > 0 && envPort < 65536 ? envPort : DEFAULT_SELF_PORT;
-  return `http://127.0.0.1:${port}`;
+  return null;
+}
+
+// 只有显式配置的结构化源可返回面板情绪。通用向量库的 hits 来自不同会话，不能代替精确快照。
+function selectMoodSnapshot(body: Record<string, unknown>, now: number): Record<string, unknown> | null {
+  if (!body || body.ok === false || body.stale === true || Array.isArray(body.hits)) return null;
+  const items = Array.isArray(body.items) ? body.items : Array.isArray(body.results) ? body.results : null;
+  const raw = body.snapshot ?? (items ? items[0] : body);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const row = raw as Record<string, unknown>;
+  const expires = row.expiresAt ?? body.expiresAt;
+  if (row.stale === true || row.ok === false || (row.key != null && row.key !== 'mood_global')
+    || (row.key == null && row.id != null && row.id !== 'mood_global')
+    || (row.scope != null && row.scope !== 'global' && row.scope !== 'mood')
+    || (expires != null && (!Number.isFinite(Number(expires)) || Number(expires) <= now))) return null;
+  if (body.snapshot != null) {
+    const at = Number((row.mood as Record<string, unknown> | undefined)?.updatedAt);
+    if (row.version !== 1 || row.key !== 'mood_global' || !Number.isFinite(at) || at <= 0 || at > now
+      || expires == null) return null;
+  }
+  return row;
 }
 
 /** 优先从自持记忆 /api/memory/query 读取全局五/七维情绪真源；失败返回 available:false，绝不抛错。 */
@@ -132,8 +151,11 @@ async function readMemoryGlobalMood(): Promise<{
   mood: NormalizedMood | null;
   friendTier: { maxTotalPerDay: number | null; usedToday: number | null } | null;
 }> {
+  const base = resolveMemoryBaseUrl();
+  if (!base) return { available: false, mood: null, friendTier: null };
   try {
-    const res = await fetch(`${resolveMemoryBaseUrl()}/api/memory/query`, {
+    const res = await fetch(`${base}/api/memory/query`, {
+      redirect: 'error',
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-vivian-csrf': '1' },
       body: JSON.stringify({ scope: 'mood', category: 'mood', query: 'mood_global', limit: 1 }),
@@ -141,8 +163,8 @@ async function readMemoryGlobalMood(): Promise<{
     });
     if (!res.ok) return { available: false, mood: null, friendTier: null };
     const body = (await res.json()) as Record<string, unknown>;
-    const items = Array.isArray(body.items) ? body.items : Array.isArray(body.results) ? body.results : [];
-    const first = (items[0] && typeof items[0] === 'object' ? items[0] : body) as Record<string, unknown>;
+    const first = selectMoodSnapshot(body, Date.now());
+    if (!first) return { available: body?.ok !== false, mood: null, friendTier: null };
     const candidate = first.mood ?? first.value ?? first.data ?? first;
     const mood = normalizeMood(candidate);
     if (!mood) return { available: true, mood: null, friendTier: null };
@@ -781,9 +803,10 @@ export async function readInnerStateForMoodPanel(deps: InnerStateDeps = {}): Pro
 export async function getMood(query?: URLSearchParams): Promise<Record<string, unknown>> {
   const ports = readPorts();
   /* 心智真源与桥探测并发起跑：:3220 慢/离线只让 innerState 降级，不串行拖慢缓存窗。 */
-  const [online, innerState] = await Promise.all([
+  const [online, innerState, memorySnap] = await Promise.all([
     probePort(ports.bridgeCtrl),
     readInnerStateForMoodPanel(),
+    readMemoryGlobalMood(),
   ]);
   const key = pickMoodKey();
   const warnings: string[] = [];
@@ -814,26 +837,32 @@ export async function getMood(query?: URLSearchParams): Promise<Record<string, u
   let bridgeMood: Record<string, unknown> | null = null;
   let bridgeError: string | null = null;
   let liveJudge: NormalizedJudge | null = null;
-  const memorySnap = await readMemoryGlobalMood();
 
-  if (!memorySnap.mood && online) {
-    try {
-      bridgeMood = (await bridgeApi(`/api/socialV2/mood?key=${encodeURIComponent(key)}`, { timeoutMs: 5000 })) as Record<string, unknown>;
-    } catch (e) {
-      bridgeError = String((e as Error).message || e);
-      warnings.push(`桥在监听 ${ports.bridgeCtrl}，但查询心情失败：${bridgeError}`);
-    }
-  }
-  if (online) {
+  const readJudge = async (): Promise<NormalizedJudge | null> => {
     try {
       const c = (await bridgeApi('/api/socialV2/config')) as Record<string, unknown>;
       const cfg = c && c.config && typeof c.config === 'object' ? (c.config as Record<string, unknown>) : {};
       const moodCfg = cfg.mood && typeof cfg.mood === 'object' ? (cfg.mood as Record<string, unknown>) : {};
-      liveJudge = normalizeJudge(moodCfg.judge);
+      return normalizeJudge(moodCfg.judge);
     } catch {
-      /* 读不到在线值不算错，文件仍是权威 */
+      return null; // 文件配置仍可用
     }
-  } else if (!memorySnap.mood) {
+  };
+  const judgeRequest = online ? readJudge() : null;
+  if (!memorySnap.mood && online) {
+    try {
+      bridgeMood = (await bridgeApi(`/api/socialV2/mood?key=${encodeURIComponent(key)}`, { timeoutMs: 5000 })) as Record<string, unknown>;
+      if (!bridgeMood || bridgeMood.ok === false || (bridgeMood.exists !== false && !normalizeMood(bridgeMood.mood))) {
+        throw new Error('桥未返回可用的情绪数据');
+      }
+    } catch (e) {
+      bridgeMood = null;
+      bridgeError = String((e as Error).message || e);
+      warnings.push(`桥在监听 ${ports.bridgeCtrl}，但查询心情失败：${bridgeError}`);
+    }
+  }
+  liveJudge = await judgeRequest;
+  if (!online && !memorySnap.mood) {
     bridgeError = `桥没在监听 ${ports.bridgeCtrl}`;
     warnings.push(`${bridgeError}：下面是 state/social-v2.json 最后一次落盘的心情值，不是实时值。`);
   }
@@ -866,11 +895,11 @@ export async function getMood(query?: URLSearchParams): Promise<Record<string, u
     exists = true;
     stale = false;
     moodSource = 'memory';
-  } else if (bridgeMood && bridgeMood.mood) {
+  } else if (bridgeMood && bridgeMood.exists !== false && bridgeMood.mood) {
     mood = normalizeMood(bridgeMood.mood);
     exists = bridgeMood.exists === true;
     moodSource = mood ? 'bridge_fallback' : 'none';
-    if (mood) warnings.push('自持记忆 /api/memory 未返回情绪快照，已临时回退 qq-bridge 兼容源。');
+    if (mood && resolveMemoryBaseUrl()) warnings.push('已配置的记忆服务未返回有效情绪快照，当前使用 qq-bridge 读数。');
     const ft = bridgeMood.friendTier && typeof bridgeMood.friendTier === 'object' ? (bridgeMood.friendTier as Record<string, unknown>) : {};
     friendTier = {
       maxTotalPerDay: Number.isFinite(Number(ft.maxTotalPerDay)) ? Number(ft.maxTotalPerDay) : null,

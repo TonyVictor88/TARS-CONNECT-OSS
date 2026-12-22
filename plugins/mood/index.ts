@@ -1,9 +1,7 @@
 // mood · 五维情绪统计。本机直读影子样本 + config.json 判定，桥在线时直连 3100 取实时值；
 // 本地源不可用返回固定离线形状，不回落老面板。POST /api/mood 由核心路由 routes/mood-ops.ts 实现。
 //
-// 架构边界（W122-B）：五维情绪属心智核心状态，其真源应为记忆服务 /api/memory/*
-//   （GET /api/memory/health、POST /api/memory/query）；qq-bridge 3100 的
-//   /api/socialV2/mood、/api/socialV2/config 仅为兼容降级读数，不是心智真源。
+// 显式配置回环情绪快照服务时优先使用。仓内通用向量库不存放控制台专用的情绪数值。
 // 本插件只做只读透传，不在此层改写情绪状态；数据层离线时回落 state/social-v2.json 落盘值。
 import { getMood, sanitizeInnerStateForMoodPanel } from '../../server/data/local/mood.ts';
 
