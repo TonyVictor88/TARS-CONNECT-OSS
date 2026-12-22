@@ -2996,14 +2996,10 @@ server.tool(
   },
   async ({ query, limit, key }) => {
     try {
-      const data = await querySelfMemories(query ?? '', { limit });
-      const isGroupScope = typeof key === 'string' && key.trim().startsWith('group:');
-      if (isGroupScope && data && typeof data === 'object' && Array.isArray(data.entries)) {
-        const filtered = data.entries.filter(
-          (e) => e && e.scope !== 'owner_private' && e.visibility !== 'owner_private' && e.private !== true
-        );
-        return { content: [{ type: 'text', text: serializeModelData({ ...data, entries: filtered }) }] };
-      }
+      // Apply the existing group restriction before computing total and limit.
+      // A caller-supplied key does not authenticate an owner.
+      const excludeOwnerPrivate = typeof key === 'string' && key.trim().startsWith('group:');
+      const data = await querySelfMemories(query ?? '', { limit, excludeOwnerPrivate });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
       return { content: [{ type: 'text', text: `自记忆读取失败：${error?.message ?? error}` }], isError: true };

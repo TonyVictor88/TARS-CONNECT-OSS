@@ -105,6 +105,18 @@ function clampLimit(limit) {
   return Math.floor(n);
 }
 
+function visibilityFields(entry) {
+  return {
+    ...(typeof entry.scope === 'string' ? { scope: entry.scope } : {}),
+    ...(typeof entry.visibility === 'string' ? { visibility: entry.visibility } : {}),
+    ...(typeof entry.private === 'boolean' ? { private: entry.private } : {}),
+  };
+}
+
+function ownerPrivate(entry) {
+  return entry.scope === 'owner_private' || entry.visibility === 'owner_private' || entry.private === true;
+}
+
 /** 归一化单条记录：缺字段补默认；缺 id 且缺 text 的脏条目丢弃。 */
 function normalizeEntry(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -112,6 +124,7 @@ function normalizeEntry(raw) {
   const text = String(raw.text ?? '');
   if (!id && !text) return null;
   return {
+    ...visibilityFields(raw),
     id: id || generateId(),
     category: String(raw.category ?? 'general'),
     text,
@@ -349,9 +362,10 @@ function matchesEntry(entry, token) {
  * 置顶优先，同置顶组内按 updatedAt 倒序；query 为空（含纯空格）时返回最近 limit 条。
  * 返回 { total, items }：total = 命中总数，items = 至多 limit 条。
  */
-export function querySelfMemories(query, { limit = DEFAULT_LIMIT, storePath } = {}) {
+export function querySelfMemories(query, { limit = DEFAULT_LIMIT, storePath, excludeOwnerPrivate = false } = {}) {
   const q = String(query ?? '').trim();
-  const { entries } = readSelfMemory(storePath);
+  const store = readSelfMemory(storePath);
+  const entries = excludeOwnerPrivate ? store.entries.filter(e => !ownerPrivate(e)) : store.entries;
 
   let matched;
   if (!q) {
@@ -371,7 +385,7 @@ export function querySelfMemories(query, { limit = DEFAULT_LIMIT, storePath } = 
  * 新增或更新一条自记忆。先过隐私闸：命中即抛 SelfMemoryError(code=PRIVACY_GUARD_REJECTED) 且不落盘。
  * 合法时原子写入，返回写入后的条目（含 id/updatedAt/pinned/tags/category）。
  */
-export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, storePath } = {}) {
+export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, storePath, scope, visibility, private: isPrivate } = {}) {
   const cleanText = String(text ?? '').trim();
   if (!cleanText) throw new SelfMemoryError('条目 text 不能为空', 'BAD_TEXT');
 
@@ -399,6 +413,7 @@ export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, st
   if (existingIdx >= 0) {
     const old = store.entries[existingIdx];
     entry = {
+      ...visibilityFields(old),
       id: old.id,
       category: category ? String(category) : old.category,
       text: cleanText,
@@ -409,6 +424,7 @@ export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, st
     store.entries[existingIdx] = entry;
   } else {
     entry = {
+      ...visibilityFields({ scope, visibility, private: isPrivate }),
       id: trimmedId || generateId(),
       category: category ? String(category) : 'general',
       text: cleanText,
@@ -698,13 +714,15 @@ export function auditAndCleanSelfMemory({
   for (const entry of stage1) {
     const isProtected = entry.id === SEED_ENTRY.id || entry.pinned === true;
     const normKey = normalizeMemoryAuditKey(entry.text);
+    const identity = JSON.stringify([visibilityFields(entry), normKey]);
 
     let duplicateOf = null;
-    if (normKey && seenKeys.has(normKey)) {
-      duplicateOf = seenKeys.get(normKey);
+    if (normKey && seenKeys.has(identity)) {
+      duplicateOf = seenKeys.get(identity);
     } else if (normKey && normKey.length >= 12) {
       for (const existing of kept) {
-        if (existing.category !== entry.category) continue;
+        if (existing.category !== entry.category || existing.scope !== entry.scope
+          || existing.visibility !== entry.visibility || existing.private !== entry.private) continue;
         const exKey = normalizeMemoryAuditKey(existing.text);
         if (!exKey) continue;
         const shorter = normKey.length <= exKey.length ? normKey : exKey;
@@ -728,7 +746,7 @@ export function auditAndCleanSelfMemory({
     }
 
     kept.push(entry);
-    if (normKey && !seenKeys.has(normKey)) seenKeys.set(normKey, entry);
+    if (normKey && !seenKeys.has(identity)) seenKeys.set(identity, entry);
   }
 
   const nonSeedTotal = originalEntries.filter((e) => e.id !== SEED_ENTRY.id).length;
