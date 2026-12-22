@@ -23,6 +23,7 @@ import { buildAggregatedHandoff, buildHandoff, estimateSessionTokens, formatHand
 import { GEN1_ROLE_LINE_RE, parseRoleSections, roleCharStats, roleSectionReport, selectRoleText } from './role-card.js';
 import { fileURLToPath } from 'node:url';
 import { SnowLumaWebSocketClient, text } from '@snowluma/sdk';
+import { createPromptQueue } from './prompt-queue.js';
 import { NodeApiClient, unwrap, createTurnCollector, discoverDshLaunchToken } from './dsh-client.js';
 import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
 import { SENSITIVE_RE } from './sensitive.js';
@@ -5211,13 +5212,13 @@ function handleQqNotifyBody(body, { cfg, deliverPromptNow }) {
       woken = 'throttled';
       log(`[android-qq] ${rec.isGroup ? '群' : '私聊'} ${rec.name} 30 秒内已唤醒过，本次跳过`);
     } else {
-      androidWakeLast.set(throttleKey, Date.now());
       const promptText = buildAndroidNotifyPrompt(rec);
       // 不 await：唤醒可能要几十秒，别把 HTTP 响应拖死。
       deliverPromptNow(ownerKey, promptText, { source: 'android_notify' }).catch((error) => {
         log(`[android-qq] 唤醒失败：${error?.message ?? error}`);
         recordAndroidWakeFailure(ownerKey, error);
       });
+      androidWakeLast.set(throttleKey, Date.now());
       woken = 'attempted';
     }
   } catch (error) {
@@ -5337,11 +5338,11 @@ function handleCommInboundEvent(evt, { cfg: cfgIn, deliverPromptNow } = {}) {
       woken = 'throttled';
       log(`[comm-inbound] ${rec.pkg} 30 秒内已唤醒过，本次跳过`);
     } else {
-      androidWakeLast.set(throttleKey, Date.now());
       deliverPromptNow(ownerKey, buildPhoneNotifyPrompt(rec), { source: 'comm_inbound' }).catch((error) => {
         log(`[comm-inbound] 唤醒失败：${error?.message ?? error}`);
         recordAndroidWakeFailure(ownerKey, error);
       });
+      androidWakeLast.set(throttleKey, Date.now());
       woken = 'attempted';
     }
     if (reason) log(`[comm-inbound] 判定唤醒=${reason} 结果=${woken}`);
@@ -16996,7 +16997,7 @@ async function main() {
   const activeTurnContextBySid = new Map(); // sessionId -> TurnContext
   // W97：roomKey -> 子代理绑定；独立原子写文件，模型侧不可读。
   let subagentBindings = { version: 1, updatedAt: 0, bindings: {} };
-  const promptQueues = new Map(); // key -> { queue: [], running: false }：每个 QQ 会话串行投递 DSH prompt，保证 turn 顺序
+  const promptScheduler = createPromptQueue({ deliver: deliverPromptNow, priority: isPriorityPromptOpts });
   // console 直通：convKey -> 等待者（面板发起的那一轮，文本只回 HTTP，不进 QQ 转发）
   const consoleTurns = new Map();
   let muxTurnStartSeq = 0; // 每见一条 turn/start +1，只用于「武装点」比较
@@ -20253,6 +20254,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             role: rs.role ?? null,
             roleMode: rs.mode ?? 'active',
             dshReady,
+            dshMuxReady: dshMuxReady && !api.muxQueueStats().overloaded,
+            queues: { prompts: promptScheduler.snapshot(), mux: api.muxQueueStats() },
             ownerQQ: cfg.ownerQQ ?? null,
             allowGroups: cfg.allow?.groups ?? [],
             allowPrivate: cfg.allow?.private ?? [],
@@ -20969,7 +20972,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             return;
           }
           // 处理体已抽到 handleQqNotifyBody（/api/phone/notify 的 QQ 分支共用同一份）。
-          sendJson({ ok: true, ...handleQqNotifyBody(body, { cfg, deliverPromptNow }) });
+          sendJson({ ok: true, ...handleQqNotifyBody(body, { cfg, deliverPromptNow: enqueuePrompt }) });
           return;
         }
         // ── 手机系统通知总线（2026-11-05）：任何 App 的通知都从这里进
@@ -20990,7 +20993,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           }
           // QQ：换回老入参形状后交给同一份处理体 —— 不复制逻辑，行为完全一致。
           if (pkg === ANDROID_QQ_PKG) {
-            sendJson({ ok: true, ...handleQqNotifyBody(qqNotifyBodyFromGeneric(body), { cfg, deliverPromptNow }) });
+            sendJson({ ok: true, ...handleQqNotifyBody(qqNotifyBodyFromGeneric(body), { cfg, deliverPromptNow: enqueuePrompt }) });
             return;
           }
           const rec = normalizePhoneNotify(body);
@@ -21017,19 +21020,19 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               woken = false;   // 60 秒内的重复更新：连唤醒判据都不用跑
             } else if (!reason) {
               woken = false;   // 不值得叫醒她（省 token 的主路径）
-            } else if (!ownerKey || typeof deliverPromptNow !== 'function') {
+            } else if (!ownerKey || typeof enqueuePrompt !== 'function') {
               woken = false;
               log('[phone-notify] 未配置 ownerQQ，跳过唤醒');
             } else if (Date.now() - (androidWakeLast.get(throttleKey) ?? 0) < ANDROID_WAKE_THROTTLE_MS) {
               woken = 'throttled';
               log(`[phone-notify] ${rec.pkg} 30 秒内已唤醒过，本次跳过`);
             } else {
-              androidWakeLast.set(throttleKey, Date.now());
               // 不 await：唤醒可能要几十秒，别把 HTTP 响应拖死。
-              deliverPromptNow(ownerKey, buildPhoneNotifyPrompt(rec), { source: 'phone_notify' }).catch((error) => {
+              enqueuePrompt(ownerKey, buildPhoneNotifyPrompt(rec), { source: 'phone_notify' }).catch((error) => {
                 log(`[phone-notify] 唤醒失败：${error?.message ?? error}`);
                 recordAndroidWakeFailure(ownerKey, error);
               });
+              androidWakeLast.set(throttleKey, Date.now());
               woken = 'attempted';
             }
             if (reason) log(`[phone-notify] 判定唤醒=${reason} 结果=${woken}`);
@@ -23561,8 +23564,14 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           }
           const prompt = `【主脑委派指令】你现在在群聊（${targetGroup}）。主脑交代你结合本群当前上下文自然执行以下指示（严禁提及或泄露任何私聊/控制台背景，也不要说是主脑让你问的）：\n${instruction}`;
           log(`[super-agent][delegate-group] ${callerKey || 'console'} → ${targetGroup}`);
-          void deliverPrompt(targetGroup, prompt, { sourceKey: targetGroup, wakeReason: 'super-agent-delegate' })
-            .catch((error) => log(`[super-agent][delegate-group] 投递失败 ${targetGroup}: ${error?.message ?? error}`));
+          try {
+            void enqueuePrompt(targetGroup, prompt, { sourceKey: targetGroup, wakeReason: 'super-agent-delegate' })
+              .catch((error) => log(`[super-agent][delegate-group] 投递失败 ${targetGroup}: ${error?.message ?? error}`));
+          } catch (error) {
+            if (error.code !== 'PROMPT_QUEUE_FULL') throw error;
+            sendJson({ ok: false, dispatched: false, error: error.message, retryable: true }, 429);
+            return;
+          }
           sendJson({ ok: true, targetGroup, dispatched: true, mode: 'reusable-group-subagent' });
           return;
         }
@@ -29697,10 +29706,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
                 text: evt.text,
                 time: evt.receivedAt,
                 extras: { sender: evt.senderName || evt.senderId, name: evt.conversationKey || evt.senderName, content: evt.text }
-              }), { cfg, deliverPromptNow })
+              }), { cfg, deliverPromptNow: enqueuePrompt })
             };
           } else {
-            result = handleCommInboundEvent(evt, { cfg, deliverPromptNow });
+            result = handleCommInboundEvent(evt, { cfg, deliverPromptNow: enqueuePrompt });
           }
           sendJson({ ok: true, accepted: true, eventId: evt.eventId, channel: evt.channel, ...result });
           return;
@@ -39803,10 +39812,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     social.silentTurns.clear();
     social.exitingSessions.clear();
     // 拒绝仍在排队中的 prompt，避免调用方 await 永远挂起
-    for (const [, entry] of promptQueues) {
-      for (const item of entry.queue) item.reject(new Error('模式切换，已取消排队中的投递'));
-    }
-    promptQueues.clear();
+    drainAllPromptQueues('模式切换，已取消排队中的投递');
   }
 
   function leaveActive(key) {
@@ -39879,7 +39885,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     return p;
   }
 
-  // 实际的 DSH prompt 投递（不再直接对外暴露，统一走 promptQueues 串行队列）。
+  // 实际的 DSH prompt 投递（不再直接对外暴露，统一走 promptScheduler 串行队列）。
   // ── W97：两阶段回合登记 ────────────────────────────────────────────────
   function classifyTurnKindV2({ originKey, consoleTurn = false, delegateRelay = false }) {
     const classify = groupRelayHelper('classifyTurnRequest');
@@ -40203,7 +40209,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     if (wakeBlocked()) return skipWake();
     const offlineCanceled = () => opts.offlineItem && queued.get(key)?.[0] !== opts.offlineItem;
     if (offlineCanceled()) return { ok: true, skipped: true, canceled: true };
-    if (!dshReady) {
+    if (!dshReady || api.muxQueueStats().overloaded) {
       if (opts.offlineItem) return { ok: true, deferred: true };
       const items = queued.get(key) ?? [];
       if (items.length >= QUEUE_MAX) {
@@ -40510,58 +40516,18 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     return r === 'direct_chat' || r === 'private' || r === 'atMention' || r === 'nameMention' || r === 'reply' || r === 'poke';
   }
 
-  function deliverPrompt(key, promptText, opts = {}) {
-    return new Promise((resolve, reject) => {
-      const queueKey = promptQueueKey(key);
-      let entry = promptQueues.get(queueKey);
-      if (!entry) {
-        entry = { queue: [], running: false, activeOriginKey: '', activeWakeReason: '' };
-        promptQueues.set(queueKey, entry);
-      }
-      const queuedOpts = { ...opts, originKey: key };
-      if (opts.wakeReason) {
-        // 入队快照真人消息水位：投递前若水位被新消息顶高，低优轮次作废（beforeRun 闸）。
-        const queuedSt = socialV2.conversations.get(canonicalV2Key(key));
-        queuedOpts.enqueuedIncomingAt = Number(queuedSt?.lastIncomingAt || 0);
-      }
-      const item = { promptText, opts: queuedOpts, resolve, reject };
-      // 高优唤醒（@Vivian / 私聊 / 直连）插队到低优/无关群收尾任务之前，避免跨群队头长阻塞
-      if (isPriorityPromptOpts(queuedOpts) && entry.queue.length > 0) {
-        const insertIdx = entry.queue.findIndex((qItem) => !isPriorityPromptOpts(qItem?.opts));
-        if (insertIdx >= 0) entry.queue.splice(insertIdx, 0, item);
-        else entry.queue.push(item);
-      } else {
-        entry.queue.push(item);
-      }
-      processPromptQueue(queueKey);
-    });
+  // 只让已获受理的提示进入串行队列。高优仍按先后排在普通请求之前。
+  function enqueuePrompt(key, promptText, opts = {}) {
+    const queuedOpts = { ...opts, originKey: key };
+    if (opts.wakeReason) {
+      const queuedSt = socialV2.conversations.get(canonicalV2Key(key));
+      queuedOpts.enqueuedIncomingAt = Number(queuedSt?.lastIncomingAt || 0);
+    }
+    return promptScheduler.enqueue(promptQueueKey(key), promptText, queuedOpts);
   }
 
-  async function processPromptQueue(queueKey) {
-    const entry = promptQueues.get(queueKey);
-    if (!entry || entry.running) return;
-    const item = entry.queue.shift();
-    if (!item) {
-      if (entry.queue.length === 0) promptQueues.delete(queueKey);
-      return;
-    }
-    entry.running = true;
-    entry.activeOriginKey = String(item.opts?.originKey || queueKey);
-    entry.activeWakeReason = String(item.opts?.wakeReason || '');
-    try {
-      const result = await deliverPromptNow(item.opts?.originKey || queueKey, item.promptText, item.opts);
-      item.resolve(result);
-    } catch (error) {
-      item.reject(error);
-    } finally {
-      entry.running = false;
-      entry.activeOriginKey = '';
-      entry.activeWakeReason = '';
-      if (promptQueues.get(queueKey) === entry) {
-        if (entry.queue.length) processPromptQueue(queueKey);
-        else promptQueues.delete(queueKey);
-      }
-    }
+  async function deliverPrompt(key, promptText, opts = {}) {
+    return enqueuePrompt(key, promptText, opts);
   }
 
   // ── console 直通通道（2026-11-11 · 阶段 1）─────────────────────────────────
@@ -43812,7 +43778,7 @@ if (!lines.length) return '';
   function busyReasonV2(key, st) {
     if (st?.pendingWakeTimer) return 'pendingWakeTimer';
     if (pendingWakeKeys.has(key)) return 'pendingWakeKey';
-    const q = promptQueues.get(promptQueueKey(key));
+    const q = promptScheduler.get(promptQueueKey(key));
     if (q?.running) return 'promptRunning';
     if (q && q.queue.length > 0) return 'promptQueued';
     const sid = state.sessions[key];
@@ -43827,7 +43793,7 @@ if (!lines.length) return '';
     if (st && st.pendingWakeTimer) return true;
     if (pendingWakeKeys.has(key)) return true;
     const qKey = promptQueueKey(key);
-    const q = promptQueues.get(qKey);
+    const q = promptScheduler.get(qKey);
     if (q && (q.running || q.queue.length > 0)) {
       // 跨群高优唤醒（@Vivian / 私聊 / 直连）不被无关群的共享队列长收尾（如 no_action）拦截，允许直接高优入队插前
       const isCrossGroupHighPri = qKey !== key
@@ -44275,19 +44241,11 @@ if (!lines.length) return '';
   }
 
   function drainPromptQueue(key, errorMsg) {
-    const queueKey = promptQueueKey(key);
-    const entry = promptQueues.get(queueKey);
-    if (!entry) return;
-    for (const item of entry.queue) item.reject(new Error(errorMsg));
-    entry.queue = [];
-    promptQueues.delete(queueKey);
+    promptScheduler.drain(promptQueueKey(key), errorMsg);
   }
 
   function drainAllPromptQueues(errorMsg) {
-    for (const [, entry] of promptQueues) {
-      for (const item of entry.queue) item.reject(new Error(errorMsg));
-    }
-    promptQueues.clear();
+    promptScheduler.drainAll(errorMsg);
   }
 
   // QQ 消息 → DSH prompt
@@ -44937,7 +44895,7 @@ if (!lines.length) return '';
           dshMuxReady = true;
           restoreSelfWakesOnBootV2();
         };
-        for await (const envelope of api.events.mux({}, undefined, onOpen)) {
+        for await (const envelope of api.events.mux({ skipAssistantChunks: true }, undefined, onOpen)) {
           framesThisStream += 1;
           const frame = envelope.payload;
           // 会话开场快照：只喂 token 账本。它含**历史** turn/end，绝不能让它们走
