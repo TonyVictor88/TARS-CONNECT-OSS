@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.2 (2026-12-22)
+- 修复 **`V031-01`（P1）**：`qq-bridge/src/core/document-store.mjs` 禁止凭锁龄接管活进程/状态不明的锁（仅在 `ESRCH` 确认进程已死时回收），并在 `rename` 提交前再次校验锁 `token` 归属，失锁立即中止。
+- 修复 **`V031-02`（P1）**：锁文件独占创建后若元数据写入失败（如 `ENOSPC`），立即关闭并清理空锁；硬崩溃遗留的 0 字节/不可解析锁仅在超过 `staleLockMs` 且二次核对一致后安全回收。
+- 修复 **`V031-03`（P2）**：`readLockMeta` / 锁竞争读取遇 Windows 瞬态 `EPERM`、`EBUSY`、`EACCES` 时在截止时间内短退避重试；持续拒绝则保留原始错误抛出。
+- 修复 **CI Windows 8.3 短路径兼容**：`scripts/pack-release.mjs` 改用 `fs.realpathSync.native()` 与 Windows 大小写归一，解决 `windows-latest` Runner 下 `RUNNER~1` vs `runneradmin` 误判。
+- 新增 `V031-01`、`V031-02`、`V031-03` 共 4 条回归测试，GitHub Actions `OSS CI` 全绿通过。
+
 ## v0.3.1 (2026-12-22)
 - 修复 **`V030-01`（P0）**：新增可随旧更新器覆盖的内置规则 `server/plugins/plugin-rules.json`；`server/plugins/loader.ts`、`plugins/contract/index.ts` 与 `scripts/doctor.mjs` 统一改为优先读取 `tools/verify/plugin-rules.json`（保留用户自定义，损坏覆盖件仍严格报错），缺失时自动回退内置副本，解决 `v0.2.2` 直接升级后因旧更新器跳过 `tools/` 导致控制台无法启动的问题。
 - 修复 **`V030-02`（P1）**：为 MIT 净室 `qq-bridge/src/core/document-store.mjs` 补齐跨进程独占文件锁（`${docPath}.lock`，`wx` 创建 + PID/token + 死进程/超时锁安全回收 + Windows NTFS 瞬态 `EPERM`/`EBUSY` 读写重试）；`whalelife-adapter.mjs` 的 `#editInterruptions` 在版本冲突时自动重读重试，彻底消除桥追加与 MCP 查询并发丢记录。
