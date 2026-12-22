@@ -1,0 +1,120 @@
+{
+  "contract": "v1",
+  "id": "snowluma",
+  "name": "SnowLuma",
+  "version": "1.2.0",
+  "kind": "builtin",
+  "origin": "legacy",
+  "stage": "P2",
+  "order": 4,
+  "icon": "layers",
+  "description": "SnowLuma WebUI 镜像 · 整页嵌入",
+  "deps": [],
+  "featureIds": [
+    "snowlumaMirror"
+  ],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/snowluma/status",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/mirror/snowluma",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/snowluma/auto",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/snowluma/auto",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/snowluma/service",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "service-start",
+      "family": "service",
+      "label": "启动",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/snowluma/service",
+      "body": {
+        "action": "start"
+      },
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "service-stop",
+      "family": "service",
+      "label": "停止",
+      "style": "danger",
+      "method": "POST",
+      "path": "/api/snowluma/service",
+      "body": {
+        "action": "stop"
+      },
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "service-restart",
+      "family": "service",
+      "label": "重启",
+      "style": "warn",
+      "method": "POST",
+      "path": "/api/snowluma/service",
+      "body": {
+        "action": "restart"
+      },
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "auto-save",
+      "family": "auto",
+      "label": "保存自动设置",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/snowluma/auto",
+      "body": {
+        "action": "save"
+      },
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "保存中"
+    },
+    {
+      "id": "auto-run",
+      "family": "auto",
+      "label": "立即自动执行",
+      "style": "ghost",
+      "method": "POST",
+      "path": "/api/snowluma/auto",
+      "body": {
+        "action": "run"
+      },
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "执行中"
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

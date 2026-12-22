@@ -26,7 +26,7 @@ const required = [
 const bundledPlugins = new Set([
   '_shared', '_template', 'anywhere', 'archive', 'bridge', 'chat', 'console', 'contract', 'gate',
   'guardian', 'handoff', 'low-power', 'monitor', 'mood', 'overview', 'plugins', 'see', 'settings',
-  'timeline', 'tts', 'vivian', 'wd-tagger',
+  'snowluma', 'timeline', 'tts', 'vivian', 'wd-tagger',
 ]);
 const publicRoots = new Set(['.github', 'assets', 'bin', 'docs', 'scripts', 'server', 'tests', 'ui']);
 const publicFiles = new Set([
@@ -37,6 +37,9 @@ const publicFiles = new Set([
 function publishable(name) {
   if (publicFiles.has(name)) return true;
   const parts = name.split('/');
+  if (parts[0] === 'plugins' && parts[1] === 'snowluma' && parts.length === 3 && /^(?:index\.ts|manifest\.json|ui\.js)$/i.test(parts[2])) {
+    return true;
+  }
   if (parts.some(p => /^(?:__pycache__|\.git|\.rollback|\.env(?:\..*)?|node_modules|state|logs|archives|runtime|user-data|persona|config\.json|dsh|snowluma|release|tools)$/i.test(p))) return false;
   if (/\.(?:py[co]|key|pem|token|credentials.*|bak.*|log|tmp|gguf|onnx|safetensors|bin)$/i.test(name)) return false;
   return publicRoots.has(parts[0]) || (parts[0] === 'plugins' && bundledPlugins.has(parts[1]))

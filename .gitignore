@@ -15,7 +15,7 @@ runtime/
 
 # 第三方大型宿主与模型权重（按 README / setup.ps1 引导本地挂载）
 dsh/
-SnowLuma/
+/SnowLuma/
 tools/
 node_modules/
 release/

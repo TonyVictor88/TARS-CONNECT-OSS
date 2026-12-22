@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.1 (2026-12-22)
+- 修复 **`V030-01`（P0）**：新增可随旧更新器覆盖的内置规则 `server/plugins/plugin-rules.json`；`server/plugins/loader.ts`、`plugins/contract/index.ts` 与 `scripts/doctor.mjs` 统一改为优先读取 `tools/verify/plugin-rules.json`（保留用户自定义，损坏覆盖件仍严格报错），缺失时自动回退内置副本，解决 `v0.2.2` 直接升级后因旧更新器跳过 `tools/` 导致控制台无法启动的问题。
+- 修复 **`V030-02`（P1）**：为 MIT 净室 `qq-bridge/src/core/document-store.mjs` 补齐跨进程独占文件锁（`${docPath}.lock`，`wx` 创建 + PID/token + 死进程/超时锁安全回收 + Windows NTFS 瞬态 `EPERM`/`EBUSY` 读写重试）；`whalelife-adapter.mjs` 的 `#editInterruptions` 在版本冲突时自动重读重试，彻底消除桥追加与 MCP 查询并发丢记录。
+- 改进 **`V030-04`（P2）**：`/api/plugins/verify` 返回显式 `mode: "core" | "runtime-fallback"`，插件页在缺少独立校验器时准确提示“仅检查加载健康度”。
+- 改进 **`V030-03`（P2）与 CI 补缺**：补充从 `v0.2.2` 首次使用 `update-policy.json` 升级的迁移提示，并将 `server/test-hot-json.mjs` 与 `tests/test-rules-and-verify-mode.mjs` 纳入 `oss-ci.yml`。
+- 恢复随包分发 **`plugins/snowluma/`**（WebUI 镜像插件，仅包含 `manifest.json` / `index.ts` / `ui.js`）：将 `.gitignore` 的 `SnowLuma/` 锚定为 `/SnowLuma/`，避免在 Windows 上误忽略插件目录。
+- 同步愿景与路线图（`README.md`、`docs/roadmap.md`）：明确纯本地低算力基线与联网高智可增强，桌面端为主、Android 仅作延伸。
+
 ## v0.3.0 (2026-12-22)
 - 合并 **PR #1**（`nishiyigeyigeyige:fix/oss-reliability`，74 个提交）：全面强化更新器事务原子回滚、动作闸持久化、插件生命周期、日志隐私过滤、分片/投递/路由隔离回归与 `oss-ci.yml`。
 - 新增 **MIT 净室 `DocumentStore`**（`qq-bridge/src/core/document-store.mjs`）：纯 Node.js 内置模块实现按会话与 key 隔离、256 KiB 上限、SHA-256 `revision` 乐观并发、串行写锁、原子替换、拒绝符号链接与路径穿越；替换原先外部 AGPL `document-store.mjs` 引用。`whalelife-adapter.mjs` 中其余意图校验子集仍保留原 `AGPL-3.0-only` 归属声明。
