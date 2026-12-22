@@ -7,14 +7,28 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+const MAX_BODY_BYTES = 256 * 1024;
+
+async function readJsonBody(req: IncomingMessage, res: ServerResponse): Promise<Record<string, unknown> | null> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  let size = 0;
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>;
-  } catch {
-    return {};
-  }
+    // Leave the socket writable for a 413 response, then drain without buffering.
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
+      if (size > MAX_BODY_BYTES) {
+        req.resume();
+        sendJson(res, 413, { ok: false, error: 'body_too_large' });
+        return null;
+      }
+      chunks.push(buf);
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body && typeof body === 'object' && !Array.isArray(body)) return body;
+  } catch { /* invalid or incomplete JSON */ }
+  sendJson(res, 400, { ok: false, error: 'invalid_json_object' });
+  return null;
 }
 
 export function createMemoryApiHandler(store = new VectorMemoryStore()) {
@@ -24,7 +38,8 @@ export function createMemoryApiHandler(store = new VectorMemoryStore()) {
       return true;
     }
     if (req.method === 'POST' && pathname === '/api/memory/query') {
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, res);
+      if (!body) return true;
       const query = String(body.query ?? '');
       const caller = (body.caller ?? { channel: 'unknown', roomType: 'public' }) as CallerContext;
       const topK = typeof body.topK === 'number' ? body.topK : 5;
@@ -33,7 +48,8 @@ export function createMemoryApiHandler(store = new VectorMemoryStore()) {
       return true;
     }
     if (req.method === 'POST' && pathname === '/api/memory/upsert') {
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, res);
+      if (!body) return true;
       const caller = (body.caller ?? { channel: 'unknown', roomType: 'public' }) as CallerContext;
       try {
         const rec = await store.upsert({
