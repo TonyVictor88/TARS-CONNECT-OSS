@@ -31052,25 +31052,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     const rawMessage = String(message ?? '');
     // 内联表情标记：文字照常发，表情等文字发完后对同一 kind/id 补发。
     const { text: inlineText, names: inlineStickerNames } = extractStickerTags(rawMessage);
-    const hasKnownToken = [...KNOWN_AGENT_TOKENS].some((t) => t && rawMessage.includes(t));
-    if (hasKnownToken) {
-      log(`发送内容包含会话令牌，已阻止发送 (${kind}:${id})`);
-      throw new Error('发送内容包含会话令牌，已阻止发送');
-    }
-    try {
-      const auditRes = await bridgeSafetySupervisor.audit({
-        kind: 'outbound',
-        sessionKey: `${kind}:${id}`,
-        channel: kind === 'private' ? 'private' : 'group',
-        text: inlineText,
-      });
-      if (auditRes?.evalResult?.decision === 'block') {
-        log(`[safety-supervisor] 已拦截出站 (${kind}:${id}): ${auditRes.evalResult.reasons.join(', ')}`);
-        throw new Error(`安全监管拦截出站内容: ${auditRes.evalResult.reasons.join(', ')}`);
-      }
-    } catch (safetyErr) {
-      if (String(safetyErr?.message || '').startsWith('安全监管拦截')) throw safetyErr;
-    }
+    await auditTextDeliveryV2(kind, id, rawMessage, inlineText);
     // Safety auditing can await external work. Recheck before either transport.
     assertSendAllowed();
     // 安卓端没有 SnowLuma：把纯文本交给手机上的 AutoX 代发（队列由 android-qq.js 维护）。
@@ -31119,6 +31101,28 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     // 在这里 await 会把 MCP 工具调用拖过超时阈值：调用方报"发送失败"，其实文字已经出去了。
     fireInlineStickers(kind + ':' + id, inlineStickerNames, assertSendAllowed);
     return body.data;
+  }
+
+  async function auditTextDeliveryV2(kind, id, rawMessage, inlineText) {
+    const hasKnownToken = [...KNOWN_AGENT_TOKENS].some((t) => t && rawMessage.includes(t));
+    if (hasKnownToken) {
+      log(`发送内容包含会话令牌，已阻止发送 (${kind}:${id})`);
+      throw new Error('发送内容包含会话令牌，已阻止发送');
+    }
+    try {
+      const auditRes = await bridgeSafetySupervisor.audit({
+        kind: 'outbound',
+        sessionKey: `${kind}:${id}`,
+        channel: kind,
+        text: inlineText,
+      });
+      if (auditRes?.evalResult?.decision === 'block') {
+        log(`[safety-supervisor] 已拦截出站 (${kind}:${id}): ${auditRes.evalResult.reasons.join(', ')}`);
+        throw new Error(`安全监管拦截出站内容: ${auditRes.evalResult.reasons.join(', ')}`);
+      }
+    } catch (safetyErr) {
+      if (String(safetyErr?.message || '').startsWith('安全监管拦截')) throw safetyErr;
+    }
   }
 
   // ── 图片/表情字节解析（供一代自动内联与二代按需工具） ────────────────────
@@ -32200,15 +32204,19 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   }
 
   function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null, gateKind = null) {
-    // 熔断中：整条队列不入队，直接以「发不出去」返回（调用方按失败回滚额度）。
-    if (breakerOpen()) {
+    const [kind, id] = key.split(':');
+    const local = kind === 'console' && isConsoleChatKey(key);
+    if (!local && (!/^(?:private|group):\d+$/.test(key) || !Number.isSafeInteger(Number(id)) || Number(id) < 1)) {
+      return Promise.reject(new Error('无效的 QQ 收件人'));
+    }
+    // 熔断只约束 QQ 传输。面板回发保留租约、会话和内容检查。
+    if (!local && breakerOpen()) {
       logBreakerSkip();
       const err = new Error('⛔ 熔断中，暂停发送');
       err.sent = [];
       return Promise.reject(err);
     }
     const assertSendAllowed = captureSendGuard(key, gateKind);
-    const [kind, id] = key.split(':');
     const sent = [];
     const sentIds = [];
     const failed = [];
@@ -32219,6 +32227,16 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       sendChain = sendChain
         .then(async () => {
           assertSendAllowed();
+          if (local) {
+            const text = String(msg ?? '');
+            await auditTextDeliveryV2(kind, id, text, text);
+            assertSendAllowed();
+            const item = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', text);
+            if (!item) throw Error('面板消息未记录');
+            sent.push(msg);
+            sentIds.push(null);
+            return;
+          }
           const sendRes = await onebotSend(kind, id, msg, useReply, useAt, assertSendAllowed);
           sent.push(msg);
           // 2026-11-06：记下真实 message_id —— 撤回只能靠它。
