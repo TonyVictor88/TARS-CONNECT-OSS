@@ -8,8 +8,8 @@ import { applyExtractedDir, rollbackFromBackup } from '../scripts/updater.mjs';
 const config = 'qq-bridge/config.json';
 const original = '\uFEFF{\r\n "mine": false\r\n}\r\n';
 function fixture(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'TARS update-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'TARS 更新-'));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   const targetDir = path.join(dir, 'home');
   const extractedDir = path.join(dir, 'update');
   for (const d of [targetDir, extractedDir]) fs.mkdirSync(path.join(d, 'qq-bridge'), { recursive: true });
@@ -61,7 +61,7 @@ for (const failed of ['a.js', 'b.js', 'qq-bridge/config.example.json', config]) 
         const dst = args[op === 'writeFileSync' ? 0 : 1];
         if (dst === path.join(f.targetDir, failed) && !injected) {
           injected = true;
-          throw new Error('simulated disk failure');
+          throw Object.assign(new Error('simulated disk failure'), { code: failed === config ? 'EEXIST' : 'EIO' });
         }
         return original(...args);
       });
@@ -74,6 +74,8 @@ for (const failed of ['a.js', 'b.js', 'qq-bridge/config.example.json', config]) 
     assert.equal(f.read('b.js'), null);
     assert.equal(f.read(config), '{}');
     assert.ok(f.rollback(r.backupDir).ok);
+    const leftovers = fs.readdirSync(f.targetDir, { recursive: true }).filter(name => name.includes('.tmp-'));
+    assert.deepEqual(leftovers, [], 'failed replacement left staging files');
   });
 }
 
@@ -179,6 +181,24 @@ test('TARS-012 old backup retains legacy semantics and skips protected files', t
   assert.equal(f.rollback(old).legacy, true);
   assert.equal(f.read('a.js'), 'older');
   assert.equal(f.read(config), original);
+});
+
+test('TARS-012 an exclusive staging conflict leaves the other file alone', t => {
+  const f = fixture(t);
+  const open = fs.openSync;
+  let other;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (flags === 'wx' && String(file).includes('.tmp-') && !other) {
+      other = String(file);
+      fs.writeFileSync(other, 'unrelated');
+    }
+    return open(file, flags, ...args);
+  });
+  const result = f.apply();
+  assert.equal(result.ok, false);
+  assert.match(result.error, /EEXIST/);
+  f.verify();
+  assert.equal(fs.readFileSync(other, 'utf8'), 'unrelated');
 });
 
 test('TARS-012 selecting the transaction container or raw originals cannot trigger legacy copying', t => {

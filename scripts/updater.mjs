@@ -215,7 +215,10 @@ function readObject(file) {
 // 备份、日志和替换文件都先独占创建，关闭后逐字节复核。
 // Node 24 权限模式允许限定目录读写，但禁用 fsync。仅此情形报告降级，其他 I/O 错误中止。
 function writeVerified(file, bytes, mode, sync) {
-  const fd = fs.openSync(file, 'wx', mode);
+  finishExclusiveWrite(file, bytes, fs.openSync(file, 'wx', mode), sync);
+}
+
+function finishExclusiveWrite(file, bytes, fd, sync) {
   try {
     fs.writeFileSync(fd, bytes);
     try {
@@ -236,12 +239,15 @@ function writeVerified(file, bytes, mode, sync) {
 function replaceFile(dst, bytes, expected, mode, sync) {
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   const tmp = dst + '.tmp-' + crypto.randomUUID();
+  const fd = fs.openSync(tmp, 'wx', mode);
   try {
-    writeVerified(tmp, bytes, mode, sync);
+    finishExclusiveWrite(tmp, bytes, fd, sync);
     if (digest(dst) !== expected) throw new Error('目标已变化：' + path.basename(dst));
     fs.renameSync(tmp, dst);
-  } finally {
-    fs.rmSync(tmp, { force: true });
+  } catch (error) {
+    // 只有 wx 独占创建成功才会进入这里。用 unlink 清理中文路径下的单个文件。
+    if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    throw error;
   }
 }
 
