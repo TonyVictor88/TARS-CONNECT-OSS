@@ -19,7 +19,7 @@ function fixture({ mode = 'reserved2', ready = true, paused = false, enabled = t
     },
     runOwnerSlashCommand: async () => ({ handled: true, reply: 'command output' }),
     getSocialV2State: () => st, appendSocialV2Message: () => { st.lastUnreadSeq++; },
-    saveDirectChatStore() {}, noteMoodIncomingV2() {}, isHighPriorityWakeReason: () => true,
+    saveDirectChatStore() { return true; }, noteMoodIncomingV2() {}, isHighPriorityWakeReason: () => true,
     clearLowPriorityWakeablesV2() {}, isConversationBusyV2: () => busy, wakePriorityV2: () => 0,
     pendingWakeTriggerV2: () => ({}), busyReasonV2: () => 'test',
     isConsoleChatKey: () => true, cancelReplyCheckV2() {}, log() {},
@@ -42,6 +42,8 @@ for (const [name, opts] of [['paused', { paused: true }], ['disabled', { enabled
     assert.equal(r.data.queued, false);
     assert.equal(r.data.recorded, true);
     assert.equal(r.data.wake.reason, name);
+    assert.equal(r.data.wakeRecorded, true);
+    assert.equal(f.history[0].wake.reason, name);
     assert.equal(r.data.requestId, f.history[0].id);
     assert.equal(f.history.at(-1).role, 'system');
     assert.equal(f.timer.length, 0);

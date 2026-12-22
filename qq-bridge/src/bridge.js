@@ -770,62 +770,73 @@ function directChatSpeaker(key, role, sender, override) {
 }
 
 function loadDirectChatStore() {
-  if (directChatStore.loaded) return;
-  directChatStore.loaded = true;
+  if (directChatStore.loaded) return true;
   try {
-    const raw = readJsonSafe(DIRECT_CHAT_FILE, null);
-    if (!raw || typeof raw !== 'object') return;
-    directChatStore.seq = Math.max(0, Number(raw.seq) || 0);
-    const conv = raw.conversations;
-    if (conv && typeof conv === 'object') {
-      for (const [key, list] of Object.entries(conv)) {
-        if (!Array.isArray(list)) continue;
-        directChatStore.byKey.set(key, list.slice(-DIRECT_CHAT_MAX_MESSAGES));
+    const raw = JSON.parse(fs.readFileSync(DIRECT_CHAT_FILE, 'utf8').replace(/^\uFEFF/, ''));
+    const conv = raw?.conversations;
+    if (!conv || typeof conv !== 'object' || Array.isArray(conv)) throw new Error('invalid history');
+    const byKey = new Map();
+    let seq = Math.max(0, Number(raw.seq) || 0);
+    for (const [key, list] of Object.entries(conv)) {
+      if (!Array.isArray(list) || list.some(m => !m || typeof m !== 'object' || Array.isArray(m))) {
+        throw new Error('invalid messages');
       }
+      const recent = list.slice(-DIRECT_CHAT_MAX_MESSAGES);
+      for (const item of recent) seq = Math.max(seq, Number(item.seq) || 0);
+      byKey.set(key, recent);
     }
+    if (!Number.isSafeInteger(seq)) throw new Error('invalid sequence');
+    Object.assign(directChatStore, { seq, byKey });
   } catch (error) {
-    log(`读取面板对话失败（按空记录继续）：${error?.message ?? error}`);
+    if (error?.code !== 'ENOENT') {
+      log('读取面板对话失败，保留原记录，请检查 direct-chat.json');
+      return false;
+    }
   }
+  directChatStore.loaded = true;
+  return true;
 }
 
-function saveDirectChatStore() {
-  if (!stateWriteAllowed('direct-chat.json（面板对话）')) return;
+function saveDirectChatStore(byKey = directChatStore.byKey, seq = directChatStore.seq) {
+  if (!directChatStore.loaded || !stateWriteAllowed('direct-chat.json（面板对话）')) return false;
   try {
-    const conversations = Object.create(null);
-    for (const [key, list] of directChatStore.byKey) conversations[key] = list;
-    atomicWriteJson(DIRECT_CHAT_FILE, { seq: directChatStore.seq, conversations });
+    atomicWriteJson(DIRECT_CHAT_FILE, { seq, conversations: Object.fromEntries(byKey) });
+    Object.assign(directChatStore, { byKey, seq });
+    return true;
   } catch (error) {
-    log(`写面板对话失败：${error?.message ?? error}`);
+    log('写面板对话失败：' + (error?.code || error?.name || 'write_failed'));
+    return false;
   }
 }
 
-/** 追加一条面板消息；返回落库后的条目（id/seq/at 都在这里生成）。 */
+// 批量回复和单条消息都只在原子写成功后发布新的 seq 与记录，失败时也不挤掉旧消息。
+function appendDirectChatMessages(key, role, sender, messages, meta = null) {
+  if (!isConsoleChatKey(key) || !loadDirectChatStore()) return [];
+  let seq = directChatStore.seq;
+  const items = [];
+  for (const text of messages) {
+    const body = String(text ?? '');
+    if (!body.trim() || !Number.isSafeInteger(++seq)) return [];
+    items.push({
+      id: 'dc-' + Date.now() + '-' + seq,
+      seq, at: new Date().toISOString(), key,
+      role: role === 'user' || role === 'system' ? role : 'assistant',
+      sender: String(sender ?? ''),
+      speaker: directChatSpeaker(key, role, sender, meta && meta.speaker),
+      channel: directChatChannel(key), text: body
+    });
+  }
+  const next = new Map(directChatStore.byKey);
+  next.set(key, (next.get(key) || []).concat(items).slice(-DIRECT_CHAT_MAX_MESSAGES));
+  return saveDirectChatStore(next, seq) ? items : [];
+}
+
 function appendDirectChatMessage(key, role, sender, text, meta = null) {
-  loadDirectChatStore();
-  const body = String(text ?? '');
-  if (!isConsoleChatKey(key) || !body.trim()) return null;
-  directChatStore.seq += 1;
-  const item = {
-    id: `dc-${Date.now()}-${directChatStore.seq}`,
-    seq: directChatStore.seq,
-    at: new Date().toISOString(),
-    key,
-    role: role === 'user' || role === 'system' ? role : 'assistant',
-    sender: String(sender ?? ''),
-    speaker: directChatSpeaker(key, role, sender, meta && meta.speaker),
-    channel: directChatChannel(key),
-    text: body
-  };
-  const list = directChatStore.byKey.get(key) || [];
-  list.push(item);
-  if (list.length > DIRECT_CHAT_MAX_MESSAGES) list.splice(0, list.length - DIRECT_CHAT_MAX_MESSAGES);
-  directChatStore.byKey.set(key, list);
-  saveDirectChatStore();
-  return item;
+  return appendDirectChatMessages(key, role, sender, [text], meta)[0] || null;
 }
 
 function getDirectChatMessages(key) {
-  loadDirectChatStore();
+  if (!loadDirectChatStore()) throw new Error('面板记录不可读');
   return (directChatStore.byKey.get(key) || []).slice().map((m) => ({
     ...m,
     speaker: m.speaker || directChatSpeaker(key, m.role, m.sender),
@@ -834,9 +845,10 @@ function getDirectChatMessages(key) {
 }
 
 function clearDirectChatMessages(key) {
-  loadDirectChatStore();
-  directChatStore.byKey.set(key, []);
-  saveDirectChatStore();
+  if (!loadDirectChatStore()) return false;
+  const next = new Map(directChatStore.byKey);
+  next.set(key, []);
+  return saveDirectChatStore(next);
 }
 
 /** 探一下本地 LMC 网关（127.0.0.1:8080）并读取当前正在加载/运行的模型列表。 */
@@ -21983,26 +21995,32 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const key = String(body.key || 'console:owner').trim() || 'console:owner';
           if (!DIRECT_CHAT_KEYS.includes(key)) { sendJson({ ok: false, error: '面板对话仅支持 key=console:owner 或 console:watch' }, 400); return; }
           if (body.action === 'clear') {
-            clearDirectChatMessages(key);
+            if (!clearDirectChatMessages(key)) {
+              sendJson({ ok: false, error: '面板记录未清空' }, 503);
+              return;
+            }
             sendJson(await buildDirectChatPayload(key));
             return;
           }
           const text = String(body.text ?? '').trim().slice(0, 4000);
           if (!text) { sendJson({ ok: false, error: 'text 不能为空' }, 400); return; }
-          // W96：面板主人说话即“主人活跃”，即使 DSH 未就绪、消息只落库也要记（不含正文）。
+          const userMessage = appendDirectChatMessage(key, 'user', 'owner', text, { speaker: 'owner' });
+          if (!userMessage) {
+            sendJson({ ok: false, error: '面板记录不可写，未投递', key, recorded: false, queued: false }, 503);
+            return;
+          }
+          // W96：消息本地保存成功后再记主人活跃，DSH 离线也照常记。
           if (key === 'console:owner') {
             if (isPresenceBusEnabled()) recordOwnerPresence(socialV2.ownerPresence, { key, at: Date.now(), isOwner: true, kind: 'message' });
             saveSocialV2State();
           }
-          // 用户消息先落库：命令的回复也要能和这条对上号。
-          const userMessage = appendDirectChatMessage(key, 'user', 'owner', text, { speaker: 'owner' });
           const requestId = userMessage.id;
           if (text.startsWith('/')) {
             const slash = await runOwnerSlashCommand(key, text);
             if (slash.handled) {
               if (slash.reply) appendDirectChatMessage(key, 'system', 'CMD', slash.reply);
               const payload = await buildDirectChatPayload(key);
-              sendJson({ ...payload, kind: 'command', reply: slash.reply || '' });
+              sendJson({ ...payload, kind: 'command', requestId, recorded: true, queued: false, reply: slash.reply || '' });
               return;
             }
             // 不认识的 / 命令：按 DSH 自己的斜杠命令处理（继续走下面的聊天路径）。
@@ -22012,7 +22030,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             sendJson({ ok: false, error: 'DSH 当前不可用，消息已记录但未投递', key, requestId, recorded: true, queued: false }, 503);
             return;
           }
-          let wake;
+          let wake, wakeRecorded;
           try {
             // 喂给模型的仍是二代会话状态：snapshot / 令牌 / 情绪 / 唤醒都沿用 QQ 那条链。
             appendSocialV2Message(key, '你', text, text, false, true, null, [], null, [], null, '');
@@ -22020,18 +22038,16 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             wake = scheduleWakeV2(key, 'direct_chat');
             // 这是受理当时的调度回执，可按原消息 ID 查阅，不代表模型已回复。
             userMessage.wake = wake;
-            if (!wake.queued) {
-              appendDirectChatMessage(key, 'system', 'SYS', '消息已记录，未安排唤醒。' + wake.hint);
-            } else {
-              saveDirectChatStore();
-            }
+            wakeRecorded = wake.queued ? saveDirectChatStore()
+              : Boolean(appendDirectChatMessage(key, 'system', 'SYS', '消息已记录，未安排唤醒。' + wake.hint));
+            if (!wakeRecorded) delete userMessage.wake;
           } catch (error) {
             appendDirectChatMessage(key, 'system', 'SYS', `投递失败：${error?.message ?? error}`);
             sendJson({ ok: false, error: error?.message ?? String(error), key, requestId, recorded: true, queued: false }, 500);
             return;
           }
           const payload = await buildDirectChatPayload(key);
-          sendJson({ ...payload, kind: 'chat', requestId, recorded: true, queued: wake.queued, wake });
+          sendJson({ ...payload, kind: 'chat', requestId, recorded: true, queued: wake.queued, wake, wakeRecorded });
           return;
         }
         // ── 面板切模型 / 思考强度（不重启桥接，下一次 selectModel 生效）──────────
@@ -26131,7 +26147,11 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           // 面板会话（console:*）：不投递 QQ，逐条落 direct-chat 本地记录 + 同步二代会话状态（进记忆，不出 QQ）。
           if (isConsoleChatKey(key)) {
             if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-            for (const m of messages) appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', m);
+            const saved = appendDirectChatMessages(key, 'assistant', selfNickname || 'VIVIAN', messages);
+            if (saved.length !== messages.length) {
+              sendJson({ ok: false, error: '面板消息未记录', key, sent: 0 }, 503);
+              return;
+            }
             try {
               recordSentMessagesV2(key, messages);
               const stC = getSocialV2State(key);
@@ -26141,7 +26161,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               stC.wakeConfig.noActionCount = 0;
               saveSocialV2State();
             } catch {}
-            sendJson({ ok: true, key, messageId: 'dc-' + Date.now(), sent: messages.length });
+            sendJson({ ok: true, key, messageId: saved.at(-1).id, sent: messages.length });
             return;
           }
           const sendCfgBurst = cfg.socialV2?.send ?? {};
@@ -26706,7 +26726,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (isConsoleChatKey(key)) {
             if (token && !agentTokenOk(key, token)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
             const said = typeof body.text === 'string' && body.text.trim() ? body.text.trim() : '[语音]';
-            appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', said);
+            const saved = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', said);
+            if (!saved) { sendJson({ ok: false, error: '面板消息未记录', key, sent: 0 }, 503); return; }
             try {
               recordSentMessagesV2(key, [said]);
               const stC = getSocialV2State(key);
@@ -26716,7 +26737,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               stC.wakeConfig.noActionCount = 0;
               saveSocialV2State();
             } catch {}
-            sendJson({ ok: true, key, messageId: 'dc-' + Date.now() });
+            sendJson({ ok: true, key, messageId: saved.id });
             return;
           }
           if (currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return; }
@@ -26863,7 +26884,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (isConsoleChatKey(key)) {
             if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
             const stickerLine = `[表情] ${stickerId}`;
-            appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', stickerLine);
+            const saved = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', stickerLine);
+            if (!saved) { sendJson({ ok: false, error: '面板消息未记录', key, sent: 0 }, 503); return; }
             try {
               recordSentMessagesV2(key, [stickerLine]);
               const stC = getSocialV2State(key);
@@ -26873,7 +26895,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               stC.wakeConfig.noActionCount = 0;
               saveSocialV2State();
             } catch {}
-            sendJson({ ok: true, key, messageId: 'dc-' + Date.now() });
+            sendJson({ ok: true, key, messageId: saved.id });
             return;
           }
           if (req.headers['x-agent-token'] && !v2ToolEnabled('sendSticker')) { sendJson({ ok: false, error: '工具未启用：qq_send_sticker' }, 403); return; }
@@ -29220,7 +29242,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           { const err = sendAuthError(key, token); if (err) { sendJson({ ok: false, error: err }, 403); return; } }
           // 面板会话（console:*）：不走 QQ 发送队列，仅写入 direct-chat 本地流与二代记忆。
           if (isConsoleChatKey(key)) {
-            appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', message);
+            const saved = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', message);
+            if (!saved) { sendJson({ ok: false, error: '面板消息未记录', key, sent: 0 }, 503); return; }
             try {
               recordSentMessagesV2(key, [message]);
               const stC = getSocialV2State(key);
@@ -29230,7 +29253,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               stC.wakeConfig.noActionCount = 0;
               saveSocialV2State();
             } catch {}
-            sendJson({ ok: true, key, sent: 1, failed: 0, messageId: 'dc-' + Date.now() });
+            sendJson({ ok: true, key, sent: 1, failed: 0, messageId: saved.id });
             return;
           }
           const flag = isPrivate ? 'sendPrivate' : (isReply ? 'reply' : 'sendGroup');
@@ -30576,8 +30599,9 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     // 面板会话（console:*）：没有 QQ 收件人，直接落本地 direct-chat，不碰 OneBot。
     // 返回已完成的 Promise，保持调用方 `await sendToQQ(...)` 的语义不变。
     if (isConsoleChatKey(key)) {
-      appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', msg);
-      lastSendFailed.delete(key);
+      const saved = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', msg);
+      if (saved) lastSendFailed.delete(key);
+      else lastSendFailed.set(key, true);
       return Promise.resolve();
     }
     // 租约门禁（2026-11-05）：待机端任何路径都不许把字发到 QQ（含审批回执、超时提示、
