@@ -25979,7 +25979,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             const burstHint = messages.length >= 3 ? '你已经连发了多条，确认是必要的吗？真人很少一口气补完。' : undefined;
             const spaceWarn = findCjkSpaceWarning(messages);
             const splitWarn = findSplitBoundaryWarning(messages);
-            sendJson({ ok: true, key, sent: sentMessages.length, failed: messages.length - sentMessages.length, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
+            sendJson({ ok: true, key, sent: sentMessages.length, deliveries: sentMessages.deliveries, failed: messages.length - sentMessages.length, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
           } catch (error) {
             if (error?.sent?.length) {
               recordSentMessagesV2(key, error.sent);
@@ -25994,7 +25994,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             }
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
             saveSocialV2State();
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
+            sendJson({ ok: false, error: error?.message ?? String(error), deliveries: error?.deliveries }, 500);
           }
           return;
         }
@@ -26248,7 +26248,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             const burstHint = messages.length >= 3 ? '你已经连发了多条，确认是必要的吗？真人很少一口气补完。' : undefined;
             const spaceWarn = findCjkSpaceWarning(messages);
             const splitWarn = findSplitBoundaryWarning(messages);
-            sendJson({ ok: true, key, sent: sentMessages.length, failed: messages.length - sentMessages.length, delays, quoted: quotedInfo, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
+            sendJson({ ok: true, key, sent: sentMessages.length, deliveries: sentMessages.deliveries, failed: messages.length - sentMessages.length, delays, quoted: quotedInfo, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
           } catch (error) {
             if (error?.sent?.length) {
               recordSentMessagesV2(key, error.sent);
@@ -26263,7 +26263,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             }
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
             saveSocialV2State();
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
+            sendJson({ ok: false, error: error?.message ?? String(error), deliveries: error?.deliveries }, 500);
           }
           return;
         }
@@ -29250,7 +29250,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             log(`[send] ${url.pathname} ${key}: 成功 ${sentMessages.length}/1 条`);
             appendActivity(`${key} [send] 成功 ${sentMessages.length}/1 条：${message.slice(0, 80)}`);
             if (sentMessages.length > 0) scheduleReplyCheckV2(key);
-            sendJson({ ok: true, key, sent: sentMessages.length, failed: sentMessages.length ? 0 : 1, quoted: quotedInfo });
+            sendJson({ ok: true, key, sent: sentMessages.length, deliveries: sentMessages.deliveries, failed: sentMessages.length ? 0 : 1, quoted: quotedInfo });
           } catch (error) {
             if (error?.sent?.length) {
               recordSentMessagesV2(key, error.sent);
@@ -29265,7 +29265,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             }
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
             saveSocialV2State();
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
+            sendJson({ ok: false, error: error?.message ?? String(error), deliveries: error?.deliveries }, 500);
           }
           return;
         }
@@ -31088,13 +31088,15 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       });
     } catch (error) {
       noteBreakerFailure();
-      throw error;
+      throw Object.assign(new Error(String(error?.message ?? error), { cause: error }), { deliveryUnknown: true });
     }
-    const body = await res.json().catch(() => ({}));
+    const body = (await res.json().catch(() => null)) ?? {};
     if (!res.ok || body.status !== 'ok' || body.retcode !== 0) {
       noteBreakerFailure();
       const hint = res.status === 426 ? '（HTTP 426：snowluma.httpUrl 可能指向了 WebSocket 端口，请检查 config.json 的 snowluma.httpUrl 是否为 OneBot HTTP API 地址）' : '';
-      throw new Error(`OneBot ${action} 失败: ${body.wording || body.retcode || res.status}${hint}`);
+      const err = new Error(`OneBot ${action} 失败: ${body.wording || body.retcode || res.status}${hint}`);
+      err.deliveryUnknown = res.status >= 500 || (res.ok && !Number.isInteger(body.retcode));
+      throw err;
     }
     noteBreakerSuccess();
     // 内联表情：文字气泡已发出，表情转后台补发（不 await）。整串表情含 sleep + 网络请求，
@@ -32219,6 +32221,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     const assertSendAllowed = captureSendGuard(key, gateKind);
     const sent = [];
     const sentIds = [];
+    const deliveries = [];
     const failed = [];
     for (let i = 0; i < messages.length; i++) {
       const msg = messages[i];
@@ -32235,17 +32238,23 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             if (!item) throw Error('面板消息未记录');
             sent.push(msg);
             sentIds.push(null);
+            deliveries.push({ index: i, status: 'local', local_id: item.id });
             return;
           }
           const sendRes = await onebotSend(kind, id, msg, useReply, useAt, assertSendAllowed);
           sent.push(msg);
           // 2026-11-06：记下真实 message_id —— 撤回只能靠它。
           // 注意：安卓出站路径返回的是 outbox 队列号（queued:true），不是 QQ 消息 id，那种情况记 null。
-          sentIds.push(sendRes && sendRes.queued ? null : (sendRes && sendRes.message_id != null ? String(sendRes.message_id) : null));
+          const messageId = sendRes?.message_id != null ? String(sendRes.message_id) : null;
+          sentIds.push(sendRes?.queued ? null : messageId);
+          deliveries.push(sendRes?.queued
+            ? { index: i, status: 'queued', queue_id: messageId }
+            : { index: i, status: 'sent', message_id: messageId });
         })
         .catch((error) => {
           log(`QQ 发送失败 (${key}):`, error?.message ?? error);
           failed.push(error);
+          deliveries.push({ index: i, status: error?.deliveryUnknown ? 'unknown' : 'failed' });
         });
       if (i < delays.length) {
         const d = delays[i];
@@ -32256,8 +32265,12 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       if (failed.length > 0) {
         const err = new Error(`QQ 发送失败 ${failed.length}/${messages.length} 条：${failed[0]?.message ?? '未知错误'}`);
         err.sent = sent.slice();
+        if (sentIds.some(Boolean)) err.sent.messageIds = sentIds;
+        err.deliveries = deliveries;
+        err.deliveryUnknown = failed.some(e => e?.deliveryUnknown);
         throw err;
       }
+      Object.defineProperty(sent, 'deliveries', { value: deliveries });
       if (sentIds.some((x) => x)) sent.messageIds = sentIds;
       return sent;
     });

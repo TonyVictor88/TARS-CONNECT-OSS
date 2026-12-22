@@ -52,6 +52,43 @@ test('TARS-026 only positive numeric QQ recipients reach the selected channel', 
   assert.equal(f.network[0].body.group_id, 42);
   assert.equal(f.network[1].body.user_id, 73);
 });
+test('TARS-031 keep successful IDs and segment positions for first/middle failures', async () => {
+  for (const fail of [1, 2]) {
+    const f = sender({ reply: i => i === fail ? { status: 'failed', retcode: 400 } :
+      { status: 'ok', retcode: 0, data: { message_id: 100 + i } } });
+    const messages = ['one', 'two', 'three'];
+    await assert.rejects(f.fn('private:1', messages, []), err => {
+      const accepted = [1, 2, 3].filter(i => i !== fail);
+      assert.deepEqual([...err.sent], accepted.map(i => messages[i - 1]));
+      assert.deepEqual(err.sent.messageIds, accepted.map(i => String(100 + i)));
+      assert.deepEqual(err.deliveries.map(x => x.index), [0, 1, 2]);
+      assert.equal(err.deliveries[fail - 1].status, 'failed');
+      assert.equal(err.deliveries[2].message_id, '103');
+      assert.equal(JSON.stringify(err.deliveries).includes('three'), false);
+      return true;
+    });
+  }
+});
+test('TARS-031 distinguish real IDs, queue receipts and local messages', async () => {
+  const qq = await sender().fn('private:1', ['text'], []);
+  assert.deepEqual(qq.messageIds, ['101']);
+  assert.equal(qq.deliveries[0].status, 'sent');
+  const pending = await sender({ android: true }).fn('private:1', ['text'], []);
+  assert.equal(pending.messageIds?.[0] ?? null, null);
+  assert.deepEqual(pending.deliveries[0], { index: 0, status: 'queued', queue_id: 'q-1' });
+  const local = await sender().fn('console:owner', ['text'], []);
+  assert.deepEqual(local.deliveries[0], { index: 0, status: 'local', local_id: 'dc-1' });
+  assert.equal(JSON.stringify(local), '["text"]');
+});
+test('TARS-031 lost response after dispatch remains unknown', async () => {
+  const f = sender({ reply: () => { throw Error('network disconnected'); } });
+  await assert.rejects(f.fn('group:1', ['x'], []), err => {
+    assert.equal(err.deliveryUnknown, true);
+    assert.equal(err.deliveries[0].status, 'unknown');
+    return true;
+  });
+});
+
 test('TARS-026 local delivery still honors chat content checks', async () => {
   for (const [block, text] of [[true, 'normal'], [false, 'test-secret']]) {
     const f = sender({ block });
