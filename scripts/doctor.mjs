@@ -52,7 +52,7 @@ export function validatePersonaText(text, { minChars = 80, maxChars = 16000 } = 
 
   return {
     id: 'persona',
-    required: false,
+    required: status === 'fail',
     status,
     chars: len,
     detail: `user-data/persona/instructions.md：${detailParts.join('；')}`,
@@ -90,6 +90,12 @@ function objectFile(file) {
   const value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('invalid object');
   return value;
+}
+
+function enabledPluginsReady(items) {
+  if (!Array.isArray(items)) return false;
+  const enabled = items.filter(p => p?.enabled === true);
+  return enabled.length > 0 && enabled.every(p => p.status === 'ok');
 }
 
 async function readLocal(fetchImpl, port, route) {
@@ -151,9 +157,10 @@ export async function runDoctor({
         const table = objectFile(file(rules));
         if (!table.coreActionPaths?.length || !table.coreSegments?.length) throw new Error('规则为空');
         const { loadPlugins } = await import('../server/plugins/loader.ts');
-        const { summary, runtimeError } = loadPlugins();
-        valid = summary.total > 0 && summary.enabled > 0 && !summary.broken && !runtimeError;
-        detail = '清单数 ' + summary.total + '，启用 ' + summary.enabled + '，损坏 ' + summary.broken;
+        const { summary, runtimeError, items } = loadPlugins();
+        valid = enabledPluginsReady(items) && !summary.broken && !runtimeError;
+        detail = '清单数 ' + summary.total + '，启用 ' + summary.enabled + '，损坏 ' + summary.broken
+          + '，启用项异常 ' + items.filter(p => p.enabled && p.status !== 'ok').length;
       } catch { detail = '插件规则或加载器无法装载'; }
     }
     add('plugin_scan', true, valid, detail, '检查版本匹配的规则、清单与运行状态。扫描不会执行 register');
@@ -212,6 +219,7 @@ export async function runDoctor({
       const check = validatePersonaText(raw);
       if (init && check.status === 'fail' && raw === fs.readFileSync(file('user-data/persona/instructions.example.md'), 'utf8')) {
         check.status = 'warn';
+        check.required = false;
         check.detail = '待填写人设模板，初始化结束后请再次运行体检';
       }
       checks.push(check);
@@ -237,23 +245,33 @@ export async function runDoctor({
   }
 
   let runtime = 'unverified';
-  if (live && (offline || source || init)) {
+  if (source && init) {
+    add('options', true, false, '--source 与 --init 请分别运行');
+  } else if (live && (offline || source || init)) {
     add('options', true, false, '--live 不能与离线、发行或初始化检查混用');
   } else if (live) {
     const health = await readLocal(fetchImpl, port, '/api/health');
+    let marker;
+    try { marker = objectFile(file('runtime/state/console-' + port + '.json')); } catch { /* 旧实例或未记录 */ }
     const identified = health?.ok === true && health.service === 'tars-connect-rewrite'
-      && health.port === port && Number.isInteger(health.pid) && health.pid > 0;
-    add('console_live', true, identified, identified ? '控制台身份匹配' : '控制台未响应或身份不符', '核对版本、端口与启动日志');
+      && health.port === port && Number.isInteger(health.pid) && health.pid > 0
+      && marker?.port === port && marker.pid === health.pid && typeof marker.instanceId === 'string'
+      && !!marker.instanceId && marker.instanceId === health.instanceId
+      && typeof health.version === 'string' && health.version === pkg?.version && health.git?.needsRestart !== true;
+    add('console_live', true, identified, identified ? '当前安装、实例与版本匹配' : '当前安装未响应、实例不匹配或进程需重启',
+      '核对目录、runtime/state 实例记录、版本、端口和启动日志');
     const plugins = identified ? await readLocal(fetchImpl, port, '/api/plugins') : null;
-    const active = plugins?.ok === true && !plugins.runtimeError && Array.isArray(plugins.items)
-      && plugins.items.some(p => p?.enabled && p.status === 'ok') && health?.mountedPlugins > 0;
-    add('plugins_live', true, active, active ? '运行时存在已挂载插件' : '未证实插件挂载成功', '检查插件清单、注册错误与运行版本');
+    const active = plugins?.ok === true && !plugins.runtimeError && enabledPluginsReady(plugins.items)
+      && Number.isInteger(health?.mountedPlugins) && health.mountedPlugins > 0;
+    add('plugins_live', true, active, active ? '启用项状态正常且存在已挂载路由' : '启用项异常或未证实插件挂载成功',
+      '检查插件依赖、冲突、注册错误与运行版本');
     runtime = identified && active ? 'console_responding' : 'blocked';
     if (wantBridge) {
       const bridgePort = Number(cfg.consolePort ?? 3100);
-      const response = await readLocal(fetchImpl, bridgePort, '/api/health');
-      add('bridge_live', true, response?.ok === true,
-        response?.ok === true ? '桥健康协议响应，身份及 DSH 未验证' : '桥健康协议未响应', '核对 consolePort 与桥进程');
+      const response = bridgePort !== port && await readLocal(fetchImpl, bridgePort, '/api/health');
+      const responding = response?.ok === true && response.service !== 'tars-connect-rewrite';
+      add('bridge_live', true, responding,
+        responding ? '桥健康协议响应，身份及 DSH 未验证' : '桥健康协议未响应', '核对 consolePort 与桥进程');
     }
   }
   if (!offline && !source && !init) {
@@ -298,10 +316,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   if (args.includes('--port')) opts.port = Number(args[args.indexOf('--port') + 1]);
   const compact = args.includes('--handoff');
   if (compact && !opts.live) opts.offline = true;
-  const report = await runDoctor(opts);
-  const validArgs = args.every((v, i) => args[i - 1] === '--port' ? /^\d+$/.test(v) :
+  const validArgs = args.filter(v => v === '--port').length <= 1 && args.every((v, i) => args[i - 1] === '--port' ? /^\d+$/.test(v) :
     v === '--json' || v === '--handoff' || v === '--port' || (v.startsWith('--') && Object.hasOwn(opts, v.slice(2))));
-  if (!validArgs || ('port' in opts && (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535))) {
+  const invalid = !validArgs || ('port' in opts && (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535));
+  const report = await runDoctor(invalid ? { ...opts, live: false, offline: true } : opts);
+  if (invalid) {
     report.ok = false;
     report.checks.push({ id: 'arguments', required: true, status: 'fail', detail: '未知参数或错误端口', fix: '请核对 AGENT-SETUP.md' });
     report.summary.total++;

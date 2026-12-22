@@ -13,8 +13,8 @@ test('TARS-014 stop.bat delegates to the console protocol without killing port o
 test('TARS-014 only the listening instance owns its marker', async t => {
   const { EventEmitter } = await import('node:events');
   const { instanceId, recordInstance } = await import('../server/instance.ts');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marker-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), '实例 记录-'));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   const server = new EventEmitter();
   const file = path.join(dir, 'console-3211.json');
   recordInstance(server, 3211, dir);

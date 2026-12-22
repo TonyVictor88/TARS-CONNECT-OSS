@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { RUNTIME_DIR } from './data/local/runtime-paths.ts';
@@ -18,7 +18,7 @@ export function recordInstance(server: Server, port: number, dir = join(RUNTIME_
   }
   server.once('close', () => {
     try {
-      if (JSON.parse(readFileSync(file, 'utf8')).instanceId === instanceId) rmSync(file);
+      if (JSON.parse(readFileSync(file, 'utf8')).instanceId === instanceId) unlinkSync(file);
     } catch { /* 旧记录不会匹配下次启动 */ }
   });
 }

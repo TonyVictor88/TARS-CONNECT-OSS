@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { runDoctor } from '../scripts/doctor.mjs';
 import { cmdStatus } from '../server/cli.ts';
 
@@ -29,6 +30,17 @@ test('TARS-008 JSON CLI runs from a non-ASCII directory with spaces and an unrel
   assert.equal(JSON.parse(result.stdout).ok, false);
   const invalid = spawnSync(process.execPath, [file, '--json', '--offline', '--brigde'], { encoding: 'utf8' });
   assert.equal(check(JSON.parse(invalid.stdout), 'arguments').status, 'fail');
+  const block = path.join(dir, 'fake-probe.mjs');
+  const marker = path.join(dir, 'unexpected-probe');
+  fs.writeFileSync(block, "import fs from 'node:fs';globalThis.fetch=async()=>{fs.writeFileSync(" +
+    JSON.stringify(marker) + ", 'probed');return Response.json({ok:true})}");
+  for (const invalidArgs of [['--offlien'], ['--live', '--port', '3210', '--port', '3211']]) {
+    const bad = spawnSync(process.execPath, ['--import', pathToFileURL(block).href, file, '--json', ...invalidArgs],
+      { encoding: 'utf8' });
+    assert.equal(bad.status, 1);
+    assert.equal(check(JSON.parse(bad.stdout), 'arguments').status, 'fail');
+    assert.equal(fs.existsSync(marker), false);
+  }
 });
 
 test('TARS-001/002/007/048 filled config and persona cannot substitute for missing runtime files', async t => {
@@ -83,12 +95,56 @@ test('TARS-007 live checks distinguish wrong identity and missing mounted plugin
     return Response.json(url.endsWith('/api/plugins') ? { ok: true, items } : health);
   } });
   assert.equal(check(await probe({ ok: true, service: 'other' }, []), 'console_live').status, 'fail');
-  const health = { ok: true, service: 'tars-connect-rewrite', port: 3210, pid: 100, mountedPlugins: 1 };
+  const health = { ok: true, service: 'tars-connect-rewrite', port: 3210, pid: 100, mountedPlugins: 1,
+    version: '0.2.2', instanceId: 'synthetic-instance' };
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: health.version }));
+  const items = [{ id: 'gate', enabled: true, status: 'ok' }];
+  assert.equal(check(await probe(health, items), 'console_live').status, 'fail');
+  fs.mkdirSync(path.join(root, 'runtime/state'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'runtime/state/console-3210.json'), JSON.stringify({
+    port: health.port, pid: health.pid, instanceId: health.instanceId,
+  }));
+  for (const change of [{ pid: 101 }, { instanceId: 'other' }, { version: '0.2.1' }, { git: { needsRestart: true } }]) {
+    const stale = await probe({ ...health, ...change }, items);
+    assert.equal(check(stale, 'console_live').status, 'fail');
+    assert.equal(stale.runtime, 'blocked');
+    assert.doesNotMatch(JSON.stringify(stale), /synthetic-instance/);
+  }
+  for (const status of ['conflict', 'blocked', 'broken']) {
+    const degraded = await probe(health, [...items, { id: 'chat', enabled: true, status }]);
+    assert.equal(check(degraded, 'plugins_live').status, 'fail');
+    assert.equal(degraded.runtime, 'blocked');
+  }
+  const off = await probe(health, [...items, { id: 'chat', enabled: false, status: 'disabled' }]);
+  assert.equal(check(off, 'plugins_live').status, 'ok');
   assert.equal(check(await probe(health, []), 'plugins_live').status, 'fail');
   const report = await probe(health, [{ id: 'gate', enabled: true, status: 'ok' }]);
   assert.equal(check(report, 'console_live').status, 'ok');
   assert.equal(check(report, 'plugins_live').status, 'ok');
   assert.equal(report.chatVerified, false);
+});
+
+test('TARS-007 a console response cannot stand in for the bridge health protocol', async t => {
+  for (const consolePort of [3210, 3100]) {
+    const root = fixture(t, { ...sample, consolePort });
+    const report = await runDoctor({ root, live: true, bridge: true, fetchImpl: async () =>
+      Response.json({ ok: true, service: 'tars-connect-rewrite' }) });
+    assert.equal(check(report, 'bridge_live').status, 'fail');
+  }
+  const report = await runDoctor({ root: fixture(t), live: true, bridge: true, fetchImpl: async () =>
+    Response.json({ ok: true }) });
+  assert.equal(check(report, 'bridge_live').status, 'ok');
+  assert.equal(report.chatVerified, false);
+});
+
+test('TARS-007 prevent ambiguous checks and flag required persona failures consistently', async t => {
+  const root = fixture(t);
+  const mixed = await runDoctor({ root, init: true, source: true, offline: true });
+  assert.equal(check(mixed, 'options')?.status, 'fail');
+  fs.writeFileSync(path.join(root, 'user-data/persona/instructions.md'), '{{PRIVATE_PERSONA}}');
+  const pending = await runDoctor({ root, offline: true });
+  assert.equal(check(pending, 'persona').status, 'fail');
+  assert.equal(check(pending, 'persona').required, true);
 });
 
 test('TARS-007 CLI reports 404 as reachable only, and probes bridge /api/health', async () => {
