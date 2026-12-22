@@ -197,7 +197,7 @@ function fakeManagerDeps(overrides = {}) {
 function fakeChild(pid) {
   return {
     pid,
-    on() {},
+    on(event, fn) { if (event === 'exit') this.exit = fn; },
     stdout: { on() {} },
     stderr: { on() {} },
   };
@@ -225,12 +225,13 @@ await test('W71-RC-4 adopted 外部进程只摘表不 kill；spawned 进程才 k
   assert.equal(listManagedModels().length, 0, 'adopted 记录必须摘表，避免继续占端口');
 
   resetManagedModels();
+  const child = fakeChild(777002);
   const spawned = await startStandaloneModel(
     { model: MODEL.id, port: 8084 },
     fakeManagerDeps({
       probePort: async () => false,
       probeHealth: async () => false,
-      spawn: () => fakeChild(777002),
+      spawn: () => child,
     }),
   );
   assert.equal(spawned.ok, true, JSON.stringify(spawned));
@@ -238,7 +239,7 @@ await test('W71-RC-4 adopted 外部进程只摘表不 kill；spawned 进程才 k
   assert.equal(listManagedModels().length, 1);
 
   const killedSpawned = [];
-  const outSpawned = stopStandaloneModel({}, { kill: (pid) => { killedSpawned.push(pid); return true; } });
+  const outSpawned = stopStandaloneModel({}, { kill: (pid) => { killedSpawned.push(pid); child.exit(0); return true; } });
   assert.equal(outSpawned.ok, true);
   assert.equal(outSpawned.stopped, 1);
   assert.deepEqual(killedSpawned, [777002], '本服务 spawn 的 pid 才允许 kill');

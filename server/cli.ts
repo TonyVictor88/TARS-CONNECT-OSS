@@ -133,6 +133,7 @@ interface HttpProbeResult {
   name: string;
   port: number;
   url: string;
+  reachable: boolean;
   online: boolean;
   status: number | null;
   timedOut: boolean;
@@ -159,15 +160,23 @@ async function probeHttpEndpoint(
       headers: { accept: 'application/json', ...(extraHeaders ?? {}) },
       signal: AbortSignal.timeout(timeoutMs),
     });
+    let online = res.ok;
+    if (res.ok && urlPath === '/api/health') {
+      const health = await res.json().catch(() => null) as { ok?: boolean; service?: string } | null;
+      online = health?.ok === true && (name !== 'tars-connect' || !health.service || health.service === 'tars-connect-rewrite');
+    } else {
+      await res.body?.cancel();
+    }
     return {
       name,
       port,
       url,
-      online: res.status > 0 && res.status < 500,
+      reachable: true,
+      online,
       status: res.status,
       timedOut: false,
       latencyMs: Math.max(0, nowFn() - t0),
-      error: res.ok ? null : `HTTP ${res.status}`,
+      error: online ? null : res.ok ? 'invalid_health' : `HTTP ${res.status}`,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -178,6 +187,7 @@ async function probeHttpEndpoint(
       name,
       port,
       url,
+      reachable: false,
       online: false,
       status: null,
       timedOut,
@@ -197,7 +207,7 @@ export async function cmdStatus(deps: CliDeps = {}): Promise<CliEnvelope<Record<
   const consoleHost = deps.host ?? '127.0.0.1';
 
   const probes = await Promise.all([
-    probeHttpEndpoint('qq-bridge', ports.bridge, '/health', fetchImpl, timeoutMs, nowFn),
+    probeHttpEndpoint('qq-bridge', ports.bridge, '/api/health', fetchImpl, timeoutMs, nowFn),
     probeHttpEndpoint('tars-connect', ports.console, '/api/health', fetchImpl, timeoutMs, nowFn, undefined, consoleHost),
     probeHttpEndpoint('vivian-dsh', ports.vivian, '/api/vivian/awareness-state', fetchImpl, timeoutMs, nowFn, {
       host: `127.0.0.1:${ports.vivian}`,

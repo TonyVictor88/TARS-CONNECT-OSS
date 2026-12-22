@@ -24,7 +24,7 @@ import os from 'node:os';
 import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handleWrite, checkOrigin } from '../plugins/write-gate.ts';
-import { issueBoundToken } from '../plugins/runtime.ts';
+import { tryIssueBoundToken } from '../plugins/runtime.ts';
 import { handleTokenIssue } from './tokens.ts';
 import { readBridgeConsoleToken } from '../data/local/bridge-client.ts';
 import { readPorts } from '../data/local/paths.ts';
@@ -654,12 +654,18 @@ export async function handleHandoffPost(
       }
 
       if (!reply.ok) {
+        const failure = reply.data as { reconciliationRequired?: boolean; stage?: string } | null;
+        let detail = reply.error;
+        if (failure?.reconciliationRequired) detail = '交接结果待核对，可能双活，请先检查两端角色';
+        else if (normalized === 'switch' && failure?.stage === 'precondition' && (!forward.targetId || !forward.targetUrl)) {
+          detail = '缺少对端 targetId 或 targetUrl，未执行交接';
+        } else if (normalized === 'recover' && failure?.stage === 'restore') detail = '未能恢复，请核对存档点和跳过项';
         sendJson(res, reply.status >= 400 ? reply.status : 502, {
           ok: false,
           error: 'bridge_error',
           action: normalized,
           status: reply.status,
-          detail: reply.error,
+          detail,
           hostPlatform,
           bridge: redactSensitive(reply.data, token),
           generatedAt: now(),
@@ -806,7 +812,11 @@ export async function handleHandoffTokenIssue(req: IncomingMessage, res: ServerR
         return;
       }
 
-      const issued = issueBoundToken(HANDOFF_PLUGIN_ID, HANDOFF_TOKEN_FAMILY);
+      const issued = tryIssueBoundToken(HANDOFF_PLUGIN_ID, HANDOFF_TOKEN_FAMILY);
+      if (!issued) {
+        sendJson(res, 429, { ok: false, error: 'token_capacity' });
+        return;
+      }
       sendJson(res, 200, {
         ok: true,
         token: issued.token,

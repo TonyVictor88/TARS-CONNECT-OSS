@@ -23,9 +23,8 @@ import {
   rm,
   copyFile,
 } from 'node:fs/promises';
-import { openSync, fsyncSync, closeSync, writeSync } from 'node:fs';
+import { openSync, fsyncSync, closeSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import os from 'node:os';
 import {
   LAUNCHER_CONFIG,
   BRIDGE_DIR,
@@ -726,25 +725,6 @@ function mergeRedacted(live: unknown, restored: unknown): unknown {
   return restored;
 }
 
-function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== typeof b) return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    return a.every((v, i) => deepEqual(v, b[i]));
-  }
-  if (a && b && typeof a === 'object') {
-    const ka = Object.keys(a as Record<string, unknown>);
-    const kb = Object.keys(b as Record<string, unknown>);
-    if (ka.length !== kb.length) return false;
-    return ka.every((k) => deepEqual(
-      (a as Record<string, unknown>)[k],
-      (b as Record<string, unknown>)[k],
-    ));
-  }
-  return false;
-}
-
 function randomHex(n: number): string {
   return createHash('sha256').update(`${process.pid}-${Date.now()}-${Math.random()}`).digest('hex').slice(0, n * 2);
 }
@@ -755,14 +735,14 @@ async function writeAtomic(dest: string, buf: Buffer): Promise<void> {
   let wroteTmp = false;
   try {
     await mkdir(path.dirname(dest), { recursive: true });
-    const fd = openSync(tmp, 'w');
+    const fd = openSync(tmp, 'wx', 0o600);
+    wroteTmp = true;
     try {
-      writeSync(fd, buf, 0, buf.length, 0);
+      fs.writeFileSync(fd, buf);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
-    wroteTmp = true;
     await rename(tmp, dest);
   } catch (err) {
     if (wroteTmp) {
@@ -1036,13 +1016,18 @@ export async function createArchive(): Promise<OpsResult> {
 
   createBusy = true;
   const id = nextId('persona');
-  const tmpDir = path.join(OPS_ARCHIVE_DIR, `.tmp-${id}-${process.pid}`);
+  const tmpDir = path.join(OPS_ARCHIVE_DIR, `.tmp-${id}-${process.pid}-${randomHex(8)}`);
   const redacted = { total: 0, byFile: {} as Record<string, number>, paths: [] as string[] };
   const files: ManifestEntry[] = [];
 
   try {
-    await rm(tmpDir, { recursive: true, force: true });
-    await mkdir(tmpDir, { recursive: true });
+    await mkdir(OPS_ARCHIVE_DIR, { recursive: true });
+    await mkdir(tmpDir, { mode: 0o700 });
+    const acl = await hardenArchiveAcl(tmpDir);
+    if (!acl.ok) {
+      await rm(tmpDir, { recursive: true, force: true });
+      return { ok: false, status: 500, error: 'acl_harden_failed', detail: acl.detail };
+    }
 
     for (const e of entries) {
       const dest = safeJoinInside(tmpDir, e.name);
@@ -1120,10 +1105,7 @@ export async function createArchive(): Promise<OpsResult> {
     inFlight.add(id);
     await rename(tmpDir, path.join(OPS_ARCHIVE_DIR, id));
 
-    const finalDir = path.join(OPS_ARCHIVE_DIR, id);
-    const acl = await hardenArchiveAcl(finalDir);
-    if (!acl.ok) skipped.push({ name: '.acl', reason: 'acl_harden_failed: ' + acl.detail });
-    const pruned = pruneOldArchives();
+    const pruned = await pruneAfterCreate();
 
     const items = files
       .slice()
@@ -1142,8 +1124,10 @@ export async function createArchive(): Promise<OpsResult> {
         items,
         skipped,
         redacted: redacted.total,
-        acl: acl.ok ? 'hardened' : 'warning',
+        acl: acl.detail === 'non_windows_skip' ? 'mode_0700' : 'hardened',
         pruned: pruned.removed,
+        pruneOk: pruned.ok,
+        pruneFailed: pruned.failed,
       },
     };
   } catch (err) {
@@ -1173,27 +1157,43 @@ function isCredentialRel(rel: string): boolean {
   return CREDENTIAL_BASENAME_RE.test(base);
 }
 
-/** 收紧新建档目录 ACL：撤继承，仅 SYSTEM / Administrators / 当前用户。失败只记警告，不拖垮建档。 */
+/** 对全新空暂存目录操作。先显式授予本进程 SID，再移除继承，最后验证实际读写。 */
 export async function hardenArchiveAcl(dirPath: string): Promise<{ ok: boolean; detail: string }> {
   if (process.platform !== 'win32') return { ok: true, detail: 'non_windows_skip' };
-  let user = '';
-  try {
-    user = os.userInfo().username || '';
-  } catch {
-    user = '';
-  }
-  const icaclsExe = process.env.SystemRoot
-    ? path.join(process.env.SystemRoot, 'System32', 'icacls.exe')
-    : 'icacls';
-  const exe = fs.existsSync(icaclsExe) ? icaclsExe : 'icacls';
-  const args = [dirPath, '/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F'];
-  if (user) args.push(user + ':(OI)(CI)F');
-  return await new Promise((resolve) => {
-    execFile(exe, args, { windowsHide: true, timeout: 10000 }, (err, _stdout, stderr) => {
-      if (err) resolve({ ok: false, detail: String(stderr || err.message).slice(0, 300) });
-      else resolve({ ok: true, detail: 'acl_hardened' });
+  const run = (name: string, args: string[]) => new Promise<string>((resolve, reject) => {
+    const exe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', name + '.exe');
+    execFile(exe, args, { windowsHide: true, timeout: 10000, encoding: 'utf8' }, (err, stdout) => {
+      if (err) reject(err);
+      else resolve(stdout);
     });
   });
+  let changed = false;
+  try {
+    const st = fs.lstatSync(dirPath);
+    if (!st.isDirectory() || st.isSymbolicLink() || fs.readdirSync(dirPath).length) {
+      return { ok: false, detail: 'empty_staging_directory_required' };
+    }
+    const user = await run('whoami', ['/user', '/fo', 'csv', '/nh']);
+    const sid = /,"(S-1-\d+(?:-\d+)+)"\s*$/i.exec(user)?.[1];
+    if (!sid) return { ok: false, detail: 'current_sid_unavailable' };
+    changed = true;
+    await run('icacls', [dirPath, '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', '*' + sid + ':(OI)(CI)F']);
+    await run('icacls', [dirPath, '/inheritance:r']);
+    const name = '.acl-probe-' + randomHex(8);
+    const probe = path.join(dirPath, name);
+    fs.writeFileSync(probe, 'check', { flag: 'wx' });
+    try {
+      if (!fs.readdirSync(dirPath).includes(name) || fs.readFileSync(probe, 'utf8') !== 'check') throw Error('acl_readback');
+    } finally { fs.unlinkSync(probe); }
+    return { ok: true, detail: 'acl_hardened' };
+  } catch (error) {
+    let detail = String((error as Error)?.message ?? error).slice(0, 240);
+    if (changed) {
+      try { await run('icacls', [dirPath, '/reset']); }
+      catch { detail += ' (acl_reset_failed)'; }
+    }
+    return { ok: false, detail };
+  }
 }
 
 /** 桥状态源目录（测试可用 TARS_BRIDGE_STATE_DIR 指向夹具；只读，不写回）。 */
@@ -1307,18 +1307,17 @@ function archiveIdTime(id: string): number {
  * 轮转：只动 OPS_ARCHIVE_DIR 下 snap-/persona- 形状的旧批次，合计保留最近 keepCount 份；
  * 每类型至少留最新 1 份；pre-restore-* / .tmp-* / legacy / inFlight 一律不删。
  */
-export function pruneOldArchives(keepCount = readArchiveKeep()): {
-  ok: boolean;
-  keep: number;
-  removed: string[];
-  kept: string[];
-} {
+type PruneResult = { ok: boolean; keep: number; removed: string[]; kept: string[]; failed: string[] };
+
+function planPrune(keepCount: number) {
   const keep = Number.isInteger(keepCount) && keepCount >= 1 ? Math.min(keepCount, KEEP_MAX) : KEEP_FALLBACK;
+  const result: PruneResult = { ok: true, keep, removed: [], kept: [], failed: [] };
   let names: string[] = [];
   try {
     names = fs.readdirSync(OPS_ARCHIVE_DIR);
-  } catch {
-    return { ok: true, keep, removed: [], kept: [] };
+  } catch (error) {
+    result.ok = (error as NodeJS.ErrnoException).code === 'ENOENT';
+    return { result, drop: [] as string[] };
   }
   const candidates: Array<{ id: string; kind: 'snap' | 'persona'; at: number }> = [];
   for (const id of names) {
@@ -1326,8 +1325,10 @@ export function pruneOldArchives(keepCount = readArchiveKeep()): {
     if (!kind) continue;
     if (inFlight.has(id)) continue;
     try {
-      if (!fs.statSync(path.join(OPS_ARCHIVE_DIR, id)).isDirectory()) continue;
+      if (!fs.lstatSync(path.join(OPS_ARCHIVE_DIR, id)).isDirectory()) continue;
     } catch {
+      result.ok = false;
+      result.failed.push(id);
       continue;
     }
     candidates.push({ id, kind, at: archiveIdTime(id) });
@@ -1339,17 +1340,70 @@ export function pruneOldArchives(keepCount = readArchiveKeep()): {
     const newest = candidates.find((c) => c.kind === kind);
     if (newest && !keptSet.has(newest.id)) keptSet.add(newest.id);
   }
-  const removed: string[] = [];
-  for (const c of candidates) {
-    if (keptSet.has(c.id)) continue;
+  result.kept = candidates.filter(c => keptSet.has(c.id)).map(c => c.id);
+  return { result, drop: candidates.filter(c => !keptSet.has(c.id)).map(c => c.id) };
+}
+
+function recordPrune(result: PruneResult, id: string, success: boolean) {
+  if (success) result.removed.push(id);
+  else {
+    result.ok = false;
+    result.failed.push(id);
+  }
+}
+
+// Node 24.13 在 Windows 上对含中文路径的 rmSync 可能静默无效。
+// 仅供旧同步接口处理已经列入轮转计划的目录。拒绝越出本批次或经过目录链接。
+function removeLocalizedBatch(dir: string, parent: string): void {
+  const real = fs.realpathSync(dir);
+  if (path.dirname(real) !== parent || !fs.lstatSync(dir).isDirectory()) {
+    throw new Error('archive_directory_changed');
+  }
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const child = path.join(dir, entry.name);
+    if (entry.isDirectory()) removeLocalizedBatch(child, real);
+    else if (entry.isFile()) fs.unlinkSync(child);
+    else throw new Error('unexpected_archive_entry');
+  }
+  fs.rmdirSync(dir);
+}
+
+// 保持原有同步调用契约。删除结果以文件系统复核为准。
+export function pruneOldArchives(keepCount = readArchiveKeep()): PruneResult {
+  const { result, drop } = planPrune(keepCount);
+  for (const id of drop) {
+    const dir = path.join(OPS_ARCHIVE_DIR, id);
     try {
-      fs.rmSync(path.join(OPS_ARCHIVE_DIR, c.id), { recursive: true, force: true });
-      removed.push(c.id);
+      if (process.platform === 'win32' && /[^\x00-\x7f]/.test(dir)) {
+        removeLocalizedBatch(dir, fs.realpathSync(OPS_ARCHIVE_DIR));
+      } else {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+      recordPrune(result, id, !fs.lstatSync(dir, { throwIfNoEntry: false }));
     } catch {
-      /* 单个删不掉不影响其余 */
+      recordPrune(result, id, false);
     }
   }
-  return { ok: true, keep, removed, kept: candidates.filter((c) => keptSet.has(c.id)).map((c) => c.id) };
+  return result;
+}
+
+// 创建完成后按原策略串行轮转。部分目录被占用时新存档仍然有效。
+async function pruneAfterCreate(): Promise<PruneResult> {
+  const { result, drop } = planPrune(readArchiveKeep());
+  for (const id of drop) {
+    const dir = path.join(OPS_ARCHIVE_DIR, id);
+    if (inFlight.has(id)) { recordPrune(result, id, false); continue; }
+    inFlight.add(id);
+    try {
+      await rm(dir, { recursive: true, force: true });
+      recordPrune(result, id, !fs.lstatSync(dir, { throwIfNoEntry: false }));
+    } catch {
+      recordPrune(result, id, false);
+    } finally {
+      inFlight.delete(id);
+    }
+  }
+  return result;
 }
 
 /* ================================================================== */
@@ -1616,7 +1670,7 @@ export async function createSnapshot(): Promise<OpsResult> {
 
   createBusy = true;
   const id = nextId('snap');
-  const tmpDir = path.join(OPS_ARCHIVE_DIR, `.tmp-${id}-${process.pid}`);
+  const tmpDir = path.join(OPS_ARCHIVE_DIR, `.tmp-${id}-${process.pid}-${randomHex(8)}`);
   const files: ManifestEntry[] = [];
   const skipped = planned.skipped;
   let aborted = false;
@@ -1624,8 +1678,13 @@ export async function createSnapshot(): Promise<OpsResult> {
   let timer: NodeJS.Timeout | null = null;
 
   try {
-    await rm(tmpDir, { recursive: true, force: true });
-    await mkdir(tmpDir, { recursive: true });
+    await mkdir(OPS_ARCHIVE_DIR, { recursive: true });
+    await mkdir(tmpDir, { mode: 0o700 });
+    const acl = await hardenArchiveAcl(tmpDir);
+    if (!acl.ok) {
+      await rm(tmpDir, { recursive: true, force: true });
+      return { ok: false, status: 500, error: 'acl_harden_failed', detail: acl.detail };
+    }
 
     timer = setInterval(() => {
       const free = diskFreeBytes(VIVIAN_ROOT);
@@ -1705,10 +1764,7 @@ export async function createSnapshot(): Promise<OpsResult> {
     inFlight.add(id);
     await rename(tmpDir, path.join(OPS_ARCHIVE_DIR, id));
 
-    const finalDir = path.join(OPS_ARCHIVE_DIR, id);
-    const acl = await hardenArchiveAcl(finalDir);
-    if (!acl.ok) skipped.push({ name: '.acl', reason: 'acl_harden_failed: ' + acl.detail });
-    const pruned = pruneOldArchives();
+    const pruned = await pruneAfterCreate();
 
     const items = files
       .slice()
@@ -1730,8 +1786,10 @@ export async function createSnapshot(): Promise<OpsResult> {
         skipped,
         redacted,
         bridgeState: bridgeState.length,
-        acl: acl.ok ? 'hardened' : 'warning',
+        acl: acl.detail === 'non_windows_skip' ? 'mode_0700' : 'hardened',
         pruned: pruned.removed,
+        pruneOk: pruned.ok,
+        pruneFailed: pruned.failed,
       },
     };
   } catch (err) {
@@ -1845,154 +1903,177 @@ function rootGuard(mf: Record<string, unknown>): OpsFail | null {
   return null;
 }
 
-/** restore dryRun：返回将覆盖 / 将新建清单，不写盘。 */
-export async function planRestore(rawId: string): Promise<OpsResult> {
-  const loc = locateBatch(rawId);
-  if (!loc) return { ok: false, status: 400, error: 'path_escape' };
-  if (!fs.existsSync(loc.dir)) return { ok: false, status: 404, error: 'archive_not_found' };
-  const mf = readManifestAt(loc.dir);
-  if (!mf) return { ok: false, status: 500, error: 'manifest_missing' };
+type RestoreItem = ManifestEntry & {
+  archived: string; target: string; redacted: boolean;
+  before: string | null; after: string; backup: string;
+};
 
-  const guard = rootGuard(mf);
-  if (guard) return guard;
-
-  const files = manifestEntries(mf);
-  const plan: Array<{ name: string; bytes: number; action: 'overwrite' | 'create'; target: string }> = [];
-  for (const f of files) {
-    // README.txt 是包内说明文档，没有活源可写回，不进 restore 计划。
-    if (f.name === 'README.txt') continue;
-    const target = safeTargetInVivian(f.name);
-    if (!target) return { ok: false, status: 400, error: 'path_escape', detail: f.name };
-    plan.push({ name: f.name, target, bytes: f.bytes, action: fs.existsSync(target) ? 'overwrite' : 'create' });
+// 恢复和预演共用校验。不存在与无权读取必须分开，不能跟随目录联接写到别处。
+function regularPath(root: string, name: string): boolean {
+  const parts = name.split('/');
+  let at = root;
+  for (let i = -1; i < parts.length; i++) {
+    if (i >= 0) at = path.join(at, parts[i]);
+    const st = fs.lstatSync(at, { throwIfNoEntry: false });
+    if (!st) return false;
+    if (i === parts.length - 1 ? !st.isFile() : !st.isDirectory()) throw Error('invalid path: ' + name);
   }
-  return {
-    ok: true,
-    value: {
-      id: rawId,
-      dryRun: true,
-      willOverwrite: plan.filter((p) => p.action === 'overwrite').length,
-      willCreate: plan.filter((p) => p.action === 'create').length,
-      files: plan,
-    },
-  };
+  return true;
 }
 
-/** restore confirm：先备份被覆盖文件到 <id>.restore-bak，逐文件 tmp+rename 原子替换，失败回滚。 */
-export async function executeRestore(rawId: string): Promise<OpsResult> {
+async function checkedRestore(rawId: string): Promise<OpsResult<RestoreItem[]>> {
   const loc = locateBatch(rawId);
   if (!loc) return { ok: false, status: 400, error: 'path_escape' };
-  if (!fs.existsSync(loc.dir)) return { ok: false, status: 404, error: 'archive_not_found' };
+  if (!regularPath(loc.dir, 'manifest.json')) return { ok: false, status: 500, error: 'manifest_missing' };
   const mf = readManifestAt(loc.dir);
   if (!mf) return { ok: false, status: 500, error: 'manifest_missing' };
-
   const guard = rootGuard(mf);
   if (guard) return guard;
 
   const entries = manifestEntries(mf);
-  const redactedByFile = mf.redacted && typeof mf.redacted === 'object'
-    ? (mf.redacted as Record<string, unknown>).byFile
-    : null;
-  const backupDir = path.join(OPS_ARCHIVE_DIR, `${rawId}.restore-bak`);
-  await rm(backupDir, { recursive: true, force: true });
-  await mkdir(backupDir, { recursive: true });
+  if (!Array.isArray(mf.files) || mf.files.length !== entries.length ||
+      (mf.sha256 !== undefined && mf.sha256 !== manifestDigest(entries))) throw Error('manifest_invalid');
+  const byFile = (mf.redacted as { byFile?: Record<string, number> } | undefined)?.byFile;
+  const seen = new Set<string>();
+  const items: RestoreItem[] = [];
+  for (const f of entries) {
+    const archived = safeJoinInside(loc.dir, f.name);
+    const target = safeTargetInVivian(f.name);
+    if (!target || !archived || /[\\:\0]/.test(f.name) || f.name.split('/').some(p => !p || p === '.' || p === '..')) {
+      return { ok: false, status: 400, error: 'path_escape', detail: f.name };
+    }
+    const key = process.platform === 'win32' ? target.toLowerCase() : target;
+    if (seen.has(key)) throw Error('duplicate: ' + f.name);
+    seen.add(key);
+    if (!regularPath(loc.dir, f.name)) throw Error('存档内缺文件 ' + f.name);
+    const content = await hashFileStream(archived);
+    if (content.size !== f.bytes || content.sha256 !== f.sha256) throw Error('hash_or_size: ' + f.name);
+    if (f.name === 'README.txt') continue;
+    const before = regularPath(VIVIAN_ROOT, f.name) ? (await hashFileStream(target)).sha256 : null;
+    items.push({ ...f, archived, target, before, after: f.sha256, backup: '',
+      redacted: !!byFile && Object.prototype.hasOwnProperty.call(byFile, f.name) });
+  }
+  if (!items.length) throw Error('empty_restore');
+  return { ok: true, value: items };
+}
 
-  const backedUp: string[] = [];
-  const restored: string[] = [];
-  const rollback: Array<{ from: string; to: string }> = [];
-
+export async function planRestore(rawId: string): Promise<OpsResult> {
   try {
-    for (const f of entries) {
-      // README.txt 不写回活源。
-      if (f.name === 'README.txt') continue;
-      const archived = safeJoinInside(loc.dir, f.name);
-      const target = safeTargetInVivian(f.name);
-      if (!archived || !target) return { ok: false, status: 400, error: 'path_escape', detail: f.name };
-      if (!fs.existsSync(archived)) {
-        return { ok: false, status: 500, error: 'restore_failed', detail: `存档内缺文件 ${f.name}` };
-      }
-      const archivedBuf = await readFile(archived);
-      let outBuf = archivedBuf;
-      const isRedactedJson = !!(redactedByFile && Object.prototype.hasOwnProperty.call(redactedByFile, f.name));
-
-      if (isRedactedJson) {
-        let live: unknown = null;
-        try {
-          live = JSON.parse((await readFile(target, 'utf8')).replace(/^\uFEFF/, ''));
-        } catch {
-          live = null;
-        }
-        const archivedJson = tryParseJson(archivedBuf);
-        if (archivedJson !== null) {
-          outBuf = Buffer.from(JSON.stringify(mergeRedacted(live, archivedJson), null, 2) + '\n', 'utf8');
-        }
-      }
-
-      if (fs.existsSync(target)) {
-        const bakFull = safeJoinInside(backupDir, f.name);
-        if (!bakFull) return { ok: false, status: 400, error: 'path_escape', detail: f.name };
-        await mkdir(path.dirname(bakFull), { recursive: true });
-        await copyFile(target, bakFull);
-        backedUp.push(f.name);
-        rollback.push({ from: bakFull, to: target });
-      }
-
-      await mkdir(path.dirname(target), { recursive: true });
-      await writeAtomic(target, outBuf);
-
-      // 读回比对：明文拷贝比 sha256；合并 JSON 比对解析后的对象。
-      const rb = await readbackTarget(target, outBuf, isRedactedJson);
-      if (!rb.ok) throw new Error(`readback ${f.name}: ${rb.detail}`);
-      restored.push(f.name);
-    }
-    return {
-      ok: true,
-      value: {
-        id: rawId,
-        restored: restored.length,
-        backedUp: backedUp.length,
-        backupDir,
-        files: restored,
-      },
-    };
+    const checked = await checkedRestore(rawId);
+    if (!checked.ok) return checked;
+    const files = checked.value.map(({ name, target, bytes, before }) =>
+      ({ name, target, bytes, action: before === null ? 'create' : 'overwrite' }));
+    const willCreate = files.filter(f => f.action === 'create').length;
+    return { ok: true, value: { id: rawId, dryRun: true, willOverwrite: files.length - willCreate, willCreate, files } };
   } catch (err) {
-    for (const r of rollback) {
-      try {
-        await copyFile(r.from, r.to);
-      } catch {
-        /* 回滚失败不再二次覆写 */
-      }
-    }
-    return {
-      ok: false,
-      status: 500,
-      error: 'restore_failed',
-      detail: String((err as Error).message || err),
-    };
+    return { ok: false, status: 500, error: 'restore_failed', detail: String(err) };
   }
 }
 
-async function readbackTarget(target: string, outBuf: Buffer, mergedJson: boolean): Promise<{ ok: boolean; detail?: string }> {
-  let buf: Buffer;
+async function requireLive(item: RestoreItem, expected: string | null): Promise<void> {
+  const current = regularPath(VIVIAN_ROOT, item.name) ? (await hashFileStream(item.target)).sha256 : null;
+  if (current !== expected) throw Error('目标已变化 ' + item.name);
+}
+
+async function replaceChecked(item: RestoreItem, source: string, before: string | null, after: string) {
+  const tmp = item.target + '.tmp-' + randomHex(8);
+  let staged = false;
   try {
-    buf = await readFile(target);
-  } catch {
-    return { ok: false, detail: '读不回目标文件' };
+    await copyFile(source, tmp, fs.constants.COPYFILE_EXCL);
+    staged = true;
+    if ((await hashFileStream(tmp)).sha256 !== after) throw Error('staged hash: ' + item.name);
+    const handle = await fs.promises.open(tmp, 'r+');
+    try { await handle.sync(); } finally { await handle.close(); }
+    await requireLive(item, before);
+    await rename(tmp, item.target);
+    staged = false;
+  } finally {
+    if (staged) await rm(tmp, { force: true });
   }
-  if (!mergedJson) {
-    if (buf.length !== outBuf.length || sha256Buf(buf) !== sha256Buf(outBuf)) {
-      return { ok: false, detail: '字节 / 哈希不一致' };
+}
+
+/** 共用创建锁。先备份并记录全量计划，逐文件发布，以摘要区分本次写入与外部变更。 */
+export async function executeRestore(rawId: string): Promise<OpsResult> {
+  if (createBusy || inFlight.has(rawId)) return { ok: false, status: 409, error: 'inflight' };
+  createBusy = true;
+  inFlight.add(rawId);
+  const applied: RestoreItem[] = [];
+  const madeDirs = new Set<string>();
+  let txn = '';
+  try {
+    const checked = await checkedRestore(rawId);
+    if (!checked.ok) return checked;
+    const items = checked.value;
+    txn = path.join(OPS_ARCHIVE_DIR, rawId + '.' + randomHex(8) + '.restore-bak');
+    await mkdir(OPS_ARCHIVE_DIR, { recursive: true });
+    await mkdir(txn, { mode: 0o700 });
+    const acl = await hardenArchiveAcl(txn);
+    if (!acl.ok) throw Error('acl_harden_failed: ' + acl.detail);
+    const backupDir = path.join(txn, 'original');
+    await mkdir(backupDir);
+    for (const item of items) {
+      if (item.before !== null) {
+        item.backup = path.join(backupDir, item.name);
+        await mkdir(path.dirname(item.backup), { recursive: true });
+        await requireLive(item, item.before);
+        await copyFile(item.target, item.backup, fs.constants.COPYFILE_EXCL);
+        if ((await hashFileStream(item.backup)).sha256 !== item.before) throw Error('backup hash: ' + item.name);
+      }
+      if (item.redacted) {
+        const raw = await readFile(item.archived);
+        if (sha256Buf(raw) !== item.sha256) throw Error('archive changed: ' + item.name);
+        const json = JSON.parse(raw.toString('utf8').replace(/^\uFEFF/, ''));
+        const live = item.backup ? JSON.parse((await readFile(item.backup, 'utf8')).replace(/^\uFEFF/, '')) : null;
+        const buf = Buffer.from(JSON.stringify(mergeRedacted(live, json), null, 2) + '\n');
+        item.archived = path.join(txn, 'merged', item.name);
+        await writeAtomic(item.archived, buf);
+        item.after = sha256Buf(buf);
+      }
     }
-    return { ok: true };
+    const journal = items.map(({ name, before, after }) => ({ name, before, after }));
+    await writeAtomic(path.join(txn, 'plan.json'), Buffer.from(JSON.stringify({ id: rawId, root: VIVIAN_ROOT, journal })));
+    for (const item of items) {
+      await requireLive(item, item.before);
+      let parent = VIVIAN_ROOT;
+      for (const part of ['', ...item.name.split('/').slice(0, -1)]) {
+        parent = path.join(parent, part);
+        try {
+          await mkdir(parent);
+          madeDirs.add(parent);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !fs.lstatSync(parent).isDirectory()) throw error;
+        }
+      }
+      await replaceChecked(item, item.archived, item.before, item.after);
+      applied.push(item);
+      await requireLive(item, item.after);
+    }
+    return { ok: true, value: { id: rawId, restored: applied.length,
+      backedUp: items.filter(i => i.backup).length, backupDir, files: applied.map(i => i.name) } };
+  } catch (err) {
+    const failed: string[] = [];
+    for (const item of applied.reverse()) {
+      try {
+        if (item.before === null) {
+          await requireLive(item, item.after);
+          await fs.promises.unlink(item.target);
+        } else {
+          await replaceChecked(item, item.backup, item.after, item.before);
+        }
+        await requireLive(item, item.before);
+      } catch { failed.push(item.name); }
+    }
+    for (const d of [...madeDirs].sort((a, b) => b.length - a.length)) {
+      try { await fs.promises.rmdir(d); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failed.push(d); }
+    }
+    const rollback = failed.length ? 'incomplete ' + failed.join(', ') : applied.length ? 'complete' : 'not_started';
+    return { ok: false, status: 500, error: 'restore_failed',
+      detail: String(err) + ' rollback=' + rollback + (txn ? ' backup=' + txn : '') };
+  } finally {
+    inFlight.delete(rawId);
+    createBusy = false;
   }
-  let targetJson: unknown;
-  let expectJson: unknown;
-  try {
-    targetJson = JSON.parse(buf.toString('utf8').replace(/^\uFEFF/, ''));
-    expectJson = JSON.parse(outBuf.toString('utf8').replace(/^\uFEFF/, ''));
-  } catch {
-    return { ok: false, detail: '回读 JSON 解析失败' };
-  }
-  return deepEqual(targetJson, expectJson) ? { ok: true } : { ok: false, detail: 'JSON 对象不一致' };
 }
 
 /** delete：新批次可删；旧批次（E:\qq-agent）只读，403 legacy_readonly；在写批次禁删。 */

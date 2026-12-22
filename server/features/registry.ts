@@ -70,7 +70,7 @@ export const FEATURES: FeatureDef[] = [
   },
 ];
 
-/** 默认开启的功能 id 清单（启动期迁移用：落盘残留 false 按新默认 true 走）。 */
+/** 默认开启的功能 id 清单，启动时只提示已有的关闭设置。 */
 export const DEFAULT_TRUE_IDS: string[] = FEATURES.filter((f) => f.defaultEnabled).map((f) => f.id);
 
 export type FeatureItem = {

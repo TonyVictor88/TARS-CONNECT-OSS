@@ -150,9 +150,10 @@ export function subtitleStripCrop(crop, region) {
   const head = String(crop || '').trim();
   if (!CROP_RE.test(head)) return '';
   const [w, h, x, y] = head.split(':').map((part) => Number.parseInt(part, 10));
+  if (w < 2 || h < 2) return '';
   const r = normalizeRegion(region);
-  const sx = Math.min(w - 2, Math.max(0, Math.round(x + w * r.x)));
-  const sy = Math.min(h - 2, Math.max(0, Math.round(y + h * r.y)));
+  const sx = x + Math.min(w - 2, Math.round(w * r.x));
+  const sy = y + Math.min(h - 2, Math.round(h * r.y));
   const sw = Math.max(2, Math.min(w - (sx - x), Math.round(w * r.w)));
   const sh = Math.max(2, Math.min(h - (sy - y), Math.round(h * r.h)));
   return `${sw}:${sh}:${sx}:${sy}`;
@@ -204,7 +205,7 @@ const proc = {
   ocrMs: 0,
   ocrCount: 0,
   pending: new Map(),   // path → {resolve, timer}
-  waiters: [],          // FIFO 兜底：python 回的行万一没带 path
+  restartTimer: null,
   opts: null,           // {cfg, log}
   dead: false
 };
@@ -218,20 +219,13 @@ function logger(level, message) {
   console.warn(message);
 }
 
-function settlePending(path, payload) {
-  const key = String(path || '');
-  const hit = key ? proc.pending.get(key) : null;
-  if (hit) {
-    proc.pending.delete(key);
-    clearTimeout(hit.timer);
-    hit.resolve(payload);
-    return;
+function failPendingOcr(why) {
+  proc.ready = false;
+  for (const [key, item] of proc.pending) {
+    clearTimeout(item.timer);
+    item.resolve({ ok: false, path: key, why });
   }
-  const next = proc.waiters.shift();
-  if (next) {
-    clearTimeout(next.timer);
-    next.resolve(payload);
-  }
+  proc.pending.clear();
 }
 
 function handleLine(line) {
@@ -240,15 +234,23 @@ function handleLine(line) {
   let json;
   try { json = JSON.parse(raw); } catch { return; }
   if (!json || typeof json !== 'object') return;
-  if (json.ok === true) {
+  // 常驻工作程序的输出必须与本轮仍在等待的图片匹配。启动通知和迟到行不能充当成功样本。
+  const hit = proc.pending.get(json.path);
+  if (!hit) return;
+  proc.pending.delete(json.path);
+  clearTimeout(hit.timer);
+  if (json.ok === true && Array.isArray(json.lines)) {
     proc.ready = true;
+    proc.lastError = '';
     proc.ocrMs = Number(json.ms) || proc.ocrMs;
     proc.ocrCount += 1;
     proc.restarts = 0;   // 真的出了结果 ⇒ 之前的崩溃计数作废
-  } else if (json.ok === false) {
-    proc.lastError = String(json.why || 'OCR 报错').slice(0, 200);
+    hit.resolve(json);
+  } else {
+    proc.ready = false;
+    proc.lastError = String(json.why || 'OCR 返回格式错误').slice(0, 200);
+    hit.resolve({ ok: false, why: proc.lastError });
   }
-  settlePending(json.path, json);
 }
 
 /**
@@ -256,6 +258,12 @@ function handleLine(line) {
  * 留 20 轮够事后排查，又不会一年攒出几百兆。删的是最老的，删除失败不影响采集。
  */
 const KEEP_LEDGER_FILES = 20;
+let cleanupFailures = 0; // 进程累计，不在状态中暴露帧路径。
+function removeSubtitleFile(file) {
+  try { fs.unlinkSync(file); } catch (error) {
+    if (error.code !== 'ENOENT') cleanupFailures++;
+  }
+}
 function pruneLedgers() {
   try {
     const dir = subsDir();
@@ -268,7 +276,7 @@ function pruneLedgers() {
       return { full, mtime };
     }).sort((a, b) => b.mtime - a.mtime);
     for (const item of files.slice(KEEP_LEDGER_FILES)) {
-      try { fs.rmSync(item.full, { force: true }); } catch { /* 删不掉只是占点盘 */ }
+      removeSubtitleFile(item.full);
     }
   } catch { /* 目录还没建：第一次跑，没什么可删 */ }
 }
@@ -277,10 +285,10 @@ function pruneTemp(dir) {  try {
     const names = fs.readdirSync(dir);
     const cutoff = Date.now() - 5 * 60000;
     for (const name of names) {
-      if (!/^strip-/.test(name)) continue;
+      if (!/^strip-(?:src-)?\d+-\d+-\d+\.jpg$/.test(name)) continue;
       const full = path.join(dir, name);
       try {
-        if (fs.statSync(full).mtimeMs < cutoff) fs.rmSync(full, { force: true });
+        if (fs.statSync(full).mtimeMs < cutoff) removeSubtitleFile(full);
       } catch { /* 删不掉就留着，下一轮再试 */ }
     }
   } catch { /* 目录不存在也无所谓 */ }
@@ -322,6 +330,8 @@ export function startSubtitleOcr(cfg, opts = {}) {
         PYTHONUTF8: '1'
       }
     });
+    clearTimeout(proc.restartTimer);
+    proc.restartTimer = null;
     proc.child = child;
     proc.pid = Number(child.pid) || 0;
     proc.startedAt = Date.now();
@@ -331,7 +341,7 @@ export function startSubtitleOcr(cfg, opts = {}) {
       // （Windows 的默认代码页不是 UTF-8，别指望它）。与上面 spawn 的 env 是同一件事的两端。
       child.stdout.setEncoding('utf8');
       const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-      rl.on('line', handleLine);
+      rl.on('line', line => { if (proc.child === child) handleLine(line); });
       rl.on('error', () => { /* 读流出问题不该把桥带崩 */ });
     } catch (error) {
       proc.lastError = `stdout 读不了：${error?.message ?? error}`;
@@ -346,9 +356,20 @@ export function startSubtitleOcr(cfg, opts = {}) {
       rlErr.on('error', () => {});
     } catch { /* 忽略 */ }
 
+    child.stdin?.on('error', error => {
+      if (proc.child !== child || proc.stopping) return;
+      proc.lastError = 'OCR 输入管道失败：' + (error.code || error.name);
+      failPendingOcr(proc.lastError);
+      // 等原来的工作进程退出后再走退避逻辑，避免重叠启动。
+      try { child.kill(); } catch { logger('warn', '[subocr] 关闭失效工作程序失败'); }
+    });
     child.on('error', (error) => {
+      if (proc.child !== child || proc.stopping) return;
       proc.lastError = `OCR 进程启动失败：${error?.message ?? error}`;
-      if (proc.child === child) { proc.child = null; proc.pid = 0; }
+      failPendingOcr(proc.lastError);
+      if (child.pid && child.exitCode === null) return;
+      proc.child = null;
+      proc.pid = 0;
       // 启动失败也算一次失败：走退避重启的同一条路。
       scheduleRestart(`启动失败：${error?.message ?? error}`);
     });
@@ -356,17 +377,7 @@ export function startSubtitleOcr(cfg, opts = {}) {
       if (proc.child !== child) return;
       proc.child = null;
       proc.pid = 0;
-      proc.ready = false;
-      // 挂着的请求一律立刻回失败：绝不能让采集循环等一个已经死了的进程。
-      for (const [key, item] of proc.pending) {
-        proc.pending.delete(key);
-        clearTimeout(item.timer);
-        item.resolve({ ok: false, path: key, why: 'OCR 进程退出' });
-      }
-      for (const item of proc.waiters.splice(0)) {
-        clearTimeout(item.timer);
-        item.resolve({ ok: false, why: 'OCR 进程退出' });
-      }
+      failPendingOcr('OCR 进程退出');
       if (proc.stopping) return;
       proc.lastError = proc.lastError || `OCR 进程异常退出（code=${code}${signal ? ` signal=${signal}` : ''}）`;
       scheduleRestart(proc.lastError);
@@ -389,7 +400,9 @@ function scheduleRestart(why) {
   }
   const delay = 1000 * 2 ** (proc.restarts - 1);   // 1s / 2s / 4s
   logger('warn', `[subocr] OCR 进程需要重启（第 ${proc.restarts} 次，${delay}ms 后）：${why}`);
-  setTimeout(() => {
+  clearTimeout(proc.restartTimer);
+  proc.restartTimer = setTimeout(() => {
+    proc.restartTimer = null;
     // 退避期间陪看可能已经结束：opts 被停掉了就什么都不做，绝不能在结束后又拉一个 python 起来。
     if (proc.stopping || proc.dead || !proc.opts) return;
     const res = startSubtitleOcr(proc.opts.cfg, { log: proc.opts.log });
@@ -398,7 +411,8 @@ function scheduleRestart(why) {
       proc.lastError = String(res.reason || '重启失败');
       scheduleRestart(proc.lastError);
     }
-  }, delay).unref?.();
+  }, delay);
+  proc.restartTimer.unref?.();
 }
 
 /** 停 OCR 子进程。幂等：没在跑时返回 `{ok:true, stopped:false}`。永不抛。 */
@@ -406,6 +420,8 @@ export function stopSubtitleOcr() {
   let stopped = false;
   try {
     proc.stopping = true;
+    clearTimeout(proc.restartTimer);
+    proc.restartTimer = null;
     const child = proc.child;
     if (child && child.exitCode === null) {
       try { child.kill(); stopped = true; } catch { /* 已经死了 */ }
@@ -413,15 +429,7 @@ export function stopSubtitleOcr() {
     if (proc.pid) {
       try { process.kill(proc.pid); stopped = true; } catch { /* 不存在就算了 */ }
     }
-    for (const [key, item] of proc.pending) {
-      clearTimeout(item.timer);
-      item.resolve({ ok: false, path: key, why: '已停止' });
-    }
-    proc.pending.clear();
-    for (const item of proc.waiters.splice(0)) {
-      clearTimeout(item.timer);
-      item.resolve({ ok: false, why: '已停止' });
-    }
+    failPendingOcr('已停止');
   } catch { /* 停不掉也不能抛 */ } finally {
     proc.child = null;
     proc.pid = 0;
@@ -484,9 +492,9 @@ export function ocrImage(file, opts = {}) {
     }
     const timer = setTimeout(() => {
       proc.pending.delete(abs);
-      // 超时的那一笔从 FIFO 里也要能对上，否则后面的行会错位 —— python 是串行的，
-      // 迟到的回包会被 settlePending 的 FIFO 兜底消化掉。
-      done({ ok: false, why: `OCR 超时（>${timeoutMs}ms）` });
+      proc.ready = false;
+      proc.lastError = `OCR 超时（>${timeoutMs}ms）`;
+      done({ ok: false, why: proc.lastError });
     }, timeoutMs);
     const entry = {
       timer,
@@ -576,18 +584,18 @@ export async function captureSubtitleStrip(opts = {}) {
       // 只给一个线程：抓一条字幕不值得叫醒十几个核（播放器可能正在解码 4K）。
       '-threads', '1', out];
     const run = await runFfmpeg(ffmpeg, args, timeoutMs);
-    if (tempInput) { try { fs.rmSync(tempInput, { force: true }); } catch {} }
+    if (tempInput) removeSubtitleFile(tempInput);
     if (!run.ok) {
-      try { fs.rmSync(out, { force: true }); } catch {}
+      removeSubtitleFile(out);
       return { ok: false, error: run.error };
     }
     let size = 0;
     try { size = fs.statSync(out).size; } catch {}
     if (!size) {
-      try { fs.rmSync(out, { force: true }); } catch {}
+      removeSubtitleFile(out);
       return { ok: false, error: '裁出来的字幕条是空文件' };
     }
-    return { ok: true, file: out, cleanup: () => { try { fs.rmSync(out, { force: true }); } catch {} } };
+    return { ok: true, file: out, cleanup: () => removeSubtitleFile(out) };
   } catch (error) {
     return { ok: false, error: String(error?.message ?? error) };
   }
@@ -768,7 +776,9 @@ export function startSubtitleStripCapture(opts = {}) {
     stripState.dead = false;
     if (desktopOrigin) return spawnStrip(resolveFfmpeg(opts.ffmpegPath), rect, stripState.opts);
     // 原点还没探到：异步探（~0.5s，只此一次），探到再起。
-    ensureDesktopOrigin(stripState.opts).then((origin) => {
+    const request = stripState.opts;
+    ensureDesktopOrigin(request).then((origin) => {
+      if (request !== stripState.opts || !loop.running) return;
       if (!origin) {
         stripState.dead = true;
         stripState.lastError = '拿不到虚拟桌面原点，本次回退「每拍 spawn」老路径';
@@ -835,9 +845,9 @@ function spawnStrip(ffmpeg, rect, opts) {
   stripState.deadAt = 0;
   stripState.args = args;
 
-  child.stdout?.on('data', feedStripChunk);
+  child.stdout?.on('data', chunk => { if (stripState.child === child) feedStripChunk(chunk); });
   child.stdout?.on('error', () => { /* 读流出问题不该把桥带崩 */ });
-  child.stderr?.on('data', stripStderr);
+  child.stderr?.on('data', chunk => { if (stripState.child === child) stripStderr(chunk); });
   child.stderr?.on('error', () => {});
   child.on('error', (error) => {
     if (stripState.child !== child) return;
@@ -891,6 +901,7 @@ export function stopSubtitleStripCapture() {
   let stopped = false;
   try {
     stripState.stopping = true;
+    stripState.opts = null;
     if (stripState.timer) { clearTimeout(stripState.timer); stripState.timer = null; }
     const child = stripState.child;
     const pid = stripState.pid;
@@ -1166,7 +1177,7 @@ export function startSubtitleRun(opts = {}) {
     const cfg = normalizeSubtitleConfig(opts.cfg);
     if (cfg.enabled === false) return { ok: false, reason: 'disabled' };
     const crop = String(opts.seeCrop || '').trim();
-    if (!CROP_RE.test(crop)) return { ok: false, reason: `see.crop 不合法：${crop || '(空)'}` };
+    if (!subtitleStripCrop(crop, cfg.region)) return { ok: false, reason: `see.crop 不合法：${crop || '(空)'}` };
 
     const started = startSubtitleOcr(cfg, { log: opts.log });
     if (!started.ok) {
@@ -1220,20 +1231,26 @@ export function startSubtitleRun(opts = {}) {
 function scheduleRound(delayMs) {
   if (!loop.running) return;
   if (loop.timer) { clearTimeout(loop.timer); loop.timer = null; }
+  const cfg = loop.cfg; // 每次 start 都会生成新配置，旧轮的异步回调不能重排新轮。
   const wait = Math.max(0, Number(delayMs) || 0);
   loop.timer = setTimeout(() => {
+    if (!loop.running || loop.cfg !== cfg) return;
     loop.timer = null;
-    subtitleRound().catch((error) => {
+    subtitleRound(cfg).catch((error) => {
+      if (!loop.running || loop.cfg !== cfg) return;
       loop.lastError = String(error?.message ?? error);
       logLine(`[see/watch ${loop.runId}] 字幕采集异常（不影响陪看）：${loop.lastError}`);
-    }).finally(() => scheduleRound(loop.cfg?.intervalMs ?? DEFAULT_SUBTITLE_CONFIG.intervalMs));
+    }).finally(() => {
+      if (loop.running && loop.cfg === cfg) scheduleRound(cfg.intervalMs);
+    });
   }, wait);
   loop.timer.unref?.();
 }
 
 /** 一张裁好的字幕条 → OCR → 取前 3 行 → 去重入账。全部失败路径都只是「这一拍没字幕」。 */
-async function recognizeStripFile(file) {
+async function recognizeStripFile(file, cfg) {
   const res = await ocrImage(file, { timeoutMs: OCR_TIMEOUT_MS });
+  if (!loop.running || loop.cfg !== cfg) return;
   if (!res.ok) {
     loop.lastError = res.why;
     return;
@@ -1284,7 +1301,7 @@ function writeStripFrame(buf) {
 }
 
 /** 一拍：取最新帧（或裁字幕条）→ OCR → 去重入账。全部失败路径都只是「这一拍没字幕」。 */
-async function subtitleRound() {
+async function subtitleRound(cfg) {
   if (!loop.running) return;
   if (proc.dead) return;               // 重启 3 次都失败：这一轮别再做无用功
   const child = proc.child;
@@ -1316,9 +1333,9 @@ async function subtitleRound() {
     const out = writeStripFrame(frame.buf);
     if (!out) return;
     try {
-      await recognizeStripFile(out);
+      await recognizeStripFile(out, cfg);
     } finally {
-      try { fs.rmSync(out, { force: true }); } catch { /* 删不掉只是占点盘，pruneTemp 会收 */ }
+      removeSubtitleFile(out);
     }
     return;
   }
@@ -1329,12 +1346,16 @@ async function subtitleRound() {
     frame = loop.getFrame ? loop.getFrame() : null;
   } catch { frame = null; }
   const cap = await captureSubtitleStrip({ ffmpegPath: loop.ffmpegPath, crop, baseCrop: loop.seeCrop, frameBuffer: frame });
+  if (!loop.running || loop.cfg !== cfg) {
+    if (cap.ok) cap.cleanup();
+    return;
+  }
   if (!cap.ok) {
     loop.lastError = cap.error;
     return;
   }
   try {
-    await recognizeStripFile(cap.file);
+    await recognizeStripFile(cap.file, cfg);
   } finally {
     cap.cleanup();
   }
@@ -1369,6 +1390,7 @@ export function subtitleRunStatus() {
       lastError: loop.lastError,
       intervalMs: loop.cfg?.intervalMs ?? 0,
       captureMode: loop.persistent ? 'persistent' : 'spawn',
+      cleanupFailures,
       capture: subtitleStripStatus(),
       ...subtitleOcrStatus()
     };

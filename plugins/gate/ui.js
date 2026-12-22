@@ -4,7 +4,7 @@
  * 数据源：GET /api/gate（本机直读 qq-bridge/config.json 的 actionGate 为权威值，
  * 桥 3100 在线时读回在线值叠加；不再代理老面板 3110）。
  * 结构：actionGate.{enabled,lockAll,allowSend,allowVoice,allowFileWrite,
- * allowMemoryWrite,allowPhone}；bridge.{online,port,live,gateSupported}；summary 原文。
+ * allowExternalFile,allowMemoryWrite,allowPhone,allowDesktop}；bridge.{online,port,live,gateSupported}；summary 原文。
  *
  * 分组：
  *  总控  总闸 enabled / 全锁 lockAll
@@ -46,7 +46,8 @@ const ACTIONS = [
   { key: 'allowFileWrite', label: '写文件', onText: '放行', offText: '已封', isActionGate: true },
   { key: 'allowExternalFile', label: '外部文件', onText: '放行', offText: '已封', isActionGate: true },
   { key: 'allowMemoryWrite', label: '写记忆', onText: '放行', offText: '已封', isActionGate: true },
-  { key: 'allowPhone', label: '打电话', onText: '放行', offText: '已封', isActionGate: true },
+  { key: 'allowDesktop', label: '桌面操控', onText: '放行', offText: '已封', isActionGate: true },
+  { key: 'allowPhone', label: '手机操控', onText: '放行', offText: '已封', isActionGate: true },
 ];
 
 const ALL_GATES = CONTROLS.concat(ACTIONS);
@@ -152,14 +153,6 @@ function isOnline(g) {
   return !!g && typeof g === 'object' && g.actionGate && typeof g.actionGate === 'object';
 }
 
-function sourceOf(bridge, key) {
-  const live = bridge && bridge.live;
-  if (live && typeof live === 'object' && Object.prototype.hasOwnProperty.call(live, key)) {
-    return '实时';
-  }
-  return '配置文件';
-}
-
 function stateOf(v, def) {
   const onTxt = (def && def.onText) || '开';
   const offTxt = (def && def.offText) || '关';
@@ -180,7 +173,7 @@ function gateSignature(g) {
   const parts = [g.summary || '', String(br.online), String(br.port)];
   ALL_GATES.forEach(({ key }) => {
     parts.push(String(ag[key]));
-    parts.push(sourceOf(br, key));
+    parts.push(sourceTag(br, key, ag), String(br.live && br.live[key]));
   });
   return parts.join('|');
 }
@@ -197,12 +190,17 @@ function renderNotes(ui, noteBox, g) {
   }
   const bridge = (g && g.bridge) || {};
   if (!isOnline(g)) {
-    notes.push(ui.el('div', 'gate-warn', 'QQ 桥不在线 · 闸状态可能不是实际生效值'));
+    notes.push(ui.el('div', 'gate-warn', '无法读取动作闸状态，请检查桥配置并刷新'));
   } else if (bridge.online === false) {
     const port = bridge.port != null ? String(bridge.port) : '3100';
     notes.push(ui.el('div', 'gate-warn', 'QQ 桥 ' + port + ' 未连接 · 闸状态可能不是实际生效值'));
   }
   const ag = g && g.actionGate;
+  if (bridge.online && (!bridge.live || !bridge.gateSupported)) {
+    notes.push(ui.el('div', 'gate-warn', '桥的动作闸尚未确认，以下显示配置文件值'));
+  } else if (bridge.online && ag && ALL_GATES.some(d => bridge.live[d.key] !== ag[d.key])) {
+    notes.push(ui.el('div', 'gate-warn', '桥端和配置文件不同，请核对运行版本及实际权限后再操作'));
+  }
   if (ag && ag.lockAll === true) {
     notes.push(ui.el('div', 'gate-warn', '全锁开启 · 单门仍可修改，实际行为以全锁为准'));
   }
@@ -210,12 +208,12 @@ function renderNotes(ui, noteBox, g) {
   noteBox.style.display = notes.length ? '' : 'none';
 }
 
-function sourceTag(bridge, key) {
+function sourceTag(bridge, key, ag) {
   const live = bridge && bridge.live;
-  if (live && typeof live === 'object' && Object.prototype.hasOwnProperty.call(live, key)) {
-    return ''; /* 实时态不在行内重复：分组说明里讲一次；行内只标落盘来源 */
+  if (!bridge || !bridge.online || !bridge.gateSupported || !live || typeof live[key] !== 'boolean') {
+    return '配置文件';
   }
-  return '配置文件';
+  return live[key] === ag[key] ? '' : '桥值不同';
 }
 
 function buildRow(ui, def, danger) {
@@ -261,9 +259,9 @@ function applyRow(refs, def, ag, bridge) {
   refs.sw.setAttribute('aria-checked', st.on === null ? 'mixed' : String(st.on));
   refs.sw.classList.toggle('is-blocked', Boolean(def.isActionGate && st.on === false));
   refs.sw.title = '点击切换「' + def.label + '」（当前：' + st.text + '）';
-  const src = sourceTag(bridge, def.key);
-  refs.src.textContent = src || '实时生效';
-  refs.src.title = src ? '来源：' + src : '来源：桥实时快照（点击左侧开关可即时切换）';
+  const src = sourceTag(bridge, def.key, ag);
+  refs.src.textContent = src || '桥值一致';
+  refs.src.title = src ? '显示文件值 · ' + src : '本项文件值与桥端一致，执行仍受总闸和全锁影响';
 }
 
 function setBusy(refs, busy) {
@@ -333,13 +331,14 @@ async function persistKey(ctx, def, refs, rootRefs) {
     refs.sw.classList.toggle('is-blocked', Boolean(def.isActionGate && appliedValue !== true));
 
     const backup = backupName(data.backup);
-    const syncNote = data.bridgeSynced === true ? ' · 桥已热同步' : ' · 桥未同步（下次启动生效）';
+    const syncNote = data.bridgeSynced === true ? ' · 桥已热同步' : ' · 桥未确认同步，请核对实际权限';
     showResult(rootRefs, true, `[OK] 写闸已落盘 · backup=${backup}${syncNote}`);
     // 写盘落定后整页刷新一次，让来源列与 summary 对齐最新快照。
     void ctx.refresh();
   } else {
     // 失败：红字透出真实 error，开关回滚写入前原状态
     const err = (res && res.error) || 'unknown';
+    if (res && (res.status === 409 || err === 'config_changed')) void ctx.refresh();
     refs.errEl.textContent = String(err);
     showResult(rootRefs, false, String(err));
     const prevSt = stateOf(prev, def);
@@ -391,8 +390,8 @@ export default {
 
     if (!isOnline(g)) {
       root.appendChild(ui.emptyState(
-        'QQ 桥不在线', 'GET /api/gate',
-        '行为闸状态暂不可用；QQ 桥恢复后此处显示各行为门的开 / 关与来源。',
+        '动作闸状态不可用', 'GET /api/gate',
+        '请检查桥配置是否存在并可正常解析，核对后重新打开此页。',
       ));
       root.__gateState = { sig: 'offline', refs: { rows: new Map(), noteBox: null } };
       return root;

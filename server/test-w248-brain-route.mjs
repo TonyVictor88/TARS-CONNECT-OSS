@@ -11,8 +11,11 @@ import {
   switchBrainRoute,
 } from './data/local/brain-route.ts';
 
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'w248-br-'));
+test.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+
 function makeTempDeps(fetchImpl) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w248-br-'));
+  const dir = fs.mkdtempSync(path.join(root, 'route-'));
   const cfgPath = path.join(dir, 'config.json');
   fs.writeFileSync(
     cfgPath,

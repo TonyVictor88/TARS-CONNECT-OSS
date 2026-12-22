@@ -36,7 +36,8 @@ const {
 
 /* ---------------- 1. 隐私闸 + 契约 B 形状 ---------------- */
 
-const NOW = new Date('2026-12-01T12:00:00+08:00').getTime();
+// 夜间窗口按宿主本地时区计算。固定本地墙钟时间，让 CI 和开发机断言相同边界。
+const NOW = new Date('2026-12-01T12:00:00').getTime();
 const todayKey = (() => {
   const d = new Date(NOW);
   const p = (n) => String(n).padStart(2, '0');
@@ -128,17 +129,18 @@ check('挡位 · active + 安静 5m（<8m）不可冒泡', mk('active', 300_000)
 check('挡位 · unknown 不冒充可冒泡', mk('unknown', 86_400_000).gearAllowsBubble === false);
 
 /* 深夜窗 */
-const NIGHT_NOW = new Date('2026-12-01T03:00:00+08:00').getTime();
+const NIGHT_NOW = new Date('2026-12-01T03:00:00').getTime();
 check('深夜窗 · 03:00 处于 01:30-07:30', inNightWindowAt(NIGHT_NOW) === true);
-check('深夜窗 · 01:29 不在窗内', inNightWindowAt(new Date('2026-12-01T01:29:00+08:00').getTime()) === false);
-check('深夜窗 · 01:30 起点算在窗内', inNightWindowAt(new Date('2026-12-01T01:30:00+08:00').getTime()) === true);
-check('深夜窗 · 07:30 终点不算在窗内', inNightWindowAt(new Date('2026-12-01T07:30:00+08:00').getTime()) === false);
+check('深夜窗 · 01:29 不在窗内', inNightWindowAt(new Date('2026-12-01T01:29:00').getTime()) === false);
+check('深夜窗 · 01:30 起点算在窗内', inNightWindowAt(new Date('2026-12-01T01:30:00').getTime()) === true);
+check('深夜窗 · 07:30 终点不算在窗内', inNightWindowAt(new Date('2026-12-01T07:30:00').getTime()) === false);
 const nightPanel = sanitizeInnerStateForMoodPanel(fakeState, { now: NIGHT_NOW, gear: 'active', source: 'dsh-http' });
 check('深夜窗 · 面板 inNightWindow 联动', nightPanel.spontaneous.inNightWindow === true, String(nightPanel.spontaneous.inNightWindow));
 
 /* 房间键脱敏抽样 */
 check('脱敏 · group 键', maskRoomKey('group:751537649') === '群 · ****7649', maskRoomKey('group:751537649'));
-check('脱敏 · private 键', maskRoomKey('private:100000000') === '私聊 · ****4763', maskRoomKey('private:100000000'));
+check('脱敏 · private 键末四位全零', maskRoomKey('private:100000000') === '私聊 · ****0000', maskRoomKey('private:100000000'));
+check('脱敏 · private 键非零末四位', maskRoomKey('private:000004763') === '私聊 · ****4763', maskRoomKey('private:000004763'));
 check('脱敏 · master 键', maskRoomKey('master') === '主人私域', maskRoomKey('master'));
 check('脱敏 · 空键不炸', maskRoomKey(null) === '房间 · ****', maskRoomKey(null));
 

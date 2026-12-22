@@ -611,12 +611,16 @@ async function requestJson(method, path, opts) {
     });
     let parsed = null;
     try { parsed = await res.json(); } catch { parsed = null; }
+    if (opts?.deliveryReceipt && (!parsed || typeof parsed.ok !== 'boolean' || (!res.ok && parsed.ok))) {
+      return { ok: false, error: 'invalid_receipt', deliveryUnknown: true };
+    }
     if (!res.ok) {
       if (opts && opts.passthroughErrors && parsed && typeof parsed === 'object') return parsed;
       return { ok: false, error: 'HTTP ' + res.status };
     }
     return parsed && typeof parsed === 'object' ? parsed : { ok: true, value: parsed };
   } catch (err) {
+    if (opts?.deliveryReceipt) return { ok: false, error: 'request_unconfirmed', deliveryUnknown: true };
     /* 调用方主动取消（弹窗关了 / 又开了新的）不算错误，上层按 aborted 静默丢弃。 */
     if (outerSignal && outerSignal.aborted) return { ok: false, error: 'aborted' };
     return { ok: false, error: err && err.message ? err.message : String(err) };
@@ -653,6 +657,7 @@ async function apiPost(path, body, opts) {
     token: opts && opts.token,
     timeoutMs: opts && opts.timeoutMs,
     passthroughErrors: !!(opts && opts.passthroughErrors),
+    deliveryReceipt: opts?.deliveryReceipt === true,
   });
 }
 

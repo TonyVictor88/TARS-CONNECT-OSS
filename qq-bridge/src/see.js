@@ -5258,15 +5258,10 @@ export function getLivePreviewLatestFrame(rawTarget = {}, opts = {}) {
   const maxAge = liveInt(opts.maxAgeMs, LIVE_STREAM_LATEST_MAX_AGE_MS, 0, 60000);
   let session = _liveStreams.get(target.key) || null;
   if (!session || session.destroyed || !session.latest) {
-    // 精确 key 没中时按「同目标身份 + 同宽」兜底一次：
-    // bridge 的 grabSeePreviewShot 手里只有 cfg.crop，没有 monitorIndex，key 会差一格。
+    // 仅放宽帧率。复用同一归一化函数，屏幕/窗口、裁剪和宽度都必须相同。
     session = [..._liveStreams.values()].find((s) => {
       if (!s || s.destroyed || !s.latest) return false;
-      if (s.target.maxWidth !== target.maxWidth) return false;
-      if (s.target.targetKind !== target.targetKind) return false;
-      if (target.targetKind === 'window') return s.target.hwnd === target.hwnd && target.hwnd > 0;
-      if (target.crop) return s.target.crop === target.crop;
-      return s.target.monitorIndex === target.monitorIndex;
+      return s.target.key === normalizeLiveStreamTarget({ ...target, fps: s.target.fps }).key;
     }) || null;
   }
   if (!session || session.destroyed || !session.latest) return null;
@@ -5279,7 +5274,7 @@ export function getLivePreviewLatestFrame(rawTarget = {}, opts = {}) {
     backend: session.latest.backend,
     frameSeq: session.latest.seq,
     cache: 'stream-hit',
-    target
+    target: session.target
   };
 }
 

@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'w12-archive-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'w12-archive-中文-'));
 
 /* 夹具全部落在 TMP：TARS_ARCHIVE_ROOT 让 vivian / archives 都指向 TMP */
 process.env.TARS_ARCHIVE_ROOT = TMP;
@@ -196,6 +196,14 @@ await testAsync('hardenArchiveAcl 不抛错且返回结构化结果', async () =
   const r = await T.hardenArchiveAcl(dir);
   assert(typeof r.ok === 'boolean', 'ok 不是布尔');
   assert(typeof r.detail === 'string', 'detail 不是字符串');
+  assert(fs.readdirSync(dir).length === 0, '调用者无法列目录或检查文件遗留');
+  if (r.ok) {
+    const file = path.join(dir, 'readback.txt');
+    fs.writeFileSync(file, 'probe');
+    assert(fs.readFileSync(file, 'utf8') === 'probe', '创建者未保留读写权限');
+  } else {
+    assert(r.detail.length > 0, '加固失败缺少说明');
+  }
   console.log('   [acl] ok=' + r.ok + ' detail=' + r.detail.slice(0, 120));
 });
 
@@ -228,9 +236,10 @@ console.log('\n' + results.length + ' tests, ' + (results.length - failed.length
 console.log('fixtures dir: ' + TMP);
 
 try {
-  fs.rmSync(TMP, { recursive: true, force: true });
-} catch {
-  /* 清理失败不影响结论 */
+  await fs.promises.rm(TMP, { recursive: true, force: true });
+} catch (error) {
+  console.error('archive fixture cleanup failed', error);
+  process.exitCode = 1;
 }
 
-process.exit(failed.length === 0 ? 0 : 1);
+if (failed.length > 0) process.exitCode = 1;

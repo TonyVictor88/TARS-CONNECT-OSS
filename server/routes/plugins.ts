@@ -21,7 +21,7 @@ import type { ActionDef, PluginRecord } from '../plugins/loader.ts';
 import {
   persistPluginEnabled,
   mountPlugin,
-  unmountPlugin,
+  unmountPluginAndWait,
   reloadPlugin,
   getDoctorInfo,
   lastTokenAudit,
@@ -385,7 +385,11 @@ export async function handlePluginAction(
             return;
           }
         } else {
-          unmountPlugin(id);
+          const disabled = await unmountPluginAndWait(id);
+          if (disabled.cleanupPending) {
+            sendJson(res, 200, { ok: true, id, enabled, cleanupPending: true, needsRestart: true });
+            return;
+          }
         }
 
         sendJson(res, 200, { ok: true, id, enabled, needsRestart: false });
@@ -404,7 +408,8 @@ export async function handlePluginAction(
         // 重新 register；manifest 快照由 reloadPlugin 内部 loadPlugins() 现取，这里再补一次现扫回显。
         const reloaded = await reloadPlugin(id, features);
         if (!reloaded.ok) {
-          sendJson(res, 500, { ok: false, error: 'reload_failed', id, detail: reloaded.detail ?? null });
+          sendJson(res, 500, { ok: false, error: 'reload_failed', id, detail: reloaded.detail ?? null,
+            restoredPrevious: reloaded.restoredPrevious === true });
           return;
         }
         const fresh = loadPlugins().items.find((r) => r.id === id);

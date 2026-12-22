@@ -5,7 +5,7 @@
  *
  * 覆盖六用例：
  *  CASE-1 真实仓 persona 实测（独立子进程，去掉 TARS_ARCHIVE_ROOT）：总量 <50MB，
- *         excluded 含 plugins/dsh-superagent-vivian/node_modules
+ *         另在临时根中验证 plugins/dsh-superagent-vivian/node_modules 的排除与字节数
  *  CASE-2 plugin scope：manifest.archiveScope 收录声明文件，排除 node_modules
  *  CASE-3 缺件不抛：state 文件在则有 scope，删除后 scope 消失
  *  CASE-4 walkFiles 兼容：默认跳过 dev/缓存；{skipDev:false} 全量
@@ -25,7 +25,7 @@ const REPO = path.resolve(HERE, '..');
 const ARCHIVE_TS = path.join(REPO, 'server/data/local/archive.ts');
 
 /* 父进程夹具根；CASE-4/5 在父进程内跑，CASE-1/2/3/6 各起独立子进程 + 各自 env。 */
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'w180-archive-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'w180-archive-中文-'));
 process.env.TARS_ARCHIVE_ROOT = TMP;
 
 let mod = null;
@@ -116,15 +116,30 @@ if (missing.length > 0) {
 } else {
   /* ---------- CASE-1 真实仓 persona 实测（独立子进程，env 去掉 TARS_ARCHIVE_ROOT） ---------- */
   await testAsync('CASE-1 真实仓 persona 总量 <50MB，排除 dsh-superagent-vivian/node_modules', () => {
-    const res = runChild('CASE-1', null, `
+    const inspect = `
       const p = (T.collectPersonaEntries || mod.collectPersonaEntries)();
       const bytes = p.entries.reduce((n, e) => n + e.size, 0);
       const excluded = p.excluded
         .filter((x) => x.reason === 'dev_or_cache_excluded')
         .map((x) => ({ path: x.path, bytes: Number(x.bytes) || 0 }));
-      process.stdout.write(JSON.stringify({ bytes, files: p.entries.length, excluded }));
-    `);
-    const { bytes, files, excluded } = res;
+      const includedDependency = p.entries.some(e => e.name.includes('/node_modules/'));
+      process.stdout.write(JSON.stringify({ bytes, files: p.entries.length, excluded, includedDependency }));
+    `;
+    const live = runChild('CASE-1', null, inspect);
+    assert(!live.includedDependency, '真实仓的依赖目录混入人格包');
+    assert(live.bytes < 50 * 1024 * 1024, '真实仓 persona 总量 ≥ 50MB');
+    const dep = 'plugins/dsh-superagent-vivian/node_modules';
+    if (fs.existsSync(path.join(REPO, 'vivian', dep))) {
+      assert(live.excluded.some(x => x.path.includes(dep)), '真实仓已有依赖未在 excluded 中报告');
+    }
+    // 无需私有插件或安装依赖。实际造出超过整个档案上限的缓存，另有一份必须保留的文件。
+    const fixture = path.join(TMP, 'persona-fixture');
+    const large = 51 * 1024 * 1024;
+    writeFile(path.join(fixture, 'vivian', dep, 'sample.js'), Buffer.alloc(large));
+    writeFile(path.join(fixture, 'vivian', 'persona', 'sample.md'), 'keep');
+    const { bytes, files, excluded, includedDependency } = runChild('CASE-1-fixture', fixture, inspect);
+    assert(!includedDependency && bytes === 4 && files === 1, '只应收录 4 字节的合成人设文件');
+    assert(excluded.some(x => x.path === dep && x.bytes === large), '未准确报告被排除的依赖字节数');
     const exclBytes = excluded.reduce((n, x) => n + x.bytes, 0);
     assert(bytes < 50 * 1024 * 1024, `persona 总量 ${bytes} B（${(bytes / 1048576).toFixed(2)} MB）≥ 50MB`);
     assert(
@@ -136,7 +151,7 @@ if (missing.length > 0) {
 
   /* ---------- CASE-2 plugin scope：收录 config.json，排除 node_modules ---------- */
   await testAsync('CASE-2 plugin scope 收录声明文件，排除 node_modules 1MB', () => {
-    const TMP2 = fs.mkdtempSync(path.join(os.tmpdir(), 'w180-archive-p2-'));
+    const TMP2 = fs.mkdtempSync(path.join(TMP, 'w180-archive-p2-'));
     const pluginDir = path.join(TMP2, 'plugins', 'demo-plugin');
     writeFile(
       path.join(pluginDir, 'manifest.json'),
@@ -161,7 +176,7 @@ if (missing.length > 0) {
 
   /* ---------- CASE-3 缺件不抛：state 文件在则有 scope，删除后 scope 消失 ---------- */
   await testAsync('CASE-3 缺件不抛：entity-inner-state.json 在则有 scope，删除后消失', () => {
-    const TMP3 = fs.mkdtempSync(path.join(os.tmpdir(), 'w180-archive-p3-'));
+    const TMP3 = fs.mkdtempSync(path.join(TMP, 'w180-archive-p3-'));
     const stateFile = path.join(TMP3, 'vivian', 'plugins', 'dsh-superagent-vivian', 'state', 'entity-inner-state.json');
     writeFile(stateFile, JSON.stringify({ mood: 'calm' }).padEnd(123, ' '));
     const body = `
@@ -172,7 +187,7 @@ if (missing.length > 0) {
     const before = runChild('CASE-3a', TMP3, body);
     assert(before.hit, 'entity-inner-state.json 存在但无对应 scope');
     assert(before.hit.bytes > 0, 'scope bytes=0');
-    fs.rmSync(stateFile, { force: true });
+    fs.unlinkSync(stateFile);
     const after = runChild('CASE-3b', TMP3, body);
     assert(!after.hit, '删除 entity-inner-state.json 后 scope 仍存在：' + JSON.stringify(after.hit));
   });
@@ -217,7 +232,7 @@ if (missing.length > 0) {
 
   /* ---------- CASE-6 逃逸防护：越界 paths 不抛，不生成 plugin:evil ---------- */
   await testAsync('CASE-6 逃逸防护：manifest paths 越界不抛，plugin:evil 不生成 scope', () => {
-    const TMP5 = fs.mkdtempSync(path.join(os.tmpdir(), 'w180-archive-p6-'));
+    const TMP5 = fs.mkdtempSync(path.join(TMP, 'w180-archive-p6-'));
     writeFile(
       path.join(TMP5, 'vivian', 'plugins', 'evil', 'manifest.json'),
       JSON.stringify({ name: 'evil', archiveScope: { paths: ['../../etc', 'C:/Windows', '../x'], kind: 'config' } }),
@@ -242,7 +257,7 @@ console.log('\n' + results.length + ' tests, ' + (results.length - failed.length
 console.log('fixtures dir: ' + TMP);
 
 try {
-  fs.rmSync(TMP, { recursive: true, force: true });
+  await fs.promises.rm(TMP, { recursive: true, force: true });
 } catch {
   /* 清理失败不影响结论 */
 }

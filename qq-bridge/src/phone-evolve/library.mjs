@@ -17,7 +17,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateProcedure, PROCEDURE_ID_RE, SAFETY_LEVELS } from './format.mjs';
-import { QQ_SEED_PROCEDURES } from './seed-procedures.mjs';
 
 /** 仓库根下的 vivian/procedures/（本文件在 qq-bridge/src/phone-evolve/）。 */
 export const DEFAULT_LIBRARY_DIR = path.resolve(
@@ -195,7 +194,7 @@ export function createProcedureLibrary({
      * 保存一次过程修订：已有则版本号 +1，没有则 v1。
      * 校验不过返回 `{ ok:false, code:'invalid_procedure', errors }`，不写盘。
      */
-    async saveProcedure(proc, { note = '' } = {}) {
+    async saveProcedure(proc, { note = '', onlyIfMissing = false } = {}) {
       const check = validateProcedure(proc);
       if (!check.ok) {
         return { ok: false, code: 'invalid_procedure', errors: check.errors };
@@ -206,6 +205,8 @@ export function createProcedureLibrary({
       }
       return withLock(id, async () => {
         const at = Number(clock()) || Date.now();
+        // Recheck under the same per-ID lock as manual saves.
+        if (onlyIfMissing && existsSync(procedurePath(id))) return { ok: true, id, skipped: true };
         const existing = await readRecord(id);
         const versions = existing ? existing.versions.slice() : [];
         const version = versions.length ? Math.max(...versions.map((v) => v.version)) + 1 : 1;
@@ -447,11 +448,12 @@ export function createProcedureLibrary({
  * @param {Array<object>} [seeds] 种子数组，默认 QQ_SEED_PROCEDURES
  * @returns {Promise<{ok:boolean, created:number, skipped:number, failed:number, results:Array<object>}>}
  */
-export async function ensureSeedProcedures(library, seeds = QQ_SEED_PROCEDURES) {
+export async function ensureSeedProcedures(library, seeds) {
   if (!library || typeof library.list !== 'function' || typeof library.saveProcedure !== 'function') {
     throw new TypeError('ensureSeedProcedures 需要过程库实例（至少实现 list / saveProcedure）');
   }
-  const seedList = Array.isArray(seeds) ? seeds : [];
+  const seedList = seeds === undefined ? (await import('./seed-procedures.mjs')).QQ_SEED_PROCEDURES : seeds;
+  if (!Array.isArray(seedList)) throw new TypeError('预置过程需要数组');
   const listed = await library.list();
   const knownIds = new Set((Array.isArray(listed) ? listed : []).map((x) => String(x?.id ?? '')));
   const results = [];
@@ -478,8 +480,13 @@ export async function ensureSeedProcedures(library, seeds = QQ_SEED_PROCEDURES) 
     }
 
     const saved = await library.saveProcedure({ ...seed, id, version: 1 }, {
+      onlyIfMissing: true,
       note: 'W45 初版种子（QQ 首次失败后凭 repairHint 自愈升级 v2）'
     });
+    if (saved?.skipped === true && saved.ok) {
+      results.push({ id, ok: true, skipped: true, reason: 'already_present' });
+      continue;
+    }
     if (saved?.ok !== true) {
       results.push({ id, ok: false, code: saved?.code || 'save_failed', errors: saved?.errors || [] });
       continue;

@@ -13,7 +13,8 @@ import crypto from 'node:crypto';
 // 存档下载要现场打 tar.gz：只在响应时把目录内容**流式**压出去，不把整包读进内存。
 import zlib from 'node:zlib';
 // 存档导出要现场打 zip（同样是流式）：PassThrough 当写入口，文件内容一律 createReadStream。
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
+import * as archiveData from './archive-data.mjs';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import yaml from 'js-yaml';
 import { extractPresetPrefix, locatePersonaPrefixBlock, presetPromptBlockers, presetPromptWarnings, renderPresetPromptYaml, upsertPromptRulesBlock, writePresetPrefixBlock } from './preset-prompt.js';
@@ -22,6 +23,7 @@ import { buildAggregatedHandoff, buildHandoff, estimateSessionTokens, formatHand
 import { GEN1_ROLE_LINE_RE, parseRoleSections, roleCharStats, roleSectionReport, selectRoleText } from './role-card.js';
 import { fileURLToPath } from 'node:url';
 import { SnowLumaWebSocketClient, text } from '@snowluma/sdk';
+import { createPromptQueue } from './prompt-queue.js';
 import { NodeApiClient, unwrap, createTurnCollector, discoverDshLaunchToken } from './dsh-client.js';
 import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
 import { SENSITIVE_RE } from './sensitive.js';
@@ -154,7 +156,7 @@ import * as roleGroups from './core/role-groups.mjs';
 import * as sessionReplyRouter from './core/session-reply-router.mjs';
 import { readDocument } from './doc-reader.mjs';
 // 动作闸（TASS 三期）：断手不断脑。判定逻辑抽在纯模块里，好脱开服务单测。
-import { gateCheck, gateLogLine } from './action-gate.js';
+import { GATE_KINDS, gateCheck, gateLogLine, normalizeGate } from './action-gate.js';
 // 手机能力（MuMu/Android）：看屏 / 点按 / 打字 / 开 App。所有 adb 交互都在那个模块里，
 // 桥接只做三件事：过动作闸、扣看屏配额、把结果原样回给模型。
 import {
@@ -180,7 +182,7 @@ import { createPhoneRemote } from './phone-remote.js';
 // 五组模块各自的判据留在模块里；桥这边只负责鉴权、租约与把它们的结论如实回给调用方。
 import { COMM_CHANNELS, normalizeInboundCommEvent, createCommDeduper, createCommDispatcher, buildMobileMcpCapabilities } from './comm-bridge.mjs';
 import { FREEDOM_MODES, DEFAULT_POLICY_MODE, createEmergencyBrake, createShizukuRunner, checkFreedomSafety } from './phone-freedom.mjs';
-import { createProcedureLibrary } from './phone-evolve/library.mjs';
+import { createProcedureLibrary, ensureSeedProcedures } from './phone-evolve/library.mjs';
 import { createCatalog as createProcedureCatalog } from './phone-evolve/catalog.mjs';
 import { runProcedureById } from './phone-evolve/run.mjs';
 import { createAndroidDriver } from './phone-evolve/android-driver.mjs';
@@ -299,6 +301,7 @@ function seePreviewTargetKey(effCfg, maxWidth) {
   const w = effCfg && typeof effCfg.window === 'object' && effCfg.window !== null ? effCfg.window : {};
   return [
     'local',
+    String(effCfg?.monitorIndex ?? 0),
     String(effCfg?.crop ?? ''),
     String(effCfg?.region ?? ''),
     w.enabled === true ? 'win' : 'screen',
@@ -400,6 +403,7 @@ async function grabSeePreviewShot(effCfg, maxWidth) {
     const liveHit = getLivePreviewLatestFrame({
       targetKind: effCfg?.window?.enabled === true && Number(effCfg?.window?.hwnd) > 0 ? 'window' : 'monitor',
       hwnd: effCfg?.window?.hwnd,
+      monitorIndex: effCfg?.monitorIndex,
       crop: effCfg?.crop,
       maxWidth
     }, { maxAgeMs: 1500 });
@@ -409,6 +413,7 @@ async function grabSeePreviewShot(effCfg, maxWidth) {
         buffer: liveHit.buf,
         contentType: liveHit.mime || 'image/jpeg',
         cache: 'stream-hit',
+        target: liveHit.target,
         captureMs: liveHit.ageMs
       };
     }
@@ -760,7 +765,7 @@ function renameWithRetry(from, to, attempts = 4) {
     } catch (error) {
       lastError = error;
       if (error?.code !== 'EPERM' && error?.code !== 'EBUSY' && error?.code !== 'EACCES') throw error;
-      // 同步忙等一小会儿：调用点大多在启动/收尾路径，不值得为它改成异步。
+      if (i + 1 === attempts) break; // 最后一次失败后无需等待
       try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40 * (i + 1)); } catch {}
     }
   }
@@ -793,62 +798,73 @@ function directChatSpeaker(key, role, sender, override) {
 }
 
 function loadDirectChatStore() {
-  if (directChatStore.loaded) return;
-  directChatStore.loaded = true;
+  if (directChatStore.loaded) return true;
   try {
-    const raw = readJsonSafe(DIRECT_CHAT_FILE, null);
-    if (!raw || typeof raw !== 'object') return;
-    directChatStore.seq = Math.max(0, Number(raw.seq) || 0);
-    const conv = raw.conversations;
-    if (conv && typeof conv === 'object') {
-      for (const [key, list] of Object.entries(conv)) {
-        if (!Array.isArray(list)) continue;
-        directChatStore.byKey.set(key, list.slice(-DIRECT_CHAT_MAX_MESSAGES));
+    const raw = JSON.parse(fs.readFileSync(DIRECT_CHAT_FILE, 'utf8').replace(/^\uFEFF/, ''));
+    const conv = raw?.conversations;
+    if (!conv || typeof conv !== 'object' || Array.isArray(conv)) throw new Error('invalid history');
+    const byKey = new Map();
+    let seq = Math.max(0, Number(raw.seq) || 0);
+    for (const [key, list] of Object.entries(conv)) {
+      if (!Array.isArray(list) || list.some(m => !m || typeof m !== 'object' || Array.isArray(m))) {
+        throw new Error('invalid messages');
       }
+      const recent = list.slice(-DIRECT_CHAT_MAX_MESSAGES);
+      for (const item of recent) seq = Math.max(seq, Number(item.seq) || 0);
+      byKey.set(key, recent);
     }
+    if (!Number.isSafeInteger(seq)) throw new Error('invalid sequence');
+    Object.assign(directChatStore, { seq, byKey });
   } catch (error) {
-    log(`读取面板对话失败（按空记录继续）：${error?.message ?? error}`);
+    if (error?.code !== 'ENOENT') {
+      log('读取面板对话失败，保留原记录，请检查 direct-chat.json');
+      return false;
+    }
   }
+  directChatStore.loaded = true;
+  return true;
 }
 
-function saveDirectChatStore() {
-  if (!stateWriteAllowed('direct-chat.json（面板对话）')) return;
+function saveDirectChatStore(byKey = directChatStore.byKey, seq = directChatStore.seq) {
+  if (!directChatStore.loaded || !stateWriteAllowed('direct-chat.json（面板对话）')) return false;
   try {
-    const conversations = Object.create(null);
-    for (const [key, list] of directChatStore.byKey) conversations[key] = list;
-    atomicWriteJson(DIRECT_CHAT_FILE, { seq: directChatStore.seq, conversations });
+    atomicWriteJson(DIRECT_CHAT_FILE, { seq, conversations: Object.fromEntries(byKey) });
+    Object.assign(directChatStore, { byKey, seq });
+    return true;
   } catch (error) {
-    log(`写面板对话失败：${error?.message ?? error}`);
+    log('写面板对话失败：' + (error?.code || error?.name || 'write_failed'));
+    return false;
   }
 }
 
-/** 追加一条面板消息；返回落库后的条目（id/seq/at 都在这里生成）。 */
+// 批量回复和单条消息都只在原子写成功后发布新的 seq 与记录，失败时也不挤掉旧消息。
+function appendDirectChatMessages(key, role, sender, messages, meta = null) {
+  if (!isConsoleChatKey(key) || !loadDirectChatStore()) return [];
+  let seq = directChatStore.seq;
+  const items = [];
+  for (const text of messages) {
+    const body = String(text ?? '');
+    if (!body.trim() || !Number.isSafeInteger(++seq)) return [];
+    items.push({
+      id: 'dc-' + Date.now() + '-' + seq,
+      seq, at: new Date().toISOString(), key,
+      role: role === 'user' || role === 'system' ? role : 'assistant',
+      sender: String(sender ?? ''),
+      speaker: directChatSpeaker(key, role, sender, meta && meta.speaker),
+      channel: directChatChannel(key), text: body
+    });
+  }
+  const next = new Map(directChatStore.byKey);
+  next.set(key, (next.get(key) || []).concat(items).slice(-DIRECT_CHAT_MAX_MESSAGES));
+  return saveDirectChatStore(next, seq) ? items : [];
+}
+
 function appendDirectChatMessage(key, role, sender, text, meta = null) {
-  loadDirectChatStore();
-  const body = String(text ?? '');
-  if (!isConsoleChatKey(key) || !body.trim()) return null;
-  directChatStore.seq += 1;
-  const item = {
-    id: `dc-${Date.now()}-${directChatStore.seq}`,
-    seq: directChatStore.seq,
-    at: new Date().toISOString(),
-    key,
-    role: role === 'user' || role === 'system' ? role : 'assistant',
-    sender: String(sender ?? ''),
-    speaker: directChatSpeaker(key, role, sender, meta && meta.speaker),
-    channel: directChatChannel(key),
-    text: body
-  };
-  const list = directChatStore.byKey.get(key) || [];
-  list.push(item);
-  if (list.length > DIRECT_CHAT_MAX_MESSAGES) list.splice(0, list.length - DIRECT_CHAT_MAX_MESSAGES);
-  directChatStore.byKey.set(key, list);
-  saveDirectChatStore();
-  return item;
+  return appendDirectChatMessages(key, role, sender, [text], meta)[0] || null;
 }
 
 function getDirectChatMessages(key) {
-  loadDirectChatStore();
+  if (!loadDirectChatStore()) throw new Error('面板记录不可读');
   return (directChatStore.byKey.get(key) || []).slice().map((m) => ({
     ...m,
     speaker: m.speaker || directChatSpeaker(key, m.role, m.sender),
@@ -857,9 +873,10 @@ function getDirectChatMessages(key) {
 }
 
 function clearDirectChatMessages(key) {
-  loadDirectChatStore();
-  directChatStore.byKey.set(key, []);
-  saveDirectChatStore();
+  if (!loadDirectChatStore()) return false;
+  const next = new Map(directChatStore.byKey);
+  next.set(key, []);
+  return saveDirectChatStore(next);
 }
 
 /** 探一下本地 LMC 网关（127.0.0.1:8080）并读取当前正在加载/运行的模型列表。 */
@@ -903,11 +920,11 @@ async function probeLmcGateway(timeoutMs = 1200) {
 }
 
 // 原子写 JSON 文件：先写唯一临时文件再 rename，避免进程中断写坏配置，也避免固定临时名被并发/符号链接攻击利用。
-function atomicWriteJson(file, obj) {
+function atomicWriteJson(file, obj, space = 2) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, space) + '\n', { encoding: 'utf8', mode: 0o600 });
     renameWithRetry(tmp, file);
   } catch (error) {
     // 失败时别把随机名临时文件留在 state/ 里当垃圾。
@@ -1099,7 +1116,7 @@ function recoverSocialV2IfCorrupt() {
       }
       if (!socialV2LooksUsable(obj)) continue;
       // 走 atomicWriteJson 而不是直接 copyFile：顺手保证 0600 与「要么完整要么不存在」。
-      atomicWriteJson(SOCIAL_V2_FILE, obj);
+      atomicWriteJson(SOCIAL_V2_FILE, archiveData.restoredState(obj));
       restoredFrom = id;
       break;
     }
@@ -1194,90 +1211,71 @@ async function createArchiveSnapshot(options = {}) {
   const prefix = String(options?.prefix ?? '');
   await fs.promises.mkdir(ARCHIVES_DIR, { recursive: true });
   const startedAt = Date.now();
-  let name = prefix + stampForFileName(startedAt);
-  let dir = path.join(ARCHIVES_DIR, name);
-  let created = false;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    try {
-      await fs.promises.mkdir(dir, { recursive: false });
-      created = true;
-      break;
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
-      name = prefix + stampForFileName(startedAt + (attempt + 1) * 1000);
-      dir = path.join(ARCHIVES_DIR, name);
-    }
-  }
-  if (!created) throw new Error('存档目录重名过多，请稍后再试');
-  // 存档里含 config.json（可能带 consoleToken）与 state/agent-tokens.json，权限按 state/ 同级收紧。
-  await fs.promises.chmod(dir, 0o700).catch(() => {});
-
-  // W12（存档脱敏）：config.json 与 state/agent-tokens.json 里是**明文凭据**
-  // （consoleToken / accessToken / apiKey / agentToken 等）。存档会被人下载、被同步盘
-  // 带走、被复制到别的机器，所以落盘前统一把值换成 '[REDACTED]' ——
-  // 键名与结构保留（人工排查还能看出「这里原本有凭据」），值一律不落明文。
-  const SECRET_KEY_RE = /^(?:consoleToken|accessToken|apiKey|agentToken|refreshToken|authToken|wsToken|password|secret)$/i;
-  const redactSecretsDeep = (node) => {
-    if (Array.isArray(node)) return node.map(redactSecretsDeep);
-    if (!node || typeof node !== 'object') return node;
-    const out = {};
-    for (const [k, v] of Object.entries(node)) {
-      if (SECRET_KEY_RE.test(k) && (typeof v === 'string' || typeof v === 'number')) {
-        out[k] = '[REDACTED]';
-        continue;
+  const pending = await fs.promises.mkdtemp(path.join(ARCHIVES_DIR, '.pending-'));
+  let published = false;
+  try {
+    const copied = await writeArchiveContents(pending, options, startedAt);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const name = prefix + stampForFileName(startedAt + attempt * 1000);
+      const dest = path.join(ARCHIVES_DIR, name);
+      if (fs.existsSync(dest)) continue;
+      try { await fs.promises.rename(pending, dest); }
+      catch (error) {
+        if (fs.existsSync(dest)) continue;
+        throw error;
       }
-      out[k] = redactSecretsDeep(v);
+      published = true;
+      return { name, ...archiveDirStats(dest), copied };
     }
-    return out;
-  };
-  // 读 → 脱敏 → 写。JSON 解析失败就整份不存：宁可少一份快照，也不落一份明文凭据。
-  const copyRedactedJson = async (src, destName) => {
-    try {
-      const raw = await fs.promises.readFile(src);
-      const rawText = raw.toString('utf8');
-      const parsed = JSON.parse(rawText.charCodeAt(0) === 0xFEFF ? rawText.slice(1) : rawText);
-      const dest = path.join(dir, destName);
-      await fs.promises.writeFile(dest, `${JSON.stringify(redactSecretsDeep(parsed), null, 2)}\n`, { mode: 0o600 });
-      copied.push({ name: destName, bytes: (await fs.promises.stat(dest)).size, redacted: true });
-    } catch {
-      // 不存在 / 解析失败：跳过这一份，不打断整次存档
-    }
-  };
+    throw new Error('存档目录重名过多，请稍后再试');
+  } finally {
+    if (!published) await fs.promises.rm(pending, { force: true, recursive: true });
+  }
+}
 
+async function writeArchiveContents(dir, options, startedAt) {
   const copied = [];
-  const copyOne = async (src, destName) => {
-    try {
-      const st = await fs.promises.stat(src);
-      if (!st.isFile()) return;
-      const dest = path.join(dir, destName);
-      await fs.promises.copyFile(src, dest);
-      await fs.promises.chmod(dest, 0o600).catch(() => {});
-      copied.push({ name: destName, bytes: st.size });
-    } catch {
-      // 不存在 / 读不到：跳过，不打断整次存档
+  const copyJson = async (src, destName) => {
+    let raw;
+    try { raw = await fs.promises.readFile(src, 'utf8'); }
+    catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
     }
+    const safe = archiveData.sanitized(raw, destName);
+    await fs.promises.writeFile(path.join(dir, destName), safe, { mode: 0o600, flag: 'wx' });
+    copied.push({ name: destName, bytes: Buffer.byteLength(safe), redacted: true });
   };
-
-  await copyRedactedJson(path.join(ROOT, 'config.json'), 'config.json');
+  await copyJson(path.join(ROOT, 'config.json'), 'config.json');
   let stateNames = [];
   try {
     stateNames = (await fs.promises.readdir(STATE_DIR, { withFileTypes: true }))
       .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.json'))
       .map((e) => e.name)
       .sort();
-  } catch {
-    stateNames = [];
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
   }
   for (const n of stateNames) {
-    // agent-tokens.json 是凭据文件：脱敏复制。其余状态文件不含凭据，原样复制。
-    if (/agent-tokens\.json$/i.test(n)) await copyRedactedJson(path.join(STATE_DIR, n), `state-${n}`);
-    else await copyOne(path.join(STATE_DIR, n), `state-${n}`);
+    await copyJson(path.join(STATE_DIR, n), `state-${n}`);
+  }
+  // Older archives can include roles. Back up the targeted local roles too.
+  for (const ent of options.entries ?? []) {
+    if (!ent.archiveName.startsWith('roles/') || !fs.existsSync(ent.to)) continue;
+    await fs.promises.mkdir(path.join(dir, 'roles'), { recursive: true, mode: 0o700 });
+    if (ent.archiveName.endsWith('.json')) await copyJson(ent.to, ent.archiveName);
+    else {
+      const dest = path.join(dir, ent.archiveName);
+      await fs.promises.copyFile(ent.to, dest, fs.constants.COPYFILE_EXCL);
+      copied.push({ name: ent.archiveName, bytes: (await fs.promises.stat(dest)).size });
+    }
   }
 
   const manifest = {
     version: 1,
     createdAt: isoWithOffset(new Date(startedAt)),
-    files: copied.map((f) => ({ name: f.name, bytes: f.bytes })),
+    files: copied,
+    credentialPolicy: 'local-only',
     note: '桥接面板「立即存档」生成的状态快照（config.json + state/*.json）'
   };
   await fs.promises.writeFile(
@@ -1286,9 +1284,7 @@ async function createArchiveSnapshot(options = {}) {
     { mode: 0o600 }
   );
 
-  // 计数以**落盘后的目录**为准（含 manifest.json），与 /api/archive/list 的数字一致。
-  const stats = archiveDirStats(dir);
-  return { name, files: stats.files, bytes: stats.bytes };
+  return copied;
 }
 
 /** 生成 512 字节的 ustar 头（只支持 <100 字节的文件名与普通文件，够存档用）。 */
@@ -1313,11 +1309,16 @@ function archiveTarHeader(name, size, mtimeMs) {
   return buf;
 }
 
-/**
- * 把一个存档目录打成 tar.gz 流返回。
- * **不预读文件内容**：每个文件都是 createReadStream → gzip，边读边写；
- * 调用方只管 pipe 到 res，内存占用与存档大小无关。
- */
+// Old archives can predate JSON redaction. Sanitize each JSON file again at
+// export. Non-JSON assets still stream directly. Never mutate the source.
+async function safeArchiveContent(file) {
+  const name = path.basename(file);
+  if (/^(?:console-token|\.env)(?:\..*)?$/i.test(name)) return Buffer.from('[REDACTED]');
+  if (!/\.json$/i.test(name)) return null;
+  return Buffer.from(archiveData.sanitized(await fs.promises.readFile(file, 'utf8'), name));
+}
+
+/** tar.gz 下载。JSON 单文件脱敏，其他文件直接流式传输。 */
 function archiveTarGzStream(dir) {
   const gzip = zlib.createGzip({ level: 9 });
   (async () => {
@@ -1331,9 +1332,11 @@ function archiveTarGzStream(dir) {
         let st;
         try { st = await fs.promises.stat(full); } catch { continue; }
         if (!st.isFile()) continue;
+        const safe = await safeArchiveContent(full);
+        if (safe) st.size = safe.length;
         gzip.write(archiveTarHeader(name, st.size, st.mtimeMs));
         await new Promise((resolve, reject) => {
-          const rs = fs.createReadStream(full);
+          const rs = safe ? Readable.from([safe]) : fs.createReadStream(full);
           rs.on('error', reject);
           rs.on('end', resolve);
           rs.pipe(gzip, { end: false });
@@ -1466,6 +1469,10 @@ async function planArchiveRestore(dir) {
       skipped.push(`${rel}（不在白名单：只恢复 config.json / state-*.json / social-v2.json / roles/*）`);
       continue;
     }
+    if (archiveData.tokenMap(rel)) {
+      skipped.push(`${rel}（启动后从新会话令牌重建）`);
+      continue;
+    }
     const to = rule.target(m);
     if (!isInsideRoot(to)) { skipped.push(`${rel}（解析后不在 bridge 目录内）`); continue; }
     const from = path.join(dir, rel);
@@ -1474,7 +1481,7 @@ async function planArchiveRestore(dir) {
     if (!st.isFile()) { skipped.push(`${rel}（不是普通文件：目录/符号链接不恢复）`); continue; }
     if (/\.json$/i.test(rel)) {
       try {
-        JSON.parse((await fs.promises.readFile(from, 'utf8')).replace(/^\uFEFF/, ''));
+        archiveData.parseJson(await fs.promises.readFile(from, 'utf8'), rel);
       } catch (error) {
         const e = new Error(`${rel} 不是合法 JSON，恢复已中止（一个文件都没动）：${error?.message ?? error}`);
         e.statusCode = 400;
@@ -1499,31 +1506,51 @@ async function restoreArchiveFromSnapshot(rawName) {
     throw e;
   }
 
-  // 🔴 恢复前必须留退路：快照没落盘就不许动任何文件。
-  const snapshot = await createArchiveSnapshot({ prefix: 'pre-restore-' });
-  if (!snapshot || !snapshot.name || !(snapshot.files > 0)) {
-    throw new Error('恢复已中止：恢复前的自动快照没落盘（一个文件都没动）');
-  }
-
+  // Stage merged data before modifying any destination. No staged file is
+  // inside the downloadable archive and no old session credential is reused.
   const restored = [];
-  for (const ent of plan.entries) {
-    await fs.promises.mkdir(path.dirname(ent.to), { recursive: true });
-    const tmp = `${ent.to}.restore-tmp`;
-    try {
-      await fs.promises.copyFile(ent.from, tmp);
-      await fs.promises.chmod(tmp, 0o600).catch(() => {});
-      // 先写临时名再改名：进程中途被打断也不会留下半截文件顶替好文件。
-      await fs.promises.rename(tmp, ent.to);
-    } catch (error) {
-      await fs.promises.rm(tmp, { force: true }).catch(() => {});
-      const e = new Error(`写入 ${ent.rel} 失败：${error?.code || error?.message || error}`
-        + `（已恢复 ${restored.length} 个；可回滚的快照：${snapshot.name}）`);
-      e.statusCode = 500;
-      e.restored = restored;
-      e.snapshot = snapshot.name;
-      throw e;
+  const staged = [];
+  let snapshot;
+  try {
+    for (const ent of plan.entries) {
+      await fs.promises.mkdir(path.dirname(ent.to), { recursive: true });
+      const tmp = ent.to + '.restore-' + crypto.randomUUID() + '.tmp';
+      staged.push({ tmp, ent });
+      if (/\.json$/i.test(ent.archiveName)) {
+        const raw = archiveData.parseJson(await fs.promises.readFile(ent.from, 'utf8'), ent.archiveName);
+        let data;
+        if (ent.archiveName === 'config.json') {
+          let local;
+          try { local = archiveData.parseJson(await fs.promises.readFile(ent.to, 'utf8'), '本机配置'); }
+          catch (error) { if (error.code !== 'ENOENT') throw error; }
+          data = archiveData.restoredConfig(raw, local);
+        } else {
+          data = archiveData.restoredState(raw);
+        }
+        await fs.promises.writeFile(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+      } else {
+        await fs.promises.copyFile(ent.from, tmp, fs.constants.COPYFILE_EXCL);
+        await fs.promises.chmod(tmp, 0o600);
+      }
     }
-    restored.push({ name: ent.archiveName, to: ent.rel, bytes: ent.bytes });
+    snapshot = await createArchiveSnapshot({ prefix: 'pre-restore-', entries: plan.entries });
+    for (const { ent } of staged) {
+      const backup = ent.archiveName === 'social-v2.json' ? 'state-social-v2.json' : ent.archiveName;
+      if (fs.existsSync(ent.to) && !snapshot.copied.some(f => f.name === backup)) {
+        throw new Error(`缺少 ${ent.rel} 的恢复前快照`);
+      }
+    }
+    for (const { ent, tmp } of staged) {
+      const { size } = await fs.promises.stat(tmp);
+      await fs.promises.rename(tmp, ent.to);
+      restored.push({ name: ent.archiveName, to: ent.rel, bytes: size });
+    }
+  } catch (error) {
+    error.restored = restored;
+    error.snapshot = snapshot?.name;
+    throw error;
+  } finally {
+    for (const { tmp } of staged) await fs.promises.rm(tmp, { force: true }).catch(() => {});
   }
   return { name: got.name, snapshot: snapshot.name, restored, skipped: plan.skipped };
 }
@@ -1552,7 +1579,7 @@ async function trashArchive(rawName, confirm) {
 // 为什么不用 tar.gz：面板上「导出」的语义是「拿去电脑上双击就能看」，zip 最省事。
 // 为什么要手写：不新装依赖；而且必须是**流式**——20MB 的存档读进内存就等于给进程
 // 加一根 20MB 的尾巴（设备上是 PRoot，内存本来就紧）。
-// 每个文件两遍 IO：第一遍只算 CRC（64KB 一块），第二遍边读边写。STORE 不压缩，
+// 普通文件两遍 IO（先算 CRC 后传输）。JSON 先逐个脱敏再计算。STORE 不压缩，
 // 所以 size 已知、CRC 也能在写头之前算出来 —— 这样连 data descriptor 都不用，
 // 老解压工具（Windows 资源管理器）也能直接开。
 const ZIP_CRC_TABLE = (() => {
@@ -1565,10 +1592,10 @@ const ZIP_CRC_TABLE = (() => {
   return t;
 })();
 
-function zipCrc32File(file) {
+function zipCrc32File(file, safe) {
   return new Promise((resolve, reject) => {
     let c = 0xFFFFFFFF;
-    const rs = fs.createReadStream(file, { highWaterMark: 64 * 1024 });
+    const rs = safe ? Readable.from([safe]) : fs.createReadStream(file, { highWaterMark: 64 * 1024 });
     rs.on('data', (buf) => {
       for (let i = 0; i < buf.length; i += 1) c = (ZIP_CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8)) >>> 0;
     });
@@ -1601,7 +1628,7 @@ async function walkArchiveFiles(dir, base = dir, out = []) {
   return out;
 }
 
-/** 把一个存档目录打成 zip 流返回。内存占用与存档大小无关（每个文件都是流）。 */
+/** 把存档打成 zip。仅逐文件解析 JSON，其他文件用流。 */
 function archiveZipStream(dir) {
   const out = new PassThrough();
   (async () => {
@@ -1618,7 +1645,9 @@ function archiveZipStream(dir) {
         let st;
         try { st = await fs.promises.stat(f.full); } catch { continue; }
         if (!st.isFile()) continue;
-        const crc = await zipCrc32File(f.full);
+        const safe = await safeArchiveContent(f.full);
+        if (safe) st.size = safe.length;
+        const crc = await zipCrc32File(f.full, safe);
         const nameBuf = Buffer.from(f.rel, 'utf8');
         const { time, date } = zipDosTime(st.mtimeMs);
         const localOffset = offset;
@@ -1639,7 +1668,7 @@ function archiveZipStream(dir) {
         await push(nameBuf);
 
         await new Promise((resolve, reject) => {
-          const rs = fs.createReadStream(f.full);
+          const rs = safe ? Readable.from([safe]) : fs.createReadStream(f.full);
           rs.on('error', reject);
           rs.on('end', resolve);
           rs.pipe(out, { end: false });
@@ -5223,13 +5252,13 @@ function handleQqNotifyBody(body, { cfg, deliverPromptNow }) {
       woken = 'throttled';
       log(`[android-qq] ${rec.isGroup ? '群' : '私聊'} ${rec.name} 30 秒内已唤醒过，本次跳过`);
     } else {
-      androidWakeLast.set(throttleKey, Date.now());
       const promptText = buildAndroidNotifyPrompt(rec);
       // 不 await：唤醒可能要几十秒，别把 HTTP 响应拖死。
       deliverPromptNow(ownerKey, promptText, { source: 'android_notify' }).catch((error) => {
         log(`[android-qq] 唤醒失败：${error?.message ?? error}`);
         recordAndroidWakeFailure(ownerKey, error);
       });
+      androidWakeLast.set(throttleKey, Date.now());
       woken = 'attempted';
     }
   } catch (error) {
@@ -5349,11 +5378,11 @@ function handleCommInboundEvent(evt, { cfg: cfgIn, deliverPromptNow } = {}) {
       woken = 'throttled';
       log(`[comm-inbound] ${rec.pkg} 30 秒内已唤醒过，本次跳过`);
     } else {
-      androidWakeLast.set(throttleKey, Date.now());
       deliverPromptNow(ownerKey, buildPhoneNotifyPrompt(rec), { source: 'comm_inbound' }).catch((error) => {
         log(`[comm-inbound] 唤醒失败：${error?.message ?? error}`);
         recordAndroidWakeFailure(ownerKey, error);
       });
+      androidWakeLast.set(throttleKey, Date.now());
       woken = 'attempted';
     }
     if (reason) log(`[comm-inbound] 判定唤醒=${reason} 结果=${woken}`);
@@ -7531,6 +7560,8 @@ const LEASE_FILE = path.join(STATE_DIR, 'lease.json');
 const LEASE_PEER_TIMEOUT_MS = 2000;
 const LEASE_DROP_LOG_MS = 60 * 1000;
 const leaseRuntime = {
+  generation: 0,         // Invalidate queued work even if leadership is regained.
+  onRoleChange: null,
   ready: false,          // false = 没启用租约（老路径 / 测试夹具），门禁一律放行
   cfg: null,             // { mode, priority, preferred, peers:[{url,token}], ttlSec, graceSec }
   token: '',             // 访问 peers 的令牌（缺省 = 本端 consoleToken）
@@ -7620,8 +7651,10 @@ function leasePersist() {
       platform: leaseRuntime.cfg?.platform ?? undefined,
       updatedAt: new Date().toISOString()
     });
+    return true;
   } catch (error) {
     log(`[lease] 租约落盘失败：${error?.message ?? error}`);
+    return false;
   }
 }
 
@@ -7840,6 +7873,8 @@ function leaseApplyRole(next, { holder, expiresAt, why } = {}) {
   const prev = leaseRuntime.role;
   leaseRuntime.role = next;
   if (prev !== next) {
+    leaseRuntime.generation++;
+    leaseRuntime.onRoleChange?.(next);
     const exp = expiresAt ? new Date(expiresAt).toISOString() : '—';
     log(`[lease] 角色 ${next}（holder=${holder || '—'}, expires=${exp}${why ? `, ${why}` : ''}）`);
   }
@@ -8053,6 +8088,7 @@ async function leaseRound() {
  * `consoleToken` 是本端实际生效的控制台令牌，作为 peers 的默认凭据。
  */
 function initRoleLease(cfg, consoleToken = '') {
+  leaseRuntime.generation++;
   const roleCfg = cfg?.role ?? {};
   const mode = ['active', 'standby', 'manual'].includes(String(roleCfg.mode)) ? String(roleCfg.mode) : 'auto';
   const platform = leasePlatform(cfg);
@@ -8331,13 +8367,15 @@ function buildP1Runtime({ handoffModule, checkpointModule, lanModule, cfg, conso
     if (m) {
       const n = m[1];
       // 凭据文件、租约文件一律不恢复：恢复它们等于把令牌/授权状态倒回旧版本。
-      if (/agent-tokens\.json$/i.test(n) || n === 'lease.json') return null;
-      return { path: path.join(STATE_DIR, n) };
+      if (!/\.json$/i.test(n) || /agent-tokens\.json$/i.test(n) || /^lease\.json$/i.test(n)) return null;
+      return { root: STATE_DIR, path: path.join(STATE_DIR, n) };
     }
     // config.json 在存档里是脱敏版，恢复会把 consoleToken 抹掉 —— 永不恢复。
     if (name === 'bridge/config.json') return null;
     m = /^vivian\/(.+)$/.exec(name);
-    if (m) return { path: path.join(vivianRoot, m[1]), allowRedacted: true };
+    if (m && handoffModule.isBundlePathAllowed(m[1]) && !/(^|\/)(agent-tokens|lease)\.json$/i.test(m[1])) {
+      return { root: vivianRoot, path: path.join(vivianRoot, m[1]), allowRedacted: true };
+    }
     return null;
   }
 
@@ -8385,7 +8423,11 @@ function buildP1Runtime({ handoffModule, checkpointModule, lanModule, cfg, conso
     log: logP1
   });
 
+  const handoffRecord = path.join(STATE_DIR, 'handoff', 'last.json');
   const handoff = handoffModule.createHandoffCore({
+    getGeneration: () => leaseRuntime.generation,
+    readHandoffRecord: () => fs.existsSync(handoffRecord) ? readJsonSafe(handoffRecord, null) : null,
+    writeHandoffRecord: record => atomicWriteJson(handoffRecord, record),
     selfId: leaseRuntime.selfId || leaseSelfId(cfg),
     platform: leaseRuntime.cfg?.platform ?? leasePlatform(cfg),
     getMode: () => leaseRuntime.cfg?.mode ?? (cfg.role?.mode || 'active'),
@@ -8416,9 +8458,10 @@ function buildP1Runtime({ handoffModule, checkpointModule, lanModule, cfg, conso
           why: meta.reason || 'manual'
         });
       }
-      leasePersist();
+      if (leasePersist() === false) throw Error('手工角色持久化失败，需核对实际角色');
     },
     checkpoint,
+    restoreCheckpoint,
     collectBundle,
     postToPeer: postPeer,
     probeTarget,
@@ -11121,7 +11164,7 @@ function downloadArchive(name){
 // 后端会先自动快照当前状态，快照失败就整次中止 —— 所以这里的确认文案必须把
 // 「会先备份」「恢复后要重启」两件事都写清楚，别让人以为点一下就立刻生效。
 var ARCH_RESTORE_NOTE = '会先把当前状态自动快照成 pre-restore-<时间>（快照失败则整个恢复中止），'
-  + '然后只覆盖 config.json 与 state/*.json；恢复后需要重启桥才生效。';
+  + '恢复配置、状态及旧档中的角色文件。保留本机服务凭据，重启桥后重新生成会话令牌。';
 
 function archRestartBtn(show){
   var b = $('archrst');
@@ -12435,12 +12478,13 @@ var beh = { at:0, busy:false, done:false, need:false, gerr:'', sup:false, cfg:nu
             shadow:null, gmsg:'', gbad:false, write:false,
             mood:null, mkey:'', mkeys:[], msig:'', mmsg:'', mbad:false };
 var GATE_LABELS = {
-  lockAll: '完全限制（六条腿一起封）',
+  lockAll: '完全限制（全部动作）',
   allowSend: '允许发消息',
   allowVoice: '允许发语音',
   allowFileWrite: '允许写文件',
   allowExternalFile: '允许外部文件',
   allowMemoryWrite: '允许写记忆',
+  allowDesktop: '允许操作桌面',
   allowPhone: '允许操作手机'
 };
 // 文案与颜色按字段的**极性**分开：allowXxx=true 才是「放行」，lockAll=true 反而是「全封」。
@@ -12452,6 +12496,7 @@ var GATE_UI = {
   allowFileWrite: { t: ['放行', '已封'], c: ['on', 'off'] },
   allowExternalFile: { t: ['放行', '已封'], c: ['on', 'off'] },
   allowMemoryWrite: { t: ['放行', '已封'], c: ['on', 'off'] },
+  allowDesktop: { t: ['放行', '已封'], c: ['on', 'off'] },
   allowPhone: { t: ['放行', '已封'], c: ['on', 'off'] }
 };
 
@@ -15249,7 +15294,7 @@ async function main() {
       logBreakerSkip();
       throw new Error('⛔ 熔断中，暂停发送');
     }
-    const assertSendAllowed = captureSendGuard(key);
+    const assertSendAllowed = captureSendGuard(key, 'send');
     let buf;
     try {
       buf = fs.readFileSync(imageAlbumPath(entry));
@@ -15628,6 +15673,7 @@ async function main() {
    * 所以音量必须在本地用 ffmpeg 调好再发（临时文件发完即删）。
    */
   async function sendVoiceV2(key, filePath, { guard = false, audit = true, audio = null } = {}) {
+    const assertSendAllowed = guard ? captureSendGuard(key, 'voice') : captureLeaseGuard();
     // 熔断中：语音连转码都不做，直接失败（与发送失败同语义：调用方本来就要处理 throw）。
     if (breakerOpen()) {
       logBreakerSkip();
@@ -15662,7 +15708,6 @@ async function main() {
     }
     const sendPath = processed.path;
 
-    const assertSendAllowed = guard ? captureSendGuard(key) : null;
     const [kind, id] = key.split(':');
     const recordSegment = { type: 'record', data: { file: sendPath } };
     let resolveSend;
@@ -15670,7 +15715,7 @@ async function main() {
     const sendPromise = new Promise((resolve, reject) => { resolveSend = resolve; rejectSend = reject; });
     sendChain = sendChain.then(async () => {
       try {
-        if (assertSendAllowed) assertSendAllowed();
+        assertSendAllowed();
         // 语音条比图片大、要过一次 SILK 转码，给 60s 预算（文本/图片共用同一 sendChain，
         // 所以这条语音发完之前后面的文本会自然排队，不会插队到语音前面）。
         const httpUrl = String(cfg.snowluma?.httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
@@ -15835,7 +15880,7 @@ async function main() {
       logBreakerSkip();
       throw new Error('⛔ 熔断中，暂停发送表情');
     }
-    const assertSendAllowed = captureSendGuard(key);
+    const assertSendAllowed = options.sendGuard ?? captureSendGuard(key, 'send');
     // 发送前强制同步一次，确保“刚新增的表情能立即用、刚删除的表情不会继续发”。
     const __stkSyncAt = Date.now(); // [slow]
     const synced = await syncStickerLibrary(true);
@@ -16992,7 +17037,7 @@ async function main() {
   const activeTurnContextBySid = new Map(); // sessionId -> TurnContext
   // W97：roomKey -> 子代理绑定；独立原子写文件，模型侧不可读。
   let subagentBindings = { version: 1, updatedAt: 0, bindings: {} };
-  const promptQueues = new Map(); // key -> { queue: [], running: false }：每个 QQ 会话串行投递 DSH prompt，保证 turn 顺序
+  const promptScheduler = createPromptQueue({ deliver: deliverPromptNow, priority: isPriorityPromptOpts });
   // console 直通：convKey -> 等待者（面板发起的那一轮，文本只回 HTTP，不进 QQ 转发）
   const consoleTurns = new Map();
   let muxTurnStartSeq = 0; // 每见一条 turn/start +1，只用于「武装点」比较
@@ -17144,6 +17189,7 @@ async function main() {
   // DSH 可用性探活 + 重启容错队列：
   // DSH 重启期间收到的 QQ 消息先入队（不丢），DSH 恢复后按序补投。
   let dshReady = false;
+  let dshMuxReady = false;
   // 2026-11-05：连续失败计数。单次探测失败 **不** 判不可用 —— DSH 在跑推理时
   // `settings.describe` 会偶发超时（实测 18:2x 两次抖动），单次即翻 false 会把
   // 正常消息误入队、还会（旧配置下）往对话里播报「系统服务重启中」。
@@ -17151,6 +17197,10 @@ async function main() {
   let dshMissCount = 0;
   const DSH_MISS_THRESHOLD = 2;
   let dshCheckStarted = false;
+  let dshCheckInFlight = null;
+  let dshCheckAfter = 0;
+  let dshCheckFailures = 0;
+  let modeRevision = 0;
   let snowlumaWatchStarted = false; // SnowLuma 上游健康探测只启动一次（见 startSnowlumaWatch）
   let currentMode = 'chat'; // chat | closed-agent | reserved（仿真模式，由 DSH settings / state/mode.json 驱动）
   let lastMode = currentMode;
@@ -17168,6 +17218,25 @@ async function main() {
   const QUEUE_HINT_COOLDOWN_MS = 30_000;
   const queueRetries = new Map(); // key -> 连续补投失败次数（用于退避/暂停恢复）
 
+  const queueRetryAfter = new Map();
+  let queueFlushTimer = null;
+  let queueFlushAt = 0;
+  function scheduleQueueFlush(delay) {
+    const due = Date.now() + delay;
+    if (queueFlushTimer && queueFlushAt <= due) return;
+    if (queueFlushTimer) clearTimeout(queueFlushTimer);
+    queueFlushAt = due;
+    queueFlushTimer = setTimeout(() => {
+      queueFlushTimer = null;
+      void flushQueue().catch(error => log('补投队列异常', error?.message ?? error));
+    }, delay);
+  }
+  function forgetQueued(key) {
+    queued.delete(key);
+    queueRetryAfter.delete(key);
+    queueRetries.delete(key);
+  }
+
   // reset 竞态导致 ensureSession 抛「会话创建期间已重置」时，把消息放回队列稍后重试。
   // 已在队列中的相同文本不重复入队。
   const enqueueForRetry = (key, promptText, opts = {}) => {
@@ -17181,13 +17250,13 @@ async function main() {
       queued.set(key, items);
     }
     queueRetries.delete(key); // 新消息入队视为新的机会，重置退避计数
-    setTimeout(() => { flushQueue(); }, 3000);
+    queueRetryAfter.delete(key);
+    scheduleQueueFlush(3000);
   };
 
   // 从 DSH settings 读取桥接模式；命名空间未注册时回退本地 state/mode.json
-  async function refreshMode() {
+  function refreshMode(s) {
     try {
-      const s = unwrap(await api.settings.describe({}), 'settings.describe');
       // DSH 的默认 preset（`agent-presets` 命名空间的 default）——closed-agent 的兜底值来源
       const presetNs = s.namespaces.find((n) => n.ns === 'agent-presets');
       const defaultPreset = settingFromDshNamespace(presetNs, 'default');
@@ -17239,7 +17308,7 @@ async function main() {
   /** 拉取 DSH 当前可用的 agent preset 清单（供控制台下拉与 closed-agent 兜底使用）。 */
   async function refreshPresetList() {
     try {
-      const { presets: list } = unwrap(await api.agentPresets.list({}), 'agentPresets.list');
+      const { presets: list } = unwrap(await api.agentPresets.list({}, AbortSignal.timeout(10_000)), 'agentPresets.list');
       dshPresetIds = list.map((p) => String(p.id));
       if (!dshDefaultPreset) {
         const marked = list.find((p) => p.isDefault === true);
@@ -17420,6 +17489,7 @@ async function main() {
     forgetConversationCaches(key);
     if (!sessionId) { saveState(); saveSocialV2State(); return; }
     collectors.delete(sessionId);
+    forgetSessionTurns(sessionId);
     activeSessionEntryKey.delete(sessionId);
     abortedLowPrioritySessions.delete(sessionId);
     sessionModels.delete(sessionId);
@@ -17456,9 +17526,10 @@ async function main() {
       resetRotationCounters(st);
     }
     saveState();
-    saveSocialV2State();
+    const persisted = saveSocialV2State();
     stopRetiredSessionWork(sessionId, key);
     log(`会话权限已变化，停用旧映射 ${key} -> ${sessionId}`);
+    return persisted;
   }
 
   function reconcileSessionPolicies() {
@@ -17480,81 +17551,101 @@ async function main() {
   let flushingQueue = false;
   let flushQueueAgain = false;
   const flushQueue = async () => {
-    // 尾沿重跑：单飞锁只是「别并发跑」，不能把后来的请求直接丢掉。
-    // 旧写法在 flush 正在 await 时（一次失败可能卡上 60 秒）把重试定时器的调用直接 return，
-    // 于是**再也没有人重新排一次 flush**，队列里的消息会一直躺到下次收到新消息为止。
+    if (!dshReady || !isActiveRole()) return;
     if (flushingQueue) { flushQueueAgain = true; return; }
     flushingQueue = true;
     try {
-      const entries = [...queued.entries()];
-      queued.clear();
-      for (const [key, items] of entries) {
-        let sent = 0;
-        let failed = 0;
-        for (let i = 0; i < items.length; i++) {
-          const item = items[i];
-          try {
-            const [kind, idStr] = key.split(':');
-            const id = Number(idStr);
-            if (!modeAllowed(key, kind, id, cfg, currentMode)) {
-              log(`补投跳过未授权会话 ${key}（当前模式 ${currentMode}）`);
-              continue;
-            }
-            const result = await deliverPrompt(key, item.promptText, { farewell: item.farewell, silent: item.silent, media: item.media ?? [], wakeReason: item.wakeReason });
-            if (!result.ok) {
-              log(`补投失败 ${key}: ${result.error || '未知错误'}`);
-              failed += 1;
-              const rest = items.slice(i);
-              const existing = queued.get(key) ?? [];
-              queued.set(key, rest.concat(existing));
-              break;
-            }
-            queueRetries.delete(key);
-            sent += 1;
-          } catch (error) {
-            log(`补投异常 ${key}: ${error?.message ?? error}`);
-            failed += 1;
-            // 当前项 + 剩余项整体放回，避免丢失；旧消息优先
-            const rest = items.slice(i);
-            const existing = queued.get(key) ?? [];
-            queued.set(key, rest.concat(existing));
+      // 保持队列可见，只有同一份队列中的对应项可以被确认，重置后绝不把旧项塞回。
+      for (const [key, items] of [...queued]) {
+        if (queued.get(key) !== items) continue;
+        const remaining = (queueRetryAfter.get(key) ?? 0) - Date.now();
+        if (remaining > 0) { scheduleQueueFlush(remaining); continue; }
+        let sent = 0, failed = 0, deferred = 0, canceled = 0;
+        for (const item of items.slice()) {
+          if (queued.get(key) !== items || items[0] !== item) break;
+          if (!isActiveRole() || !dshReady) { deferred++; break; }
+          if (!isSessionAllowedInCurrentMode(key)) {
+            canceled += items.length;
+            items.length = 0;
+            log('补投撤销未授权会话 ' + key);
             break;
           }
-        }
-        log(`已补投 ${key}: 成功 ${sent} 条，失败 ${failed} 条`);
-        if (failed > 0) {
-          const retries = (queueRetries.get(key) ?? 0) + 1;
-          queueRetries.set(key, retries);
-          if (retries > 5) {
-            log(`补投持续失败，暂停快速重试，队列保留 (${key})，60 秒后恢复一次`);
-            setTimeout(() => {
-              queueRetries.delete(key);
-              flushQueue();
-            }, 60000);
-          } else {
-            const delay = Math.min(3000 * Math.pow(2, retries - 1), 60000);
-            setTimeout(() => { flushQueue(); }, delay);
+          let accepted = false;
+          try {
+            const result = await deliverPrompt(key, item.promptText, {
+              farewell: item.farewell, silent: item.silent, media: item.media ?? [],
+              wakeReason: item.wakeReason, silenceMark: item.silenceMark === true,
+              offlineItem: item, onPromptAccepted: () => { accepted = true; }
+            });
+            if (result?.standby || result?.queued || result?.retried || result?.deferred) {
+              deferred++;
+              break;
+            }
+            if (result?.skipped) canceled++;
+            else if (result?.ok) sent++;
+            else throw Error(result?.error || '未知错误');
+          } catch (error) {
+            if (queued.get(key) !== items || items[0] !== item) break;
+            if (!accepted) {
+              failed++;
+              log('补投失败 ' + key + ' ' + String(error?.message ?? error));
+              const retries = (queueRetries.get(key) ?? 0) + 1;
+              const delay = Math.min(3000 * 2 ** (retries - 1), 60000);
+              queueRetries.set(key, Math.min(retries, 6));
+              queueRetryAfter.set(key, Date.now() + delay);
+              scheduleQueueFlush(delay);
+              break;
+            }
+            sent++;
+            log('补投已受理，后续处理失败，不重复提交 ' + key);
           }
+          if (queued.get(key) !== items || items[0] !== item) break;
+          items.shift();
+          queueRetries.delete(key);
+          queueRetryAfter.delete(key);
         }
+        if (!items.length && queued.get(key) === items) forgetQueued(key);
+        log(`已补投 ${key}: 成功 ${sent} 条，失败 ${failed} 条，暂缓 ${deferred} 条，取消 ${canceled} 条`);
       }
     } finally {
       flushingQueue = false;
-      if (flushQueueAgain) {
-        flushQueueAgain = false;
-        // 队列里还有东西才继续；用 setTimeout 让出一次事件循环，避免同步递归。
-        if (queued.size > 0) setTimeout(() => { flushQueue(); }, 200);
-      }
+      if (flushQueueAgain && queued.size) scheduleQueueFlush(200);
+      flushQueueAgain = false;
     }
   };
-  const checkDsh = async () => {
-    let ok = false;
+  const checkDsh = () => {
+    if (dshCheckInFlight) return dshCheckInFlight;
+    dshCheckInFlight = runDshCheck().finally(() => { dshCheckInFlight = null; });
+    return dshCheckInFlight;
+  };
+  async function runDshCheck() {
+    const revision = modeRevision;
+    const startedAt = Date.now();
+    let settings;
     try {
-      await api.settings.describe({});
-      ok = true;
-    } catch {}
-    if (ok) {
-      dshMissCount = 0;   // 探测成功 ⇒ 清零（恢复立即生效，不等阈值）
-      await refreshMode();
+      settings = unwrap(await api.settings.describe({}, AbortSignal.timeout(10_000)), 'settings.describe');
+    } catch {
+      // 业务拒绝与传输失败都计入连续失败。前两次仍按 5 秒节拍，随后最多 30 秒。
+      dshCheckFailures++;
+      const delay = Math.min(30_000, 5000 * 2 ** Math.min(3, dshCheckFailures - 1));
+      dshCheckAfter = startedAt + delay;
+      if (dshReady) {
+        dshMissCount += 1;
+        if (dshMissCount >= DSH_MISS_THRESHOLD) {
+          dshReady = false;
+          dshMissCount = 0;
+          log(`⚠️ DSH 不可用（连续 ${DSH_MISS_THRESHOLD} 次探测失败，重启中？），QQ 消息将入队等待`);
+        } else {
+          log(`（DSH 探测第 ${dshMissCount} 次失败，未达阈值 ${DSH_MISS_THRESHOLD}，不判掉线）`);
+        }
+      }
+      return;
+    }
+    dshCheckFailures = 0;
+    dshCheckAfter = 0;
+    dshMissCount = 0;
+    if (revision === modeRevision) {
+      refreshMode(settings);
       // DSH 起来后拉一次 preset 清单；DSH 重启（dshReady 由 false 变 true）时再拉一次。
       if (!dshReady || dshPresetIds.length === 0) {
         try { await refreshPresetList(); } catch {}
@@ -17571,9 +17662,10 @@ async function main() {
             setupSleepTimerV2(key);
             scheduleProactiveCheckV2(key);
           }
+          restoreSelfWakesOnBootV2();
           log('桥接模式已确定为 reserved2，恢复有限睡眠定时器');
         }
-        try { await flushQueue(); } catch (error) { log('补投队列异常:', error?.message ?? error); }
+        void flushQueue().catch((error) => log('补投队列异常:', error?.message ?? error));
         // DSH 恢复后，把离线期间攒下的黑话学习窗口补触发，并归档历史黑话学习会话
         for (const key of [...slangWindows.keys()]) maybeQueueSlangExtraction(key);
         void archiveStaleSlangSessionsOnce().catch(() => {});
@@ -17592,28 +17684,25 @@ async function main() {
             setupSleepTimerV2(key);
             scheduleProactiveCheckV2(key);
           }
+          restoreSelfWakesOnBootV2();
           log('桥接模式已进入二代仿真模式，重建有限睡眠定时器');
         }
         log(`桥接模式已切换为: ${currentMode}`);
         lastMode = currentMode;
       }
-    } else if (dshReady) {
-      // 连续失败才判掉线（见 dshMissCount 注释）。抖动只计数不动作。
-      dshMissCount += 1;
-      if (dshMissCount >= DSH_MISS_THRESHOLD) {
-        dshReady = false;
-        dshMissCount = 0;
-        log(`⚠️ DSH 不可用（连续 ${DSH_MISS_THRESHOLD} 次探测失败，重启中？），QQ 消息将入队等待`);
-      } else {
-        log(`（DSH 探测第 ${dshMissCount} 次失败，未达阈值 ${DSH_MISS_THRESHOLD}，不判掉线）`);
-      }
+      // 待机队列不启快速重试，下一次活动端就绪检查时再尝试。
+      if (queued.size && isActiveRole() && !flushingQueue) scheduleQueueFlush(0);
     }
-  };
+  }
   function startDshWatch() {
     if (dshCheckStarted) return;
     dshCheckStarted = true;
-    checkDsh();
-    setInterval(checkDsh, 5000);
+    const poll = () => {
+      if (Date.now() < dshCheckAfter || dshCheckInFlight) return;
+      return checkDsh().catch((error) => log('DSH 巡检异常:', error?.message ?? error));
+    };
+    void poll();
+    setInterval(poll, 5000);
   }
 
   // ── SnowLuma 上游健康：**连上了 ≠ 收得到** ──────────────────────────────────
@@ -17813,7 +17902,7 @@ async function main() {
   // 「断手不断脑」：闸只掐**动作**（发送 / 写文件 / 写记忆），读取面永不经过这里。
   // cfg.socialV2.actionGate 是唯一判据，判定本身在 action-gate.js 里（纯函数，可单测）：
   //   · 整段缺失 / enabled 非 true ⇒ 全放行（默认必须不改变现状）
-  //   · 细分开关只有**显式 false** 才算关（缺字段按 true，不因漏写而误封）
+  //   · 启用后高权限须显式 true，其余细分项保留历史缺省语义。
   // 返回 null 表示放行；返回字符串表示拒绝原因（直接回给模型看）。
   // key 只用于日志（二期时间线按 key 把这条拒绝精确挂到那一轮；不带 key 只能按时间就近猜）。
 
@@ -18207,14 +18296,18 @@ async function main() {
       let reflectText = nightReflectPromptWithHint(NIGHT_REFLECT_PROMPT);
       try {
         const healthReport = runMemoryHealthCheck({ apply: true, source: 'night-reflect', now: nowMs });
-        const compactRes = compactSelfMemory({ apply: true, now: nowMs });
-        if (compactRes?.changed) {
-          log(`[memory-decay] 流式记忆总结与遗忘已执行：保留 ${compactRes.stats.retained} / 归档 ${compactRes.stats.archived} / 淘汰 ${compactRes.stats.dropped}`);
-        }
         const appendix = formatMemoryHealthReviewAppendix(healthReport);
         if (appendix) reflectText = `${reflectText}\n\n${appendix}`;
       } catch (error) {
         log(`[memory-health] 夜间反思体检失败（不影响反思主流程）：${error?.message ?? error}`);
+      }
+      try {
+        const compactRes = compactSelfMemory({ apply: true, now: nowMs });
+        if (compactRes?.changed) {
+          log(`[memory-decay] 流式记忆总结与遗忘已执行：保留 ${compactRes.stats.retained} / 归档 ${compactRes.stats.archived} / 淘汰 ${compactRes.stats.dropped}`);
+        }
+      } catch (error) {
+        log(`[memory-decay] 整理失败，保留体检结果：${error?.message ?? error}`);
       }
       const payload = {
         seq: nightReflectSeq(date),
@@ -18237,7 +18330,7 @@ async function main() {
         void publishSuperagentEvent(key, payload).catch((error) =>
           log(`[night-reflect] 投递失败：${error?.message ?? error}`));
       }
-      log(`[night-reflect] 夜间反思已投递 ${key}（${date} ${planLocalHm(nowMs)}，seq ${payload.seq}）`);
+      log(`[night-reflect] 夜间反思已投递（${date} ${planLocalHm(nowMs)}，seq ${payload.seq}）`);
       // W171-B：夜间复盘完成标记（纯旁路；主人私有，不进群视图）。
       noteWorkingMemoryV2({
         room: 'system:reflect',
@@ -18330,7 +18423,7 @@ async function main() {
         void publishSuperagentEvent(key, payload).catch((error) =>
           log(`[community-patrol] 投递失败：${error?.message ?? error}`));
       }
-      log(`[community-patrol] 社区巡检已投递 ${key}（${date} 第 ${dailyCount} 次，平台 ${decision.availablePlatforms.join('+')}）`);
+      log(`[community-patrol] 社区巡检已投递（${date} 第 ${dailyCount} 次，平台 ${decision.availablePlatforms.join('+')}）`);
       // W171-B：巡逻去向只记一行摘要（纯旁路；主人私有，群视图拿不到）。
       noteWorkingMemoryV2({
         room: 'system:patrol',
@@ -18410,7 +18503,7 @@ async function main() {
       try {
         Promise.resolve(planDeliver(promptText))
           .catch((error) => log(`[plan] 每日${label}投递失败：${error?.message ?? error}`));
-        log(`[plan] 每日${label}已投递 ${c.targetKey}（${date} ${planLocalHm(nowMs)}，晚 ${lateMin} 分钟）`);
+        log(`[plan] 每日${label}已投递（${date} ${planLocalHm(nowMs)}，晚 ${lateMin} 分钟）`);
       } catch (error) {
         log(`[plan] 每日${label}投递异常：${error?.message ?? error}`);
       }
@@ -18858,6 +18951,7 @@ async function main() {
       try {
         selfMemory = auditAndCleanSelfMemory({ apply, ownerQQ: String(cfg.ownerQQ ?? '').trim(), now });
       } catch (error) {
+        selfMemory.ok = false;
         log(`[memory-health] 自记忆体检异常：${error?.message ?? error}`);
       }
     }
@@ -18893,6 +18987,7 @@ async function main() {
           suspicious: slangRes.suspicious
         };
       } catch (error) {
+        slang.ok = false;
         log(`[memory-health] 黑话库体检异常：${error?.message ?? error}`);
       }
     }
@@ -18918,9 +19013,12 @@ async function main() {
       digestParts.push(`待确认可疑项（展示前 ${topLines.length}/${suspiciousItems.length} 条）：\n${topLines.join('\n')}`);
     }
 
+    const incomplete = [!selfMemory.ok && 'selfMemory', !slang.ok && 'slang'].filter(Boolean);
+    if (incomplete.length) digestParts.unshift(`未完成体检：${incomplete.join('、')}`);
     const prev = readLastMemoryHealthReport();
     const report = {
-      ok: true,
+      ok: incomplete.length === 0,
+      incomplete,
       checkedAt: new Date(now).toISOString(),
       checkedAtMs: now,
       lastAutoRunAt: apply ? now : (Number(prev?.lastAutoRunAt) || 0),
@@ -18960,13 +19058,14 @@ async function main() {
     const lines = [
       `【记忆体检摘要】本次自动清理了 ${s.totalAutoCleaned} 条重复/脏数据（轻量记忆 ${s.lightweight.autoCleanedCount}、自记忆 ${s.selfMemory.autoCleanedCount}、黑话 ${s.slang.autoCleanedCount}），格式修复 ${s.totalRepaired} 条，检出 ${s.totalSuspicious} 条待确认可疑项（清理前已留底快照，未静默清空可疑项）。`
     ];
+    if (report.incomplete?.length) lines.unshift(`未完成体检：${report.incomplete.join('、')}`);
     if (Array.isArray(report.suspicious) && report.suspicious.length > 0) {
       lines.push('请顺手确认以下可疑条目，核实无误后按需调用 qq_memory_remove / qq_self_memory_remove 清理，也可调 qq_memory_audit(action="last_report") 看完整清单：');
       for (const item of report.suspicious.slice(0, 5)) {
         const loc = item.roomKey ? `${item.roomKey}${item.target ? `/${item.target}` : ''}` : (item.id || item.store);
         lines.push(`- [${item.store}:${loc}] ${(item.reasons || []).join(', ')}：${String(item.content || item.text || '').slice(0, 60)}`);
       }
-    } else {
+    } else if (!report.incomplete?.length) {
       lines.push('当前未检出串人、带偏或黑话污染可疑项；复盘摘要里提一句本次清理结果即可。');
     }
     return lines.join('\n');
@@ -20032,9 +20131,13 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             expiresAt: leaseRuntime.local.expiresAt,
             why: `人工提升${from ? `（由 ${from} 授权）` : ''}`
           });
-          leasePersist();
+          const transactionId = typeof body.transactionId === 'string' ? body.transactionId.slice(0, 80) : undefined;
+          if (leasePersist() === false) {
+            sendJson({ ok: false, error: '角色已应用但未落盘，请核对两端', transactionId, reconciliationRequired: true }, 503);
+            return;
+          }
           log(`[lease] manual 人工提升：${leaseRuntime.selfId} → active${from ? `（授权方 ${from}）` : ''}`);
-          sendJson({ ok: true, role: 'active', holder: leaseRuntime.selfId, selfId: leaseRuntime.selfId, mode: 'manual' });
+          sendJson({ ok: true, role: 'active', holder: leaseRuntime.selfId, selfId: leaseRuntime.selfId, mode: 'manual', transactionId });
           return;
         }
         // 手动交接 / 连续态同步 / 存档点 / 局域网 Worker。
@@ -20191,6 +20294,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             role: rs.role ?? null,
             roleMode: rs.mode ?? 'active',
             dshReady,
+            dshMuxReady: dshMuxReady && !api.muxQueueStats().overloaded,
+            queues: { prompts: promptScheduler.snapshot(), mux: api.muxQueueStats() },
             ownerQQ: cfg.ownerQQ ?? null,
             allowGroups: cfg.allow?.groups ?? [],
             allowPrivate: cfg.allow?.private ?? [],
@@ -20679,8 +20784,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           }
           return;
         }
-        // 导出：zip 流式返回（手写 STORE，零依赖，内存与包大小无关）。
-        // 读鉴权与 download 同口径：包里有 config.json / agent-tokens.json 的原文。
+        // 导出：ZIP 逐文件返回，JSON 载入后脱敏。
+        // 与 download 一样要求控制台令牌。即使 JSON 已脱敏，其他文件和会话仍是私人数据。
         if (req.method === 'GET' && url.pathname === '/api/archive/export') {
           if (!tokenMatches) {
             log(`[console-auth] 401 ${req.method} ${url.pathname} · 存档导出（含凭证）要求控制台令牌 · host ${hostHeader || '缺失'}`);
@@ -20907,7 +21012,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             return;
           }
           // 处理体已抽到 handleQqNotifyBody（/api/phone/notify 的 QQ 分支共用同一份）。
-          sendJson({ ok: true, ...handleQqNotifyBody(body, { cfg, deliverPromptNow }) });
+          sendJson({ ok: true, ...handleQqNotifyBody(body, { cfg, deliverPromptNow: enqueuePrompt }) });
           return;
         }
         // ── 手机系统通知总线（2026-11-05）：任何 App 的通知都从这里进
@@ -20928,7 +21033,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           }
           // QQ：换回老入参形状后交给同一份处理体 —— 不复制逻辑，行为完全一致。
           if (pkg === ANDROID_QQ_PKG) {
-            sendJson({ ok: true, ...handleQqNotifyBody(qqNotifyBodyFromGeneric(body), { cfg, deliverPromptNow }) });
+            sendJson({ ok: true, ...handleQqNotifyBody(qqNotifyBodyFromGeneric(body), { cfg, deliverPromptNow: enqueuePrompt }) });
             return;
           }
           const rec = normalizePhoneNotify(body);
@@ -20955,19 +21060,19 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               woken = false;   // 60 秒内的重复更新：连唤醒判据都不用跑
             } else if (!reason) {
               woken = false;   // 不值得叫醒她（省 token 的主路径）
-            } else if (!ownerKey || typeof deliverPromptNow !== 'function') {
+            } else if (!ownerKey || typeof enqueuePrompt !== 'function') {
               woken = false;
               log('[phone-notify] 未配置 ownerQQ，跳过唤醒');
             } else if (Date.now() - (androidWakeLast.get(throttleKey) ?? 0) < ANDROID_WAKE_THROTTLE_MS) {
               woken = 'throttled';
               log(`[phone-notify] ${rec.pkg} 30 秒内已唤醒过，本次跳过`);
             } else {
-              androidWakeLast.set(throttleKey, Date.now());
               // 不 await：唤醒可能要几十秒，别把 HTTP 响应拖死。
-              deliverPromptNow(ownerKey, buildPhoneNotifyPrompt(rec), { source: 'phone_notify' }).catch((error) => {
+              enqueuePrompt(ownerKey, buildPhoneNotifyPrompt(rec), { source: 'phone_notify' }).catch((error) => {
                 log(`[phone-notify] 唤醒失败：${error?.message ?? error}`);
                 recordAndroidWakeFailure(ownerKey, error);
               });
+              androidWakeLast.set(throttleKey, Date.now());
               woken = 'attempted';
             }
             if (reason) log(`[phone-notify] 判定唤醒=${reason} 结果=${woken}`);
@@ -21022,7 +21127,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             sendJson({ ok: false, error: 'androidQq 未启用' }, 503);
             return;
           }
-          sendJson({ ok: true, items: androidQq.list(), stats: androidQq.stats() });
+          const items = androidQq.list();
+          const stats = androidQq.stats();
+          if (stats.error) sendJson({ ok: false, error: stats.error }, 503);
+          else sendJson({ ok: true, items, stats });
           return;
         }
         // ── 盒子的 UI 撤回（2026-11-06）──────────────────────────────────────
@@ -21079,7 +21187,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           }
           const r = androidQq.ack(queueId, { messageId: body?.messageId });
           if (!r.ok) {
-            sendJson({ ok: false, error: r.error }, 400);
+            sendJson({ ok: false, error: r.error, ...(r.retryAck ? { retryAck: true } : {}) }, r.status || 400);
             return;
           }
           sendJson({ ok: true });
@@ -21106,7 +21214,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const reason = String(body?.reason ?? '').slice(0, 200);
           const r = androidQq.fail(queueId, reason);
           if (!r.ok) {
-            sendJson({ ok: false, error: r.error }, 400);
+            sendJson({ ok: false, error: r.error }, r.status || 400);
             return;
           }
           sendJson({ ok: true, gaveUp: !!r.gaveUp });
@@ -21159,6 +21267,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             drainAllPromptQueues('模式切换，已取消排队中的投递');
             log('控制台：模式离开二代仿真模式，清理 reserved2 定时器与排队投递');
           }
+          modeRevision++; // 使这次控制台提交前发出的 settings.describe 快照失效
           currentMode = requestedMode;
           lastMode = requestedMode;
           reconcileSessionPolicies();
@@ -21167,6 +21276,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               setupSleepTimerV2(key);
               scheduleProactiveCheckV2(key);
             }
+            restoreSelfWakesOnBootV2();
             log('控制台：模式进入二代仿真模式，重建有限睡眠定时器');
           }
           log(`控制台：模式已设置为 ${requestedMode}${next.closedAgentPreset ? `（closed-agent preset: ${next.closedAgentPreset}）` : ''}${dshSynced ? '' : ' [仅本地，DSH 未同步]'}`);
@@ -21913,46 +22023,59 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const key = String(body.key || 'console:owner').trim() || 'console:owner';
           if (!DIRECT_CHAT_KEYS.includes(key)) { sendJson({ ok: false, error: '面板对话仅支持 key=console:owner 或 console:watch' }, 400); return; }
           if (body.action === 'clear') {
-            clearDirectChatMessages(key);
+            if (!clearDirectChatMessages(key)) {
+              sendJson({ ok: false, error: '面板记录未清空' }, 503);
+              return;
+            }
             sendJson(await buildDirectChatPayload(key));
             return;
           }
           const text = String(body.text ?? '').trim().slice(0, 4000);
           if (!text) { sendJson({ ok: false, error: 'text 不能为空' }, 400); return; }
-          // W96：面板主人说话即“主人活跃”，即使 DSH 未就绪、消息只落库也要记（不含正文）。
+          const userMessage = appendDirectChatMessage(key, 'user', 'owner', text, { speaker: 'owner' });
+          if (!userMessage) {
+            sendJson({ ok: false, error: '面板记录不可写，未投递', key, recorded: false, queued: false }, 503);
+            return;
+          }
+          // W96：消息本地保存成功后再记主人活跃，DSH 离线也照常记。
           if (key === 'console:owner') {
             if (isPresenceBusEnabled()) recordOwnerPresence(socialV2.ownerPresence, { key, at: Date.now(), isOwner: true, kind: 'message' });
             saveSocialV2State();
           }
-          // 用户消息先落库：命令的回复也要能和这条对上号。
-          appendDirectChatMessage(key, 'user', 'owner', text, { speaker: 'owner' });
+          const requestId = userMessage.id;
           if (text.startsWith('/')) {
             const slash = await runOwnerSlashCommand(key, text);
             if (slash.handled) {
               if (slash.reply) appendDirectChatMessage(key, 'system', 'CMD', slash.reply);
               const payload = await buildDirectChatPayload(key);
-              sendJson({ ...payload, kind: 'command', reply: slash.reply || '' });
+              sendJson({ ...payload, kind: 'command', requestId, recorded: true, queued: false, reply: slash.reply || '' });
               return;
             }
             // 不认识的 / 命令：按 DSH 自己的斜杠命令处理（继续走下面的聊天路径）。
           }
           if (!dshReady) {
             appendDirectChatMessage(key, 'system', 'SYS', 'DSH 未就绪，消息仅记录未投递');
-            sendJson({ ok: false, error: 'DSH 当前不可用，消息已记录但未投递', key }, 503);
+            sendJson({ ok: false, error: 'DSH 当前不可用，消息已记录但未投递', key, requestId, recorded: true, queued: false }, 503);
             return;
           }
+          let wake, wakeRecorded;
           try {
             // 喂给模型的仍是二代会话状态：snapshot / 令牌 / 情绪 / 唤醒都沿用 QQ 那条链。
             appendSocialV2Message(key, '你', text, text, false, true, null, [], null, [], null, '');
             noteMoodIncomingV2(key, { atSelf: true, directed: true, plain: text, isOwner: true });
-            scheduleWakeV2(key, 'direct_chat');
+            wake = scheduleWakeV2(key, 'direct_chat');
+            // 这是受理当时的调度回执，可按原消息 ID 查阅，不代表模型已回复。
+            userMessage.wake = wake;
+            wakeRecorded = wake.queued ? saveDirectChatStore()
+              : Boolean(appendDirectChatMessage(key, 'system', 'SYS', '消息已记录，未安排唤醒。' + wake.hint));
+            if (!wakeRecorded) delete userMessage.wake;
           } catch (error) {
             appendDirectChatMessage(key, 'system', 'SYS', `投递失败：${error?.message ?? error}`);
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
+            sendJson({ ok: false, error: error?.message ?? String(error), key, requestId, recorded: true, queued: false }, 500);
             return;
           }
           const payload = await buildDirectChatPayload(key);
-          sendJson({ ...payload, kind: 'chat', queued: true });
+          sendJson({ ...payload, kind: 'chat', requestId, recorded: true, queued: wake.queued, wake, wakeRecorded });
           return;
         }
         // ── 面板切模型 / 思考强度（不重启桥接，下一次 selectModel 生效）──────────
@@ -22384,6 +22507,19 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const body = await readBody();
           const configFile = path.join(ROOT, 'config.json');
           const file = readConfigObject(configFile);
+          // 外部控制台已完成落盘。热同步只装载当前闸值，避免延迟的写请求撤销中途发生的急停。
+          if (req.headers['x-tars-gate-sync'] === 'reload') {
+            const gate = file.socialV2?.actionGate;
+            const keys = ['enabled', 'lockAll', ...Object.values(GATE_KINDS)];
+            if (Object.keys(body).length || !gate || keys.some(k => typeof gate[k] !== 'boolean')) {
+              sendJson({ ok: false, error: 'invalid_gate_snapshot' }, 409);
+              return;
+            }
+            cfg.socialV2 = { ...(cfg.socialV2 ?? {}), actionGate: gate };
+            if (_desktopCtrl && !gateCheck('desktop', gate).allowed) _desktopCtrl.cancelPending();
+            sendJson({ ok: true, gateReloaded: true, config: { actionGate: gate } });
+            return;
+          }
           // current 必须是「当前**生效**的 socialV2」，而不是文件里恰好写着的那一份。
           //
           // config.json 里没有 socialV2 段（或该段不是普通对象）时，旧写法 current={} 会让下面所有
@@ -22500,18 +22636,17 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               }
             }
           }
-          // actionGate（动作闸）：只有严格布尔才算数。非法/缺失的细分项按「不封」处理
-          // （current 里显式 false 才保留 false）—— 与 action-gate.js 的运行时口径一致，
-          // 否则控制台存一次就可能把「缺字段」洗成 false，把她静默封口。
-          // lockAll（一键完全限制）同理但方向相反：只有严格 true 才算真，缺字段/字符串一律 false ——
-          // 漏写一个字段的处理「不能」是封，但 lockAll 漏写必须等于「没锁」。
+          // actionGate（动作闸）：按执行端同一套规则归一化。
+          // 高权限缺省关闭，其余开关沿用历史语义。拒绝无效值，避免误改原有授权。
           if (body.actionGate && typeof body.actionGate === 'object' && !Array.isArray(body.actionGate)) {
-            merged.actionGate = { ...(current.actionGate ?? {}), ...body.actionGate };
-            merged.actionGate.enabled = merged.actionGate.enabled === true;
-            merged.actionGate.lockAll = merged.actionGate.lockAll === true;
-            for (const k of ['allowSend', 'allowVoice', 'allowFileWrite', 'allowExternalFile', 'allowMemoryWrite', 'allowPhone', 'allowDesktop']) {
-              if (typeof merged.actionGate[k] !== 'boolean') merged.actionGate[k] = current.actionGate?.[k] !== false;
+            const keys = ['enabled', 'lockAll', ...Object.values(GATE_KINDS)];
+            if (keys.some(k => Object.hasOwn(body.actionGate, k) && typeof body.actionGate[k] !== 'boolean')) {
+              sendJson({ ok: false, error: 'invalid_action_gate' }, 400);
+              return;
             }
+            merged.actionGate = { ...(current.actionGate ?? {}), ...body.actionGate };
+            const gate = normalizeGate(merged.actionGate);
+            for (const key of keys) merged.actionGate[key] = gate[key];
           }
           // feedback：数值/布尔归一化
           if (body.feedback && typeof body.feedback === 'object') {
@@ -22543,6 +22678,9 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           file.socialV2 = merged;
           atomicWriteJson(configFile, file);
           cfg.socialV2 = { ...(cfg.socialV2 ?? {}), ...merged };
+          if (_desktopCtrl && !gateCheck('desktop', cfg.socialV2.actionGate).allowed) {
+            _desktopCtrl.cancelPending();
+          }
           // 仅当“会影响默认唤醒配置”的字段变化时，才同步到仍使用默认配置的现有会话。
           // 避免只改发送/等待/工具开关时，意外重置正在等待的潜水/唤醒计划。
           const WAKE_DEFAULT_KEYS = [
@@ -22773,11 +22911,17 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             standaloneModel: body?.standaloneModel ?? null,
             savedLowPower: body?.savedLowPower ?? null,
             onLmcUnavailable: (reason) => {
-              fetch('http://127.0.0.1:3210/api/vivian/brain-route/fallback', {
+              return fetch('http://127.0.0.1:3210/api/vivian/brain-route/fallback', {
+                signal: AbortSignal.timeout(6000),
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ reason: String(reason || 'bridge_lmc_unavailable') }),
-              }).catch((err) => log('上报 brain-route fallback 失败:', err?.message ?? err));
+              }).then(async (res) => {
+                const ack = await res.json().catch(() => null);
+                if (!res.ok || ack?.ok !== true || ack.latched !== true) {
+                  log('brain-route fallback 未确认，HTTP ' + res.status);
+                }
+              }).catch(() => log('上报 brain-route fallback 失败，请核对协调端'));
             },
           });
           modelSelectionEpoch += 1;
@@ -22876,9 +23020,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           } else {
             log('控制台：二代 AI 已恢复');
             for (const key of socialV2.conversations.keys()) {
-            setupSleepTimerV2(key);
-            scheduleProactiveCheckV2(key);
-          }
+              setupSleepTimerV2(key);
+              scheduleProactiveCheckV2(key);
+            }
+            restoreSelfWakesOnBootV2();
           }
           saveSocialV2State();
           sendJson({ ok: true, paused: socialV2.paused });
@@ -23476,8 +23621,14 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           }
           const prompt = `【主脑委派指令】你现在在群聊（${targetGroup}）。主脑交代你结合本群当前上下文自然执行以下指示（严禁提及或泄露任何私聊/控制台背景，也不要说是主脑让你问的）：\n${instruction}`;
           log(`[super-agent][delegate-group] ${callerKey || 'console'} → ${targetGroup}`);
-          void deliverPrompt(targetGroup, prompt, { sourceKey: targetGroup, wakeReason: 'super-agent-delegate' })
-            .catch((error) => log(`[super-agent][delegate-group] 投递失败 ${targetGroup}: ${error?.message ?? error}`));
+          try {
+            void enqueuePrompt(targetGroup, prompt, { sourceKey: targetGroup, wakeReason: 'super-agent-delegate' })
+              .catch((error) => log(`[super-agent][delegate-group] 投递失败 ${targetGroup}: ${error?.message ?? error}`));
+          } catch (error) {
+            if (error.code !== 'PROMPT_QUEUE_FULL') throw error;
+            sendJson({ ok: false, dispatched: false, error: error.message, retryable: true }, 429);
+            return;
+          }
           sendJson({ ok: true, targetGroup, dispatched: true, mode: 'reusable-group-subagent' });
           return;
         }
@@ -24349,6 +24500,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (!_desktopCtrl) {
             _desktopCtrl = createDesktopController({
               config: deskCfg,
+              canExecute: () => cfg.socialV2?.desktop?.enabled !== false && gateCheck('desktop', cfg.socialV2?.actionGate).allowed,
               grabFrame: (args) => captureScreenTargetFrame({ ...args, seeCfg: deskSeeCfg }),
             });
           }
@@ -24383,7 +24535,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (act !== 'status' && act !== 'screenshot') {
             const gate = gateCheck('desktop', cfg.socialV2?.actionGate);
             if (!gate.allowed) {
-              log(`[desktop/control] ${gateLogLine(gate)}`);
+              log(`[desktop/control] ${gateLogLine('desktop_control', gate.flag, 'desktop')}`);
               sendJson({ ok: false, error: gate.reason, flag: gate.flag }, 403);
               return;
             }
@@ -24447,11 +24599,11 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             answer = { ok: false, why: `提问异常：${error?.message ?? error}` };
           }
           if (!answer.ok) {
-            log(`[see/ask] 失败：${answer.why}`);
+            log('[see/ask] 失败');
             sendJson({ ok: false, error: answer.why }, 502);
             return;
           }
-          log(`[see/ask] 「${question.slice(0, 20)}」→ ${answer.text.replace(/\s+/g, ' ').slice(0, 40)}（${answer.latencyMs}ms）`);
+          log(`[see/ask] 问题长度=${question.length} 回答长度=${answer.text.length} 耗时=${answer.latencyMs}ms`);
           sendJson({
             ok: true,
             question,
@@ -24616,7 +24768,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               hwnd: url.searchParams.get('hwnd')
             });
             if (!shotTarget.ok) { sendJson({ ok: false, error: shotTarget.error }, 400); return; }
-            const effShotCfg = shotTarget.cfg;
+            const effShotCfg = { ...shotTarget.cfg, monitorIndex: shotTarget.target?.monitorIndex ?? 0 };
             log(`[see/shot] 分支=live source=${src.id}（${src.kind}）· ${seeRegionText(effShotCfg)}`);
             // W222-A：只有显式 ?preview=1 才带预览参数（单飞 + 600ms 热缓存 + ≤maxWidth 缩放）。
             // 不带 preview 时必须传 null —— 老路径（原分辨率、原返回头、无缓存）一字不改。
@@ -24645,6 +24797,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               'X-Content-Type-Options': 'nosniff',
               'Cache-Control': 'no-store',
               // W222-A：仅预览响应追加诊断头（hit / coalesced / miss）；老路径 one.cache 恒为 undefined ⇒ 头一字不增。
+              ...(one.target?.key ? { 'X-See-Stream-Target': one.target.key } : {}),
               ...(one.cache ? { 'X-See-Cache': String(one.cache), 'X-See-Capture-Ms': String(one.captureMs ?? '') } : {})
             });
             res.end(one.buffer);
@@ -24843,49 +24996,61 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const digest = crypto.createHash('sha256').update(`${target}\n${clientMessageId}\n${text}`).digest('hex');
           const idemKey = `${target}:${clientMessageId}`;
           const now = Date.now();
-          for (const [key, val] of SUPERAGENT_IDEMPOTENCY.entries()) {
-            if (now - val.at > SUPERAGENT_IDEMPOTENCY_TTL_MS) SUPERAGENT_IDEMPOTENCY.delete(key);
+          for (const [key, val] of SUPERAGENT_IDEMPOTENCY) {
+            if (!val.pending && now - val.at > SUPERAGENT_IDEMPOTENCY_TTL_MS) SUPERAGENT_IDEMPOTENCY.delete(key);
           }
           const prior = SUPERAGENT_IDEMPOTENCY.get(idemKey);
           if (prior) {
             if (prior.digest !== digest) { sendJson({ ok: false, error: 'idempotency-conflict' }, 409); return; }
-            sendJson({ ...prior.response, idempotent_replay: true });
+            if (prior.pending) await prior.pending;
+            sendJson({ ...prior.response, idempotent_replay: true }, prior.status);
             return;
           }
-          const keyParts = target.split(':');
-          let sent;
+          if (SUPERAGENT_IDEMPOTENCY.size >= 2000) {
+            const oldest = [...SUPERAGENT_IDEMPOTENCY].find(([, entry]) => !entry.pending);
+            if (!oldest) { sendJson({ ok: false, error: 'send-queue-busy' }, 503); return; }
+            SUPERAGENT_IDEMPOTENCY.delete(oldest[0]);
+          }
+
+          // 同一房间同一键只允许一个在途操作。明确拒绝可重试，传输未知保留至缓存过期。
+          const { promise, resolve } = Promise.withResolvers();
+          const entry = { digest, at: now, pending: promise, status: 200, response: null };
+          SUPERAGENT_IDEMPOTENCY.set(idemKey, entry);
           try {
-            sent = await sendMessagesV2(target, [text], [], null, null);
+            const sent = await sendMessagesV2(target, [text], [], null, null);
+            const receipt = sent.deliveries?.[0];
+            entry.response = {
+              ok: true, room_key: target, room_kind: target.split(':')[0], sent: sent.length,
+              message_id: sent.messageIds?.[0] || null, client_message_id: clientMessageId,
+              delivery: receipt?.status, queue_id: receipt?.queue_id, local_id: receipt?.local_id
+            };
+            try {
+              recordSentMessagesV2(target, sent);
+              const st = getSocialV2State(target);
+              st.lastAiReplyAt = Date.now();
+              idleHeartbeat?.noteAiSent?.(target, Date.now());
+              ownerProactiveRhythm?.noteAiReply?.(target, Date.now(), text);
+              lowPower?.noteActivity?.('ai_reply', Date.now(), target);
+              st.lastActionAt = st.lastAiReplyAt;
+              if (st.wakeConfig) st.wakeConfig.noActionCount = 0;
+              saveSocialV2State();
+              scheduleReplyCheckV2(target);
+            } catch {
+              entry.response.warning = 'post-send-bookkeeping-failed';
+              log('[comm/send] 传输已受理，后续记账失败 ' + target);
+            }
           } catch (error) {
-            sendJson({ ok: false, error: 'send-failed', detail: redactSuperAgentSecrets(error?.message ?? error) }, 502);
-            return;
+            const unknown = error?.deliveryUnknown === true || error?.name === 'TimeoutError' || error?.name === 'AbortError';
+            entry.status = 502;
+            entry.response = { ok: false, error: 'send-failed', client_message_id: clientMessageId,
+              delivery: unknown ? 'unknown' : 'failed', detail: redactSuperAgentSecrets(error?.message ?? error) };
+            if (!unknown) SUPERAGENT_IDEMPOTENCY.delete(idemKey);
+          } finally {
+            entry.at = Date.now();
+            entry.pending = null;
+            resolve();
           }
-          recordSentMessagesV2(target, sent);
-          const st = getSocialV2State(target);
-          st.lastAiReplyAt = Date.now();
-          idleHeartbeat?.noteAiSent?.(target, Date.now());
-          ownerProactiveRhythm?.noteAiReply?.(target, Date.now(), String(text ?? ''));
-          lowPower?.noteActivity?.('ai_reply', Date.now(), target);
-          st.lastActionAt = st.lastAiReplyAt;
-          if (st.wakeConfig) st.wakeConfig.noActionCount = 0;
-          saveSocialV2State();
-          scheduleReplyCheckV2(target);
-          const messageId = Array.isArray(sent.messageIds) && sent.messageIds[0] ? String(sent.messageIds[0]) : '';
-          const response = {
-            ok: true,
-            room_key: target,
-            room_kind: keyParts[0],
-            sent: Array.isArray(sent) ? sent.length : 0,
-            message_id: messageId || null,
-            client_message_id: clientMessageId
-          };
-          SUPERAGENT_IDEMPOTENCY.set(idemKey, { at: now, digest, response });
-          while (SUPERAGENT_IDEMPOTENCY.size > 2000) {
-            const oldest = SUPERAGENT_IDEMPOTENCY.keys().next().value;
-            if (!oldest) break;
-            SUPERAGENT_IDEMPOTENCY.delete(oldest);
-          }
-          sendJson(response);
+          sendJson(entry.response, entry.status);
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/socialV2/unread') {
@@ -25155,7 +25320,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const armed = scheduleSelfWakeTimerV2(key, st.selfWake);
           // W230-D（审计 R5）：排钟成功必须落一行结构化日志（含到点时刻、延时、是否允许睡中）。
           log(`[selfWake:set] ${key} ${delayMin}min 后（at=${new Date(Number(st.selfWake.at)).toISOString()}，allowDuringSleep=${st.selfWake.allowDuringSleep === true}，timer=${armed ? 'armed' : 'not_armed'}）`);
-          sendJson({ ok: true, key, selfWake: st.selfWake, delayMinutes: delayMin });
+          sendJson({ ok: true, key, selfWake: st.selfWake, delayMinutes: delayMin, armed });
           return;
         }
         // ── W233-A：主脑态势感知主动调控（查态 / 调档 / 盯梢任务）。
@@ -25948,7 +26113,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             for (let i = 0; i < messages.length; i++) st.sendTimes.push(now);
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
             const delays = computeGapsV2(messages, 'auto', undefined, undefined, sendCfg);
-            const sentMessages = await sendMessagesV2(key, messages, delays);
+            const sentMessages = await sendMessagesV2(key, messages, delays, null, null, 'send');
             recordSentMessagesV2(key, sentMessages);
             st.lastAiReplyAt = now;
             st.lastActionAt = now;
@@ -25960,7 +26125,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             const burstHint = messages.length >= 3 ? '你已经连发了多条，确认是必要的吗？真人很少一口气补完。' : undefined;
             const spaceWarn = findCjkSpaceWarning(messages);
             const splitWarn = findSplitBoundaryWarning(messages);
-            sendJson({ ok: true, key, sent: sentMessages.length, failed: messages.length - sentMessages.length, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
+            sendJson({ ok: true, key, sent: sentMessages.length, deliveries: sentMessages.deliveries, failed: messages.length - sentMessages.length, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
           } catch (error) {
             if (error?.sent?.length) {
               recordSentMessagesV2(key, error.sent);
@@ -25975,7 +26140,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             }
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
             saveSocialV2State();
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
+            sendJson({ ok: false, error: error?.message ?? String(error), deliveries: error?.deliveries }, 500);
           }
           return;
         }
@@ -26027,7 +26192,11 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           // 面板会话（console:*）：不投递 QQ，逐条落 direct-chat 本地记录 + 同步二代会话状态（进记忆，不出 QQ）。
           if (isConsoleChatKey(key)) {
             if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-            for (const m of messages) appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', m);
+            const saved = appendDirectChatMessages(key, 'assistant', selfNickname || 'VIVIAN', messages);
+            if (saved.length !== messages.length) {
+              sendJson({ ok: false, error: '面板消息未记录', key, sent: 0 }, 503);
+              return;
+            }
             try {
               recordSentMessagesV2(key, messages);
               const stC = getSocialV2State(key);
@@ -26037,7 +26206,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               stC.wakeConfig.noActionCount = 0;
               saveSocialV2State();
             } catch {}
-            sendJson({ ok: true, key, messageId: 'dc-' + Date.now(), sent: messages.length });
+            sendJson({ ok: true, key, messageId: saved.at(-1).id, sent: messages.length });
             return;
           }
           const sendCfgBurst = cfg.socialV2?.send ?? {};
@@ -26215,7 +26384,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             actualReplyToMessageId = resolved.messageId;
           }
           try {
-            const sentMessages = await sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId);
+            const sentMessages = await sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId, 'send');
             recordSentMessagesV2(key, sentMessages);
             st.lastAiReplyAt = now;
             st.lastActionAt = now;
@@ -26229,7 +26398,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             const burstHint = messages.length >= 3 ? '你已经连发了多条，确认是必要的吗？真人很少一口气补完。' : undefined;
             const spaceWarn = findCjkSpaceWarning(messages);
             const splitWarn = findSplitBoundaryWarning(messages);
-            sendJson({ ok: true, key, sent: sentMessages.length, failed: messages.length - sentMessages.length, delays, quoted: quotedInfo, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
+            sendJson({ ok: true, key, sent: sentMessages.length, deliveries: sentMessages.deliveries, failed: messages.length - sentMessages.length, delays, quoted: quotedInfo, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
           } catch (error) {
             if (error?.sent?.length) {
               recordSentMessagesV2(key, error.sent);
@@ -26244,7 +26413,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             }
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
             saveSocialV2State();
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
+            sendJson({ ok: false, error: error?.message ?? String(error), deliveries: error?.deliveries }, 500);
           }
           return;
         }
@@ -26295,7 +26464,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
           // 成员校验是异步的（要问 OneBot）；期间操作者可能切模式/改白名单/开静默。
           // 拍一拍此前完全没有发送守卫，这里补上：真正发之前再确认一次。
-          const sendGuard = captureSendGuard(key);
+          const sendGuard = captureSendGuard(key, 'send');
           try {
             sendGuard();
             if (shouldBlockSilentReply(key)) {
@@ -26602,7 +26771,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (isConsoleChatKey(key)) {
             if (token && !agentTokenOk(key, token)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
             const said = typeof body.text === 'string' && body.text.trim() ? body.text.trim() : '[语音]';
-            appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', said);
+            const saved = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', said);
+            if (!saved) { sendJson({ ok: false, error: '面板消息未记录', key, sent: 0 }, 503); return; }
             try {
               recordSentMessagesV2(key, [said]);
               const stC = getSocialV2State(key);
@@ -26612,7 +26782,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               stC.wakeConfig.noActionCount = 0;
               saveSocialV2State();
             } catch {}
-            sendJson({ ok: true, key, messageId: 'dc-' + Date.now() });
+            sendJson({ ok: true, key, messageId: saved.id });
             return;
           }
           if (currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return; }
@@ -26759,7 +26929,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (isConsoleChatKey(key)) {
             if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
             const stickerLine = `[表情] ${stickerId}`;
-            appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', stickerLine);
+            const saved = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', stickerLine);
+            if (!saved) { sendJson({ ok: false, error: '面板消息未记录', key, sent: 0 }, 503); return; }
             try {
               recordSentMessagesV2(key, [stickerLine]);
               const stC = getSocialV2State(key);
@@ -26769,7 +26940,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               stC.wakeConfig.noActionCount = 0;
               saveSocialV2State();
             } catch {}
-            sendJson({ ok: true, key, messageId: 'dc-' + Date.now() });
+            sendJson({ ok: true, key, messageId: saved.id });
             return;
           }
           if (req.headers['x-agent-token'] && !v2ToolEnabled('sendSticker')) { sendJson({ ok: false, error: '工具未启用：qq_send_sticker' }, 403); return; }
@@ -27703,10 +27874,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const maxLength = Math.max(1, Number(cfg.socialV2?.feedback?.maxLength) || 500);
           const message = truncateText(rawMessage, maxLength);
           appendFeedbackEntry({ id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8), key, level, message, time: new Date().toISOString() });
-          log(`[reserved2] AI 反馈 (${key}) [${level}]: ${message.slice(0, 80)}`);
-          appendActivity(`${key} [reserved2] AI 反馈 [${level}]：${message.slice(0, 80)}`);
+          log(`[reserved2] AI 反馈 (${level}) 长度=${message.length}`);
+          appendActivity(`[reserved2] AI 反馈 [${level}] 长度=${message.length}`);
           if (cfg.socialV2?.feedback?.notifyOwnerOnError && level === 'error' && cfg.ownerQQ) {
-            log(`[reserved2] 错误级反馈，可通知 owner ${cfg.ownerQQ}（当前仅记录日志）`);
+            log('[reserved2] 错误级反馈，可通知 owner（当前仅记录日志）');
           }
           sendJson({ ok: true, key, level, message });
           return;
@@ -29116,7 +29287,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           { const err = sendAuthError(key, token); if (err) { sendJson({ ok: false, error: err }, 403); return; } }
           // 面板会话（console:*）：不走 QQ 发送队列，仅写入 direct-chat 本地流与二代记忆。
           if (isConsoleChatKey(key)) {
-            appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', message);
+            const saved = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', message);
+            if (!saved) { sendJson({ ok: false, error: '面板消息未记录', key, sent: 0 }, 503); return; }
             try {
               recordSentMessagesV2(key, [message]);
               const stC = getSocialV2State(key);
@@ -29126,7 +29298,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               stC.wakeConfig.noActionCount = 0;
               saveSocialV2State();
             } catch {}
-            sendJson({ ok: true, key, sent: 1, failed: 0, messageId: 'dc-' + Date.now() });
+            sendJson({ ok: true, key, sent: 1, failed: 0, messageId: saved.id });
             return;
           }
           const flag = isPrivate ? 'sendPrivate' : (isReply ? 'reply' : 'sendGroup');
@@ -29222,7 +29394,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             }
             st.sendTimes.push(now);
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-            const sentMessages = await sendMessagesV2(key, [message], [], actualReplyToMessageId, atUserId);
+            const sentMessages = await sendMessagesV2(key, [message], [], actualReplyToMessageId, atUserId, 'send');
             recordSentMessagesV2(key, sentMessages);
             st.lastAiReplyAt = now;
             st.lastActionAt = now;
@@ -29231,7 +29403,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             log(`[send] ${url.pathname} ${key}: 成功 ${sentMessages.length}/1 条`);
             appendActivity(`${key} [send] 成功 ${sentMessages.length}/1 条：${message.slice(0, 80)}`);
             if (sentMessages.length > 0) scheduleReplyCheckV2(key);
-            sendJson({ ok: true, key, sent: sentMessages.length, failed: sentMessages.length ? 0 : 1, quoted: quotedInfo });
+            sendJson({ ok: true, key, sent: sentMessages.length, deliveries: sentMessages.deliveries, failed: sentMessages.length ? 0 : 1, quoted: quotedInfo });
           } catch (error) {
             if (error?.sent?.length) {
               recordSentMessagesV2(key, error.sent);
@@ -29246,7 +29418,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             }
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
             saveSocialV2State();
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
+            sendJson({ ok: false, error: error?.message ?? String(error), deliveries: error?.deliveries }, 500);
           }
           return;
         }
@@ -29278,6 +29450,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           delete state.sessionPolicies[key];
           removeReverse(oldSessionId, key);
           collectors.delete(oldSessionId);
+          forgetSessionTurns(oldSessionId);
           sendToolSucceededSessions.delete(oldSessionId);
           pendingSendToolCalls.delete(oldSessionId);
           v2TurnStartAt.delete(oldSessionId);
@@ -29289,7 +29462,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             cancelPendingEntry(pe).catch(() => {});
           }
           pending.delete(key);
-          queued.delete(key);
+          forgetQueued(key);
           queuedHintAt.delete(key);
           sessionPromises.delete(key);
           drainPromptQueue(key, '会话已重置');
@@ -29353,6 +29526,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           }
           pending.clear();
           queued.clear();
+          queueRetryAfter.clear();
+          queueRetries.clear();
           queuedHintAt.clear();
           sessionPromises.clear();
           drainAllPromptQueues('工作区已清空');
@@ -29379,6 +29554,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           state.sessionPolicies = {};
           reverse.clear();
           collectors.clear();
+          turnRequestQueue.clear();
+          turnContextByTurnId.clear();
+          activeTurnContextBySid.clear();
+          persistActiveTurnContextSnapshot();
           sendToolSucceededSessions.clear();
           pendingSendToolCalls.clear();
           v2TurnStartAt.clear();
@@ -29595,10 +29774,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
                 text: evt.text,
                 time: evt.receivedAt,
                 extras: { sender: evt.senderName || evt.senderId, name: evt.conversationKey || evt.senderName, content: evt.text }
-              }), { cfg, deliverPromptNow })
+              }), { cfg, deliverPromptNow: enqueuePrompt })
             };
           } else {
-            result = handleCommInboundEvent(evt, { cfg, deliverPromptNow });
+            result = handleCommInboundEvent(evt, { cfg, deliverPromptNow: enqueuePrompt });
           }
           sendJson({ ok: true, accepted: true, eventId: evt.eventId, channel: evt.channel, ...result });
           return;
@@ -30424,14 +30603,14 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   // 内联表情后台补发（fire-and-forget）：只允许在 sendChain 之外调用。
   // sendStickerV2 内部会把自己追加进 sendChain 并 await 自己的结果；
   // 若从链任务里调用，就是"链在等链"——自锁。单张失败只记日志，不影响已发出的文字。
-  function fireInlineStickers(chatKey, names) {
+  function fireInlineStickers(chatKey, names, sendGuard) {
     const list = Array.isArray(names) ? names.filter(Boolean) : [];
     if (list.length === 0) return;
     ;(async () => {
       for (let i = 0; i < list.length; i++) {
         const name = list[i];
         try {
-          await sendStickerV2(chatKey, name);
+          await sendStickerV2(chatKey, name, { sendGuard });
         } catch (error) {
           log(`[sticker] 内联表情「${name}」发送失败：${error?.message ?? error}`);
         }
@@ -30440,7 +30619,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     })().catch((error) => log(`[sticker] 内联表情后台补发出错：${error?.message ?? error}`));
   }
 
-  function sendToQQ(key, msg) {
+  function sendToQQ(key, msg, gateKind = null) {
     // W96-2B：共享主脑的回发裁决。console 认领中或命中防泄漏路由时，绝不落入 QQ 发送路径。
     if (aliasEnabled() && !isConsoleChatKey(key)) {
       const sid = state.sessions[key];
@@ -30465,8 +30644,9 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     // 面板会话（console:*）：没有 QQ 收件人，直接落本地 direct-chat，不碰 OneBot。
     // 返回已完成的 Promise，保持调用方 `await sendToQQ(...)` 的语义不变。
     if (isConsoleChatKey(key)) {
-      appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', msg);
-      lastSendFailed.delete(key);
+      const saved = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', msg);
+      if (saved) lastSendFailed.delete(key);
+      else lastSendFailed.set(key, true);
       return Promise.resolve();
     }
     // 租约门禁（2026-11-05）：待机端任何路径都不许把字发到 QQ（含审批回执、超时提示、
@@ -30483,7 +30663,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       lastSendFailed.set(key, true);
       return sendChain;
     }
-    const assertSendAllowed = captureSendGuard(key);
+    const assertSendAllowed = captureSendGuard(key, gateKind);
     const safeMsg = redactKnownTokensOnly(msg);
     // 内联表情标记：必须赶在 splitForQQ 之前拆 —— 否则 4000 字切片可能把 <sticker:…> 切成两半。
     const { text: bodyText, names: inlineStickers } = extractStickerTags(safeMsg);
@@ -30541,7 +30721,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     // 内联表情：文字已经入链，表情转后台补发，**不阻塞 sendToQQ 的返回**。
     // 本调用点是函数体顶层、不在任何 sendChain 任务内 —— sendStickerV2 会往 sendChain
     // 追加任务并 await 自己的结果，放进链回调里就会自己等自己（自锁）。
-    fireInlineStickers(key, inlineStickers);
+    fireInlineStickers(key, inlineStickers, assertSendAllowed);
     return sendChain;
   }
 
@@ -30757,7 +30937,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     let sent = 0;
     const sentMessages = [];
     for (const message of plan.messages) {
-      await sendToQQ(key, message);
+      await sendToQQ(key, message, 'send');
       // 发送失败（熔断打开 / 网关报错 / 守卫拦下）就别继续刷后面的行：一次失败往往意味着
       // 后面全都会失败，硬发只会把熔断失败计数堆得更高。
       if (!lastSendSucceeded(key)) {
@@ -30951,7 +31131,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       lastSendFailed.set(key, true);
       return Promise.resolve([]);
     }
-    const assertSendAllowed = captureSendGuard(key);
+    const assertSendAllowed = captureSendGuard(key, 'send');
     const [kind, id] = key.split(':');
     let min, max, longProb = 0, longMin = 0, longMax = 0;
     if (typeof socialCfgOrMin === 'object' && socialCfgOrMin !== null) {
@@ -31007,12 +31187,12 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     // 内联表情：整批文字已入链，表情转后台补发，**不阻塞 sendBurstToQQ 的返回**。
     // 本调用点在函数体顶层、不在任何 sendChain 任务内 —— sendStickerV2 会往 sendChain
     // 追加任务并 await 自己的结果，放进链回调里就会自己等自己（自锁）。
-    fireInlineStickers(key, pendingStickers);
+    fireInlineStickers(key, pendingStickers, assertSendAllowed);
     return textSent;
   }
 
 
-  async function onebotSend(kind, id, message, replyToMessageId, atUserId = null) {
+  async function onebotSend(kind, id, message, replyToMessageId, atUserId, assertSendAllowed) {
     // 熔断中：直接失败，不构造请求（qq_send_message / qq_reply / qq_send_burst 共用此路径）。
     if (breakerOpen()) {
       logBreakerSkip();
@@ -31033,25 +31213,9 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     const rawMessage = String(message ?? '');
     // 内联表情标记：文字照常发，表情等文字发完后对同一 kind/id 补发。
     const { text: inlineText, names: inlineStickerNames } = extractStickerTags(rawMessage);
-    const hasKnownToken = [...KNOWN_AGENT_TOKENS].some((t) => t && rawMessage.includes(t));
-    if (hasKnownToken) {
-      log(`发送内容包含会话令牌，已阻止发送 (${kind}:${id})`);
-      throw new Error('发送内容包含会话令牌，已阻止发送');
-    }
-    try {
-      const auditRes = await bridgeSafetySupervisor.audit({
-        kind: 'outbound',
-        sessionKey: `${kind}:${id}`,
-        channel: kind === 'private' ? 'private' : 'group',
-        text: inlineText,
-      });
-      if (auditRes?.evalResult?.decision === 'block') {
-        log(`[safety-supervisor] 已拦截出站 (${kind}:${id}): ${auditRes.evalResult.reasons.join(', ')}`);
-        throw new Error(`安全监管拦截出站内容: ${auditRes.evalResult.reasons.join(', ')}`);
-      }
-    } catch (safetyErr) {
-      if (String(safetyErr?.message || '').startsWith('安全监管拦截')) throw safetyErr;
-    }
+    await auditTextDeliveryV2(kind, id, rawMessage, inlineText);
+    // Safety auditing can await external work. Recheck before either transport.
+    assertSendAllowed();
     // 安卓端没有 SnowLuma：把纯文本交给手机上的 AutoX 代发（队列由 android-qq.js 维护）。
     // 引用 / @ 无法用无障碍表达，这里显式降级并记日志，不静默丢弃。
     if (androidQqRef?.enabled) {
@@ -31085,19 +31249,43 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       });
     } catch (error) {
       noteBreakerFailure();
-      throw error;
+      throw Object.assign(new Error(String(error?.message ?? error), { cause: error }), { deliveryUnknown: true });
     }
-    const body = await res.json().catch(() => ({}));
+    const body = (await res.json().catch(() => null)) ?? {};
     if (!res.ok || body.status !== 'ok' || body.retcode !== 0) {
       noteBreakerFailure();
       const hint = res.status === 426 ? '（HTTP 426：snowluma.httpUrl 可能指向了 WebSocket 端口，请检查 config.json 的 snowluma.httpUrl 是否为 OneBot HTTP API 地址）' : '';
-      throw new Error(`OneBot ${action} 失败: ${body.wording || body.retcode || res.status}${hint}`);
+      const err = new Error(`OneBot ${action} 失败: ${body.wording || body.retcode || res.status}${hint}`);
+      err.deliveryUnknown = res.status >= 500 || (res.ok && !Number.isInteger(body.retcode));
+      throw err;
     }
     noteBreakerSuccess();
     // 内联表情：文字气泡已发出，表情转后台补发（不 await）。整串表情含 sleep + 网络请求，
     // 在这里 await 会把 MCP 工具调用拖过超时阈值：调用方报"发送失败"，其实文字已经出去了。
-    fireInlineStickers(kind + ':' + id, inlineStickerNames);
+    fireInlineStickers(kind + ':' + id, inlineStickerNames, assertSendAllowed);
     return body.data;
+  }
+
+  async function auditTextDeliveryV2(kind, id, rawMessage, inlineText) {
+    const hasKnownToken = [...KNOWN_AGENT_TOKENS].some((t) => t && rawMessage.includes(t));
+    if (hasKnownToken) {
+      log(`发送内容包含会话令牌，已阻止发送 (${kind}:${id})`);
+      throw new Error('发送内容包含会话令牌，已阻止发送');
+    }
+    try {
+      const auditRes = await bridgeSafetySupervisor.audit({
+        kind: 'outbound',
+        sessionKey: `${kind}:${id}`,
+        channel: kind,
+        text: inlineText,
+      });
+      if (auditRes?.evalResult?.decision === 'block') {
+        log(`[safety-supervisor] 已拦截出站 (${kind}:${id}): ${auditRes.evalResult.reasons.join(', ')}`);
+        throw new Error(`安全监管拦截出站内容: ${auditRes.evalResult.reasons.join(', ')}`);
+      }
+    } catch (safetyErr) {
+      if (String(safetyErr?.message || '').startsWith('安全监管拦截')) throw safetyErr;
+    }
   }
 
   // ── 图片/表情字节解析（供一代自动内联与二代按需工具） ────────────────────
@@ -32178,18 +32366,23 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     return delays;
   }
 
-  function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null) {
-    // 熔断中：整条队列不入队，直接以「发不出去」返回（调用方按失败回滚额度）。
-    if (breakerOpen()) {
+  function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null, gateKind = null) {
+    const [kind, id] = key.split(':');
+    const local = kind === 'console' && isConsoleChatKey(key);
+    if (!local && (!/^(?:private|group):\d+$/.test(key) || !Number.isSafeInteger(Number(id)) || Number(id) < 1)) {
+      return Promise.reject(new Error('无效的 QQ 收件人'));
+    }
+    // 熔断只约束 QQ 传输。面板回发保留租约、会话和内容检查。
+    if (!local && breakerOpen()) {
       logBreakerSkip();
       const err = new Error('⛔ 熔断中，暂停发送');
       err.sent = [];
       return Promise.reject(err);
     }
-    const assertSendAllowed = captureSendGuard(key);
-    const [kind, id] = key.split(':');
+    const assertSendAllowed = captureSendGuard(key, gateKind);
     const sent = [];
     const sentIds = [];
+    const deliveries = [];
     const failed = [];
     for (let i = 0; i < messages.length; i++) {
       const msg = messages[i];
@@ -32198,15 +32391,31 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       sendChain = sendChain
         .then(async () => {
           assertSendAllowed();
-          const sendRes = await onebotSend(kind, id, msg, useReply, useAt);
+          if (local) {
+            const text = String(msg ?? '');
+            await auditTextDeliveryV2(kind, id, text, text);
+            assertSendAllowed();
+            const item = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', text);
+            if (!item) throw Error('面板消息未记录');
+            sent.push(msg);
+            sentIds.push(null);
+            deliveries.push({ index: i, status: 'local', local_id: item.id });
+            return;
+          }
+          const sendRes = await onebotSend(kind, id, msg, useReply, useAt, assertSendAllowed);
           sent.push(msg);
           // 2026-11-06：记下真实 message_id —— 撤回只能靠它。
           // 注意：安卓出站路径返回的是 outbox 队列号（queued:true），不是 QQ 消息 id，那种情况记 null。
-          sentIds.push(sendRes && sendRes.queued ? null : (sendRes && sendRes.message_id != null ? String(sendRes.message_id) : null));
+          const messageId = sendRes?.message_id != null ? String(sendRes.message_id) : null;
+          sentIds.push(sendRes?.queued ? null : messageId);
+          deliveries.push(sendRes?.queued
+            ? { index: i, status: 'queued', queue_id: messageId }
+            : { index: i, status: 'sent', message_id: messageId });
         })
         .catch((error) => {
           log(`QQ 发送失败 (${key}):`, error?.message ?? error);
           failed.push(error);
+          deliveries.push({ index: i, status: error?.deliveryUnknown ? 'unknown' : 'failed' });
         });
       if (i < delays.length) {
         const d = delays[i];
@@ -32217,8 +32426,12 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       if (failed.length > 0) {
         const err = new Error(`QQ 发送失败 ${failed.length}/${messages.length} 条：${failed[0]?.message ?? '未知错误'}`);
         err.sent = sent.slice();
+        if (sentIds.some(Boolean)) err.sent.messageIds = sentIds;
+        err.deliveries = deliveries;
+        err.deliveryUnknown = failed.some(e => e?.deliveryUnknown);
         throw err;
       }
+      Object.defineProperty(sent, 'deliveries', { value: deliveries });
       if (sentIds.some((x) => x)) sent.messageIds = sentIds;
       return sent;
     });
@@ -32238,15 +32451,15 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     // 外发拦截词表（字符匹配）
     const blocked = isOutboundFilterExemptKey(key, cfg?.ownerQQ) ? null : outboundBlockReason(clean);
     if (blocked) {
-      log(`[tts-degraded] 文字被外发闸拦住：${clean.slice(0, 20)} ← ${blocked} (${key})`);
-      appendActivity(`${key} [tts-degraded] 外发闸拦住：${blocked}`);
+      log(`[tts-degraded] 文字被外发闸拦住 长度=${clean.length}`);
+      appendActivity(`[tts-degraded] 外发闸拦住 长度=${clean.length}`);
       return { ok: false, reason: 'outbound', error: blocked };
     }
     // 收件人闸（整句判一次）
     const rcpt = await recipientCheckOutbound(clean, key);
     if (rcpt.blocked) {
-      log(`[tts-degraded] 判为内心话，未降级发送：${clean.slice(0, 20)} ← ${rcpt.why} (${key})`);
-      appendActivity(`${key} [tts-degraded] 收件人闸：${rcpt.why}`);
+      log(`[tts-degraded] 判为内心话，未降级发送 长度=${clean.length}`);
+      appendActivity(`[tts-degraded] 收件人闸 长度=${clean.length}`);
       return { ok: false, reason: 'recipient', error: rcpt.why };
     }
     // 频次预占（与 send-message 同口径）
@@ -32264,7 +32477,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
     let sent;
     try {
-      sent = await sendMessagesV2(key, [clean], [], null, null);
+      sent = await sendMessagesV2(key, [clean], [], null, null, 'send');
     } catch (error) {
       const idx = st.sendTimes.indexOf(now);
       if (idx >= 0) st.sendTimes.splice(idx, 1);
@@ -35419,10 +35632,25 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   }
 
   // 入队校验无法约束排队等待期间的权限变化，每条消息临近实际发送时再次校验。
-  function captureSendGuard(key) {
+  function captureLeaseGuard() {
+    const generation = leaseRuntime.generation;
+    return () => {
+      if (!isActiveRole() || generation !== leaseRuntime.generation) {
+        throw Object.assign(new Error('发送已取消：待机或角色已变化'), { statusCode: 409 });
+      }
+    };
+  }
+
+  function captureSendGuard(key, gateKind = null) {
+    const checkLease = captureLeaseGuard();
     const policy = sessionPolicy(key);
     const sessionId = state.sessions[key];
     return () => {
+      checkLease();
+      if (gateKind) {
+        const gate = gateCheck(gateKind, cfg.socialV2?.actionGate);
+        if (!gate.allowed) throw Object.assign(new Error(gate.reason), { statusCode: 403 });
+      }
       if (!isSessionAllowedInCurrentMode(key) || policy !== sessionPolicy(key)
           || (sessionId && state.sessions[key] !== sessionId)) {
         throw new Error('发送已取消：会话、模式或白名单已变化');
@@ -36153,7 +36381,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             const models = Array.isArray(br.lmcModels) && br.lmcModels.length ? br.lmcModels[0] : '—';
             return {
               handled: true,
-              reply: `当前脑路由：${br.state}（effective=${br.effective}, tier=${br.tier || '—'}, 主模型=${models}, 独立小脑=${br.standalonePort || '—'}）\n用法：/route cloud | /route lmc | /route split（或直接 /cloud /local /split）`,
+              reply: (br.transition && br.transition.phase !== 'confirmed' ? `目标 ${br.transition.target} 尚未确认（${br.lastError || br.transition.phase}）。上次记录如下。\n` : '') + `当前脑路由：${br.state}（effective=${br.effective}, tier=${br.tier || '—'}, 主模型=${models}, 独立小脑=${br.standalonePort || '—'}）\n用法：/route cloud | /route lmc | /route split（或直接 /cloud /local /split）`,
             };
           } catch (err) {
             return { handled: true, reply: `查询脑路由异常：${err?.message ?? err}` };
@@ -36341,6 +36569,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       delete state.sessionPolicies[key];
       removeReverse(old, key);
       collectors.delete(old);
+      forgetSessionTurns(old);
       sendToolSucceededSessions.delete(old);
       pendingSendToolCalls.delete(old);
       v2TurnStartAt.delete(old);
@@ -36354,7 +36583,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
         cancelPendingEntry(pe).catch(() => {});
       }
       pending.delete(key);
-      queued.delete(key);
+      forgetQueued(key);
       queuedHintAt.delete(key);
       sessionPromises.delete(key);
       drainPromptQueue(key, '会话已重置');
@@ -37638,7 +37867,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   function normalizeSelfWakeV2(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const at = Number(raw.at);
-    if (!Number.isFinite(at) || at <= 0) return null;
+    if (!Number.isFinite(at) || at <= 0 || at > 8.64e15) return null;
     return {
       id: String(raw.id ?? '').slice(0, 32) || crypto.randomBytes(8).toString('hex'),
       at,
@@ -38136,10 +38365,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     return out;
   }
 
-  function saveSocialV2State() {
+  function saveSocialV2State(conversations = socialV2.conversations) {
     // 单写者：待机端一行都不落盘。它这份 state 不会被 active 使用，写了也只是
     // 让「下次切换后新主用的是旧记忆」这件事更难发现。
-    if (!stateWriteAllowed('social-v2.json（二代状态）')) return;
+    if (!stateWriteAllowed('social-v2.json（二代状态）')) return false;
     try {
       const obj = {
         paused: socialV2.paused,
@@ -38160,7 +38389,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           epoch: currentAwarenessGearEpoch,
         },
       };
-      for (const [key, st] of socialV2.conversations) {
+      for (const [key, st] of conversations) {
         obj.conversations[key] = {
           wakeConfig: st.wakeConfig,
           recentMessages: st.recentMessages.slice(-200),
@@ -38251,9 +38480,11 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           friendDayTotal: Math.max(0, Number(socialV2.moodGlobal.friendDayTotal) || 0)
         }
         : null;
-      atomicWriteJson(SOCIAL_V2_FILE, obj);
+      atomicWriteJson(SOCIAL_V2_FILE, obj, 0);
+      return true;
     } catch (error) {
       log('保存 socialV2 状态失败:', error?.message ?? error);
+      return false;
     }
   }
 
@@ -39226,7 +39457,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     return before - st.activeTopics.length;
   }
 
-  function appendMemoryV2(st, category, content, extra = {}) {
+  function appendMemoryV2(st, category, content, extra = {}, persist = true) {
     if (!st) return;
     const text = redactKnownTokensOnly(String(content ?? '')).trim();
     const cat = String(category || '').trim();
@@ -39310,7 +39541,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
         }
       }
     }
-    saveSocialV2State();
+    if (persist) saveSocialV2State();
   }
 
   /**
@@ -39418,14 +39649,20 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   convergeSuperAgentTeamV2();
   // W230-D（R1）：重启后把存活的 selfWake 重新排钟 —— 之前只有注释声称会重排，定时器实际全丢。
   // 纯判定在 low-power.mjs 的 decideSelfWakeBootAction（可单测），这里只负责写回与排钟。
-  (function restoreSelfWakesOnBootV2() {
-    if (cfg.socialV2?.enabled === false || socialV2.paused) return;
-    if (currentMode !== 'reserved2') return;
+  function canRunSelfWakesV2() {
+    return dshReady && dshMuxReady && isActiveRole() && currentMode === 'reserved2'
+      && cfg.socialV2?.enabled !== false && !socialV2.paused;
+  }
+
+  function restoreSelfWakesOnBootV2() {
+    if (!canRunSelfWakesV2()) return;
     const nowMs = Date.now();
     let dirty = false;
     for (const [key, st] of socialV2.conversations) {
+      if (st?.selfWakeTimer || !isSessionAllowedInCurrentMode(key)) continue;
       const sw = normalizeSelfWakeV2(st?.selfWake);
       if (!sw) continue;
+      st.selfWake = sw;
       const plan = decideSelfWakeBootAction({ at: sw.at, now: nowMs });
       if (plan.action === 'reschedule') {
         log(`[selfWake:boot] ${key} 重排（还有 ${Math.round(plan.delayMs / 1000)}s，at=${new Date(Number(sw.at)).toISOString()}）`);
@@ -39439,15 +39676,11 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
         log(`[selfWake:boot] ${key} 过期 ${Math.round(plan.staleMs / 60000)}min（>30min），作废`);
       }
       if (plan.action === 'reschedule' || plan.action === 'late_fire') {
-        if (!scheduleSelfWakeTimerV2(key, st.selfWake)) {
-          log(`[selfWake:boot] ${key} 排钟失败（at 无效或已过期），清空`);
-          st.selfWake = null;
-          dirty = true;
-        }
+        scheduleSelfWakeTimerV2(key, st.selfWake);
       }
     }
     if (dirty) saveSocialV2State();
-  })();
+  }
   // W12：崩在半路的那一轮**绝不重放**。st.inFlightAutonomousTurn 是上次进程留给自己的便条：
   // 「我投出去了一轮自主唤醒，没等到收尾」。重启时看到它就说明结局未知 ——
   // 记一条 uncertain 经历，然后清掉；不重发、不重放、不替她补一句（那会是凭空多出来的话）。
@@ -39648,10 +39881,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     social.silentTurns.clear();
     social.exitingSessions.clear();
     // 拒绝仍在排队中的 prompt，避免调用方 await 永远挂起
-    for (const [, entry] of promptQueues) {
-      for (const item of entry.queue) item.reject(new Error('模式切换，已取消排队中的投递'));
-    }
-    promptQueues.clear();
+    drainAllPromptQueues('模式切换，已取消排队中的投递');
   }
 
   function leaveActive(key) {
@@ -39724,7 +39954,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     return p;
   }
 
-  // 实际的 DSH prompt 投递（不再直接对外暴露，统一走 promptQueues 串行队列）。
+  // 实际的 DSH prompt 投递（不再直接对外暴露，统一走 promptScheduler 串行队列）。
   // ── W97：两阶段回合登记 ────────────────────────────────────────────────
   function classifyTurnKindV2({ originKey, consoleTurn = false, delegateRelay = false }) {
     const classify = groupRelayHelper('classifyTurnRequest');
@@ -39775,7 +40005,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       if (ctx.requestId === requestId) turnContextByTurnId.delete(turnKey);
     }
   }
-  function bindTurnContextById(sessionId, turnId, req) {
+  function bindTurnContextById(sessionId, turnId, req, started = false) {
     if (turnId == null) return;
     const queue = turnRequestQueue.get(sessionId);
     if (queue) {
@@ -39792,34 +40022,65 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       finishedRooms: new Set(),
       spawnedSubagents: []
     };
+    ctx.muxStarted = started;
     turnContextByTurnId.set(`${sessionId}:${turnId}`, ctx);
-    activeTurnContextBySid.set(sessionId, ctx);
-    persistActiveTurnContextSnapshot();
+    // RPC 受理不等于已开始。后续排队回合必须等自己的 start 才能替换活动指针。
+    if (started || !activeTurnContextBySid.has(sessionId)) {
+      activeTurnContextBySid.set(sessionId, ctx);
+      persistActiveTurnContextSnapshot();
+    }
     return ctx;
   }
   function bindTurnContextOnStart(sessionId, turnId) {
     if (turnId == null) return;
     const existing = turnContextByTurnId.get(`${sessionId}:${turnId}`);
-    if (existing) return existing;
+    if (existing) {
+      if (!existing.muxStarted || !activeTurnContextBySid.has(sessionId)) {
+        existing.muxStarted = true;
+        activeTurnContextBySid.set(sessionId, existing);
+        persistActiveTurnContextSnapshot();
+      }
+      return existing;
+    }
     const queue = turnRequestQueue.get(sessionId);
     const req = queue && queue.length ? queue.shift() : null;
     if (!req) return null;
     if (queue && queue.length === 0) turnRequestQueue.delete(sessionId);
-    const ctx = bindTurnContextById(sessionId, turnId, req);
+    const ctx = bindTurnContextById(sessionId, turnId, req, true);
     log(`[turn-routing] ${sessionId} turn ${turnId} ← ${req.kind} ${req.originKey}（${req.requestId}）`);
     return ctx;
   }
   function resolveActiveTurnContext(sessionId, turnId) {
-    if (turnId != null) {
-      const exact = turnContextByTurnId.get(`${sessionId}:${turnId}`);
-      if (exact) return exact;
-    }
+    if (turnId != null) return turnContextByTurnId.get(`${sessionId}:${turnId}`) || null;
     return activeTurnContextBySid.get(sessionId) || null;
   }
   function clearTurnContext(sessionId, turnId) {
-    if (turnId != null) turnContextByTurnId.delete(`${sessionId}:${turnId}`);
-    activeTurnContextBySid.delete(sessionId);
-    persistActiveTurnContextSnapshot();
+    if (turnId == null) return;
+    const exact = resolveActiveTurnContext(sessionId, turnId);
+    turnContextByTurnId.delete(`${sessionId}:${turnId}`);
+    const calls = toolCallNames.get(sessionId);
+    for (const [id, call] of calls ?? []) {
+      if (call.turnId != null && String(call.turnId) === String(turnId)) calls.delete(id);
+    }
+    if (calls && !calls.size) toolCallNames.delete(sessionId);
+    if (exact && activeTurnContextBySid.get(sessionId) === exact) {
+      activeTurnContextBySid.delete(sessionId);
+      persistActiveTurnContextSnapshot();
+    }
+  }
+  function forgetSessionTurns(sessionId) {
+    turnRequestQueue.delete(sessionId);
+    for (const [key, ctx] of turnContextByTurnId) {
+      if (ctx.sessionId === sessionId) turnContextByTurnId.delete(key);
+    }
+    if (activeTurnContextBySid.delete(sessionId)) persistActiveTurnContextSnapshot();
+  }
+  function clearTurnMarkers(sessionId) {
+    v2TurnStartAt.delete(sessionId);
+    turnLeaseNoted.delete(sessionId);
+    sendToolSucceededSessions.delete(sessionId);
+    pendingSendToolCalls.delete(sessionId);
+    if (!collectors.has(sessionId)) toolCallNames.delete(sessionId);
   }
   function isCurrentRoutedSession(key, sessionId) {
     if (isCurrentSession(key, sessionId)) return true;
@@ -40015,7 +40276,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       return { ok: true, skipped: true };
     };
     if (wakeBlocked()) return skipWake();
-    if (!dshReady) {
+    const offlineCanceled = () => opts.offlineItem && queued.get(key)?.[0] !== opts.offlineItem;
+    if (offlineCanceled()) return { ok: true, skipped: true, canceled: true };
+    if (!dshReady || api.muxQueueStats().overloaded) {
+      if (opts.offlineItem) return { ok: true, deferred: true };
       const items = queued.get(key) ?? [];
       if (items.length >= QUEUE_MAX) {
         items.shift();
@@ -40036,6 +40300,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     } catch (error) {
       log(`[wake] ${key} 建会话失败：${error?.message ?? error}`);
       if (String(error?.message ?? error).includes('会话创建期间已重置')) {
+        if (opts.offlineItem) return { ok: false, error: '会话创建期间已重置' };
         enqueueForRetry(key, promptText, opts);
         return { ok: true, retried: true };
       }
@@ -40182,6 +40447,9 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       ? `${companionNoteWithWatchTimeline(stateKey)}\n\n${withSlangContext(promptText, slangOpts)}`
       : `${noScreenNote}${withSlangContext(promptText, slangOpts)}`;
     let content = [{ type: 'text', text: headText }, ...mediaParts, ...screenParts];
+    if (!isActiveRole()) return { ok: true, skipped: true, standby: true };
+    if (offlineCanceled()) return { ok: true, skipped: true, canceled: true };
+    if (wakeBlocked()) return skipWake();
     // 媒体解析成功后再标记退场，避免解析异常时残留退场标记。
     if (!isCurrentSession(routedKey, sessionId)) throw new Error('投递前会话已重置或权限已变化');
     if (opts.farewell) social.exitingSessions.add(sessionId);
@@ -40214,6 +40482,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       if (autonomousTurn) markAutonomousTurnEndV2(key, sessionId);
       throw error;
     }
+    if (accepted.result.ok && typeof opts.onPromptAccepted === 'function') opts.onPromptAccepted();
     if (accepted.result.ok && opts.wakeReason) {
       // 只有真正投递成功才提交「首轮内容已发」 —— 被拒/异常时保持未发，重试那一发仍是全量。
       if (wakeSnapshot) planPromptDelta(sessionId, { snapshotGuide: true });
@@ -40231,7 +40500,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     }
     if (accepted.result.value?.turn != null) {
       const turnKey = `${sessionId}:${accepted.result.value.turn}`;
-      if (!turnContextByTurnId.has(turnKey)) bindTurnContextById(sessionId, accepted.result.value.turn, turnReq);
+      // RPC 回包可能比 start/end 对更晚，已消费的登记不能再被旧回包复活。
+      if (!turnContextByTurnId.has(turnKey) && turnRequestQueue.get(sessionId)?.includes(turnReq)) {
+        bindTurnContextById(sessionId, accepted.result.value.turn, turnReq);
+      }
     }
     if (wakeSnapshot && isCurrentSession(routedKey, sessionId)
         && socialV2.conversations.get(canonicalV2Key(stateKey)) === wakeState
@@ -40313,58 +40585,18 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     return r === 'direct_chat' || r === 'private' || r === 'atMention' || r === 'nameMention' || r === 'reply' || r === 'poke';
   }
 
-  function deliverPrompt(key, promptText, opts = {}) {
-    return new Promise((resolve, reject) => {
-      const queueKey = promptQueueKey(key);
-      let entry = promptQueues.get(queueKey);
-      if (!entry) {
-        entry = { queue: [], running: false, activeOriginKey: '', activeWakeReason: '' };
-        promptQueues.set(queueKey, entry);
-      }
-      const queuedOpts = { ...opts, originKey: key };
-      if (opts.wakeReason) {
-        // 入队快照真人消息水位：投递前若水位被新消息顶高，低优轮次作废（beforeRun 闸）。
-        const queuedSt = socialV2.conversations.get(canonicalV2Key(key));
-        queuedOpts.enqueuedIncomingAt = Number(queuedSt?.lastIncomingAt || 0);
-      }
-      const item = { promptText, opts: queuedOpts, resolve, reject };
-      // 高优唤醒（@Vivian / 私聊 / 直连）插队到低优/无关群收尾任务之前，避免跨群队头长阻塞
-      if (isPriorityPromptOpts(queuedOpts) && entry.queue.length > 0) {
-        const insertIdx = entry.queue.findIndex((qItem) => !isPriorityPromptOpts(qItem?.opts));
-        if (insertIdx >= 0) entry.queue.splice(insertIdx, 0, item);
-        else entry.queue.push(item);
-      } else {
-        entry.queue.push(item);
-      }
-      processPromptQueue(queueKey);
-    });
+  // 只让已获受理的提示进入串行队列。高优仍按先后排在普通请求之前。
+  function enqueuePrompt(key, promptText, opts = {}) {
+    const queuedOpts = { ...opts, originKey: key };
+    if (opts.wakeReason) {
+      const queuedSt = socialV2.conversations.get(canonicalV2Key(key));
+      queuedOpts.enqueuedIncomingAt = Number(queuedSt?.lastIncomingAt || 0);
+    }
+    return promptScheduler.enqueue(promptQueueKey(key), promptText, queuedOpts);
   }
 
-  async function processPromptQueue(queueKey) {
-    const entry = promptQueues.get(queueKey);
-    if (!entry || entry.running) return;
-    const item = entry.queue.shift();
-    if (!item) {
-      if (entry.queue.length === 0) promptQueues.delete(queueKey);
-      return;
-    }
-    entry.running = true;
-    entry.activeOriginKey = String(item.opts?.originKey || queueKey);
-    entry.activeWakeReason = String(item.opts?.wakeReason || '');
-    try {
-      const result = await deliverPromptNow(item.opts?.originKey || queueKey, item.promptText, item.opts);
-      item.resolve(result);
-    } catch (error) {
-      item.reject(error);
-    } finally {
-      entry.running = false;
-      entry.activeOriginKey = '';
-      entry.activeWakeReason = '';
-      if (promptQueues.get(queueKey) === entry) {
-        if (entry.queue.length) processPromptQueue(queueKey);
-        else promptQueues.delete(queueKey);
-      }
-    }
+  async function deliverPrompt(key, promptText, opts = {}) {
+    return enqueuePrompt(key, promptText, opts);
   }
 
   // ── console 直通通道（2026-11-11 · 阶段 1）─────────────────────────────────
@@ -41123,8 +41355,9 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     return lines.join('\n');
   }
 
-  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], link = null, forwardPreview = '') {
+  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], link = null, forwardPreview = '', sourceAccountId = '') {
     const st = getSocialV2State(key);
+    if (alreadyReceivedV2(st, messageId, sourceAccountId)) return false;
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
     const unreadLimit = unreadLimitV2();
     // 存储层的归一化**不能只留 kind/file/url/faceId**：reserved2 的图片/表情工具
@@ -41204,6 +41437,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     const msg = {
       seq: (st.lastUnreadSeq || 0) + 1,
       messageId: messageId != null ? String(messageId) : null,
+      ...(sourceAccountId ? { sourceAccountId } : {}),
       sender,
       userId: userId != null ? String(userId) : null,
       text: cardLink ? cardText(textContent) : truncateText(String(textContent), 200),
@@ -41265,6 +41499,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     saveSocialV2State();
     void publishSuperagentEvent(key, msg).catch((err) =>
       console.warn('[spine] superagent publish degraded:', err?.message ?? err));
+    return true;
   }
 
   // 二代拍一拍事件写入最近/未读消息流，让 AI 能看到“谁拍了拍谁/拍了拍我”。
@@ -41997,30 +42232,36 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
         reason: decision.reason,
         at: Date.now()
       });
-    // 1) 长期记忆（同一份存储：activeTopics，下次唤醒会出现在【进行中的话题】里）
-    //    替换语义：先删掉所有旧交接，再写新的 ⇒ 记忆里最多 1 条（否则会堆积、淹没 persona）。
-    dropHandoffTopicsV2(st);
-    appendMemoryV2(st, 'activeTopic', handoff.memory);
-    // 2) 交接块交给下一次唤醒 prompt
-    st.rotationHandoff = { text: handoff.text, at: Date.now(), from: oldSession };
-    // 3) 计数清零必须在 retireSession 之前/之后都行，但必须在**保存之前**
-    if (aggregated) resetAggregatedRotationCounters(memberEntries);
-    else resetRotationCounters(st);
-    for (const member of rotationMembers) {
-      if (member === key) continue;
-      const mst = socialV2.conversations.get(member);
-      if (!mst) continue;
-      dropHandoffTopicsV2(mst);
-      appendMemoryV2(mst, 'activeTopic', handoff.memory);
-      mst.rotationHandoff = { text: handoff.text, at: Date.now(), from: oldSession };
-      mst.rotationPending = { from: oldSession, reason: decision.reason, tokens: decision.tokens, at: Date.now() };
-      saveSocialV2State();
+    // 先在副本里准备所有入口。同一份交接只发布完整快照，任一写入失败都不能提前退役。
+    const at = Date.now();
+    const staged = new Map(socialV2.conversations);
+    const alarms = [];
+    for (const member of memberEntries) {
+      const original = member.st;
+      const next = { ...original, activeTopics: Array.isArray(original.activeTopics) ? original.activeTopics.map(t => t && { ...t }) : [] };
+      dropHandoffTopicsV2(next);
+      appendMemoryV2(next, 'activeTopic', handoff.memory, {}, false);
+      next.rotationHandoff = { text: handoff.text, at, from: oldSession };
+      next.rotationPending = { from: oldSession, reason: decision.reason, tokens: decision.tokens, at };
+      staged.set(member.key, next);
+      if (original.selfWakeTimer && original.selfWake) alarms.push(member);
     }
-    // 4) 换会话（异步停旧会话 + 归档）；共享主脑必须级联退役，避免任何入口指向死会话。
-    retireSession(key, { cascadeShared: aggregated });
+    if (aggregated) resetAggregatedRotationCounters(memberEntries.map(m => staged.get(m.key)));
+    else resetRotationCounters(staged.get(key));
+    if (!saveSocialV2State(staged)) throw new Error('交接未持久化，保留原会话');
+    for (const m of memberEntries) Object.assign(m.st, staged.get(m.key));
+
+    // 退役会清计时器、更新令牌并再次保存。只重排当时仍有效的闹钟。
+    let persisted;
+    try {
+      persisted = retireSession(key, { cascadeShared: aggregated });
+    } finally {
+      for (const m of alarms) {
+        if (!m.st.selfWakeTimer && m.st.selfWake) scheduleSelfWakeTimerV2(m.key, m.st.selfWake);
+      }
+    }
     markStaleSubagentBindingsForParent(oldSession);
-    st.rotationPending = { from: oldSession, reason: decision.reason, tokens: decision.tokens, at: Date.now() };
-    saveSocialV2State();
+    if (persisted === false && !saveSocialV2State()) throw new Error('已退役旧会话，更新后的令牌持久化失败');
     appendActivity(`会话轮转：${oldSession} → 新会话（原因：${decision.reason}；未读 ${Array.isArray(st.unread) ? st.unread.length : 0} 条保留）`);
     log(`[reserved2] 会话轮转 ${key}：${oldSession} → 新会话（${decision.reason}，基数来源 ${decision.source}）`);
     return { from: oldSession, reason: decision.reason, tokens: decision.tokens };
@@ -43196,7 +43437,7 @@ if (!lines.length) return '';
           setupSleepTimerV2(key);
         }
       };
-      if (result && result.ok === false) {
+      if (result && (result.ok === false || result.skipped)) {
         pendingWakeKeys.delete(key);
         disarmPendingWakeLease(key);
         delete st.activeSkillTrigger;
@@ -43377,14 +43618,23 @@ if (!lines.length) return '';
   function scheduleSelfWakeTimerV2(key, selfWake) {
     cancelSelfWakeV2(key);
     const at = Number(selfWake?.at);
-    if (!Number.isFinite(at) || at <= Date.now()) return false;
+    if (!canRunSelfWakesV2() || !isSessionAllowedInCurrentMode(key) || !Number.isFinite(at) || at <= 0) return false;
     const delay = Math.max(1000, Math.min(2 ** 31 - 1, at - Date.now()));
     const st = getSocialV2State(key);
-    st.selfWakeTimer = setTimeout(() => {
+    const { id, version } = selfWake;
+    const timer = setTimeout(() => {
+      if (st.selfWakeTimer !== timer || socialV2.conversations.get(key) !== st) return;
       st.selfWakeTimer = null;
+      const current = st.selfWake;
+      if (!canRunSelfWakesV2() || !current || current.id !== id || current.version !== version || current.at !== at) return;
+      if (at > Date.now()) {
+        scheduleSelfWakeTimerV2(key, current);
+        return;
+      }
       fireSelfWakeV2(key);
     }, delay);
-    st.selfWakeTimer.unref?.();
+    st.selfWakeTimer = timer;
+    timer.unref?.();
     return true;
   }
 
@@ -43462,8 +43712,9 @@ if (!lines.length) return '';
         media: [],
         time: Date.now(),
       }).catch((err) => console.warn('[selfWake] sse degraded:', err?.message ?? err));
+    } else {
+      void sendWakePromptV2(key, 'selfWake', { wakeDetail: sw.reason }).catch((error) => log(`[selfWake] 唤醒异常 ${key}:`, error?.message ?? error));
     }
-    void sendWakePromptV2(key, 'selfWake', { wakeDetail: sw.reason }).catch((error) => log(`[selfWake] 唤醒异常 ${key}:`, error?.message ?? error));
     log(`[selfWake] ${key} 闹钟到点（${sw.reason || '未写原因'}）`);
     return true;
   }
@@ -43596,7 +43847,7 @@ if (!lines.length) return '';
   function busyReasonV2(key, st) {
     if (st?.pendingWakeTimer) return 'pendingWakeTimer';
     if (pendingWakeKeys.has(key)) return 'pendingWakeKey';
-    const q = promptQueues.get(promptQueueKey(key));
+    const q = promptScheduler.get(promptQueueKey(key));
     if (q?.running) return 'promptRunning';
     if (q && q.queue.length > 0) return 'promptQueued';
     const sid = state.sessions[key];
@@ -43611,7 +43862,7 @@ if (!lines.length) return '';
     if (st && st.pendingWakeTimer) return true;
     if (pendingWakeKeys.has(key)) return true;
     const qKey = promptQueueKey(key);
-    const q = promptQueues.get(qKey);
+    const q = promptScheduler.get(qKey);
     if (q && (q.running || q.queue.length > 0)) {
       // 跨群高优唤醒（@Vivian / 私聊 / 直连）不被无关群的共享队列长收尾（如 no_action）拦截，允许直接高优入队插前
       const isCrossGroupHighPri = qKey !== key
@@ -43731,6 +43982,7 @@ if (!lines.length) return '';
       modelAppliedSessions.delete(old);
       sessionModelOverrides.delete(old);
       collectors.delete(old);
+      forgetSessionTurns(old);
       sendToolSucceededSessions.delete(old);
       pendingSendToolCalls.delete(old);
       v2TurnStartAt.delete(old);
@@ -43749,11 +44001,18 @@ if (!lines.length) return '';
   }
 
   function scheduleWakeV2(key, reason, opts) {
-    if (cfg.socialV2?.enabled === false) return;
-    if (socialV2.paused) return;
+    const skipped = (reason, hint) => ({ queued: false, status: 'not_scheduled', reason, hint });
+    if (cfg.socialV2?.enabled === false) return skipped('disabled', '二代会话已关闭');
+    if (socialV2.paused) return skipped('paused', '二代会话已暂停');
+    if (reason === 'direct_chat') {
+      if (!isActiveRole()) return skipped('standby', '当前节点处于待机状态');
+      if (currentMode !== 'reserved2' && !isDshSuperagentMode(cfg)) {
+        return skipped('mode', '当前模式不支持面板唤醒，请核对 reserved2 或已配置的超级代理');
+      }
+    }
     if (!isSessionAllowedInCurrentMode(key)) {
       log(`[reserved2] 跳过计划唤醒 ${key}（${reason}）：会话已不在当前模式允许范围内`);
-      return;
+      return skipped('not_allowed', '当前会话未获授权');
     }
     // 🔴 W16（2026-11-22）：本函数对 opts 只有两种合法形态 —— **纯对象** 或 `undefined`。
     //   过去写的是 `opts || null`，8s 窗口后 `null` 被原样传给 sendWakePromptV2 →
@@ -43788,7 +44047,7 @@ if (!lines.length) return '';
         if (incomingOpts) st.pendingWakeOpts = { ...(st.pendingWakeOpts || {}), ...incomingOpts };
         log(`[reserved2] 合并窗口内升级唤醒原因 ${key}: ${cur} -> ${reason}`);
       }
-      return;
+      return { queued: true, status: 'merged', seq: st.lastUnreadSeq };
     }
     if (isConversationBusyV2(key, st, reason)) {
       if (!Array.isArray(st.pendingWakeReasons)) st.pendingWakeReasons = [];
@@ -43799,7 +44058,7 @@ if (!lines.length) return '';
         if (st.pendingWakeReasons.length > 20) st.pendingWakeReasons.splice(0, st.pendingWakeReasons.length - 20);
       }
       log(`[reserved2] 会话繁忙，暂存唤醒原因 ${key}（${reason}@seq${seq}，原因=${busyReasonV2(key, st)}）`);
-      return;
+      return { queued: true, status: 'waiting', seq };
     }
     cancelReplyCheckV2(key); // 真实唤醒已接管，取消普通回复检查，避免 30s 后再补一刀
     if (st.sleepTimer) {
@@ -43823,6 +44082,7 @@ if (!lines.length) return '';
     // 与其它 per-conversation 定时器保持一致：别让一个待唤醒定时器把进程钉住不退出。
     st.pendingWakeTimer.unref?.();
     log(`[reserved2] 计划唤醒 ${key}（${reason}），${Math.round(batchMs / 1000)}s 后发送`);
+    return { queued: true, status: 'scheduled', seq: st.lastUnreadSeq, delayMs: batchMs };
   }
 
   /**
@@ -44050,19 +44310,11 @@ if (!lines.length) return '';
   }
 
   function drainPromptQueue(key, errorMsg) {
-    const queueKey = promptQueueKey(key);
-    const entry = promptQueues.get(queueKey);
-    if (!entry) return;
-    for (const item of entry.queue) item.reject(new Error(errorMsg));
-    entry.queue = [];
-    promptQueues.delete(queueKey);
+    promptScheduler.drain(promptQueueKey(key), errorMsg);
   }
 
   function drainAllPromptQueues(errorMsg) {
-    for (const [, entry] of promptQueues) {
-      for (const item of entry.queue) item.reject(new Error(errorMsg));
-    }
-    promptQueues.clear();
+    promptScheduler.drainAll(errorMsg);
   }
 
   // QQ 消息 → DSH prompt
@@ -44075,6 +44327,45 @@ if (!lines.length) return '';
       log(`忽略未授权会话 ${key}（当前模式 ${currentMode}，来自 ${event.user_id}）`);
       return;
     }
+    if (currentMode !== 'reserved2') return processIncoming(kind, id, event, cfg, key);
+    const account = String(event.self_id ?? '');
+    const messageId = stableIncomingIdV2(event.message_id ?? event.msg_id);
+    const lane = JSON.stringify([account, key]);
+    const token = messageId && JSON.stringify([account, key, messageId]);
+    if (token && pendingIncomingV2.has(token)) return pendingIncomingV2.get(token);
+    if (alreadyReceivedV2(getSocialV2State(key), messageId, account)) return;
+
+    // 媒体解析并行，只在追加时等前一条。即使中间某条失败也不能越过更早的进线。
+    const prior = incomingTailV2.get(lane);
+    const task = Promise.resolve().then(() => processIncoming(kind, id, event, cfg, key, prior));
+    const tail = Promise.all([prior, task.catch(() => undefined)]).then(() => undefined);
+    incomingTailV2.set(lane, tail);
+    void tail.then(() => { if (incomingTailV2.get(lane) === tail) incomingTailV2.delete(lane); });
+    // 极端并发下仍由追加层按最近记录去重，不无限增长 ID 索引。
+    if (token && pendingIncomingV2.size < 4096) pendingIncomingV2.set(token, task);
+    try { return await task; }
+    finally { if (pendingIncomingV2.get(token) === task) pendingIncomingV2.delete(token); }
+  }
+
+  const incomingTailV2 = new Map();
+  const pendingIncomingV2 = new Map();
+
+  function stableIncomingIdV2(value) {
+    if (typeof value !== 'string' && typeof value !== 'number') return '';
+    const id = String(value).trim();
+    return id === '0' || id === '-1' ? '' : id;
+  }
+
+  function alreadyReceivedV2(st, rawId, account) {
+    const id = stableIncomingIdV2(rawId);
+    if (!id) return false;
+    const recent = m => !m?.isSelf && String(m?.sourceAccountId ?? '') === account &&
+      String(m?.messageId ?? '') === id && Date.now() - Number(m.time) < 10 * 60_000;
+    return st.recentMessages.some(recent) || st.unread.some(recent);
+  }
+
+  async function processIncoming(kind, id, event, cfg, key, prior) {
+    if (!isActiveRole() || !modeAllowed(key, kind, id, cfg, currentMode)) return;
     const resolveAtName = async (qq) => {
       // 只有群聊才需要把 @QQ号 解析成群名片/昵称；私聊没有群成员概念
       if (kind !== 'group') return null;
@@ -44134,7 +44425,7 @@ if (!lines.length) return '';
     // 引用对象是机器人自己时，视为直接对 AI 说（即使当前文字没有 @/关键词）。
     // 因此必须先解析 quoteTargetIsSelf 再做空文本过滤，避免“只引用不附文”被漏掉。
     const quoteTargetIsSelf = await isQuoteTargetSelf(event.message ?? [], kind, id, event.self_id);
-    if (!isSessionAllowedInCurrentMode(key)) return;
+    if (!isActiveRole() || !isSessionAllowedInCurrentMode(key)) return;
     if (!plainContent && !quoteTargetIsSelf) return;
     const isOwner = String(event.user_id) === String(cfg.ownerQQ ?? '');
     // W12（真·协作式真人打断）：真人这条消息一到，就把同会话里正在跑的低优自主轮作废。
@@ -44194,7 +44485,7 @@ if (!lines.length) return '';
         return;
       }
       if (key.startsWith('group:')) {
-        log(`[slash] ignored unknown group command ${key}: ${cmdText.slice(0, 80)}`);
+        log(`[slash] ignored unknown group command 长度=${cmdText.length}`);
         return;
       }
       // 私聊其余 / 开头内容照常发给 DSH（DSH 自己的斜杠命令原样执行）
@@ -44209,9 +44500,14 @@ if (!lines.length) return '';
         env: process.env,
         gear: currentAwarenessGear,
       });
+      if (prior) await prior;
+      if (!isActiveRole() || currentMode !== 'reserved2' || !modeAllowed(key, kind, id, cfg, currentMode)
+          || !isSessionAllowedInCurrentMode(key)) return;
       // 进线前先快照是否处于服务端收尾观察窗口（appendSocialV2Message 会清掉旧观察窗口）
       const preSleepObsActive = isInPreSleepObservationV2(getSocialV2State(key));
-      appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, extractForwardIds(event.message ?? []), linkCard, forwardPreview);
+      if (!appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner,
+        event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null,
+        extractForwardIds(event.message ?? []), linkCard, forwardPreview, String(event.self_id ?? ''))) return;
       // W96：入站判定处也留一次（与 append 内的记录幂等，只推进主人时间戳）。
       if (isPresenceBusEnabled()) recordOwnerPresence(socialV2.ownerPresence, { key, at: Date.now(), isOwner, kind: 'message' });
       // 情绪滚动条：所有会话（private:* / group:*）的互动都推动情绪。
@@ -44456,7 +44752,7 @@ if (!lines.length) return '';
       return;
     }
     if (cfg.ackMessage && currentMode !== 'reserved2') await sendToQQ(key, cfg.ackMessage);
-    log(`已投递 ${key}: ${promptText.slice(0, 80)}${promptText.length > 80 ? '…' : ''}`);
+    log(`已投递 类别=${key.startsWith('group:') ? '群聊' : '非群聊'} 长度=${promptText.length}`);
   }
 
   // 取消/拒绝一个挂起的提问或审批，并给 DSH 回执（超时、被新请求覆盖时使用）
@@ -44645,9 +44941,8 @@ if (!lines.length) return '';
     }
     const ended = collector ? collector.push(event) : null;
     if (ended) {
-      // 回合正常收尾：collector 立刻释放。v2TurnStartAt 留给调用方（无行动判定要用它），
-      // 调用方在 `if (ended)` 分支里用完再删。
-      collectors.delete(sessionId);
+      // 一个 SID 的 collector 可以同时持有多个未结束回合。
+      if (collector.size() === 0) collectors.delete(sessionId);
     } else if (event?.type === 'turn/end' && (!collector || collector.size?.() === 0)) {
       collectors.delete(sessionId);
       v2TurnStartAt.delete(sessionId);
@@ -44665,7 +44960,11 @@ if (!lines.length) return '';
       let framesThisStream = 0;
       try {
         log('连接 DSH 事件流…');
-        for await (const envelope of api.events.mux({})) {
+        const onOpen = () => {
+          dshMuxReady = true;
+          restoreSelfWakesOnBootV2();
+        };
+        for await (const envelope of api.events.mux({ skipAssistantChunks: true }, undefined, onOpen)) {
           framesThisStream += 1;
           const frame = envelope.payload;
           // 会话开场快照：只喂 token 账本。它含**历史** turn/end，绝不能让它们走
@@ -44684,6 +44983,7 @@ if (!lines.length) return '';
             // W96 回归锚：const key = activeConsoleMember || resolveReverseKey(frame.sessionId)
             let key = activeConsoleMember || resolveReverseKey(frame.sessionId);
             if (frame.event.type === 'turn/start' && frame.sessionId) {
+              if (collectors.get(frame.sessionId)?.has(frame.event.data?.turn)) continue;
               const ctx = bindTurnContextOnStart(frame.sessionId, frame.event.data?.turn);
               if (ctx && ctx.stateKey && !activeConsoleMember) {
                 key = ctx.stateKey;
@@ -44724,10 +45024,17 @@ if (!lines.length) return '';
                   if (frame.sessionId !== slangLearnerSessionId) learnerSessions.delete(frame.sessionId);
                 }
               }
+              if (frame.event.type === 'turn/end') clearTurnContext(frame.sessionId, frame.event.data?.turn);
               continue;
             }
             // 追踪当前 turn 是否成功调用过 MCP 发送类工具：
-            if (!isCurrentRoutedSession(key, frame.sessionId)) continue;
+            if (!isCurrentRoutedSession(key, frame.sessionId)) {
+              if (frame.event.type === 'turn/end') {
+                trackTurnEvent(frame.sessionId, frame.event);
+                clearTurnContext(frame.sessionId, frame.event.data?.turn);
+              }
+              continue;
+            }
             // 只有“发送成功”才跳过自动转发；如果工具调用失败，仍允许 AI 的文本正常发出。
             if (frame.event.type === 'turn/start') {
               sendToolSucceededSessions.delete(frame.sessionId);
@@ -44767,17 +45074,28 @@ if (!lines.length) return '';
                   nameMap = new Map();
                   toolCallNames.set(frame.sessionId, nameMap);
                 }
-                nameMap.set(String(callId), toolName);
+                const owner = resolveActiveTurnContext(frame.sessionId, frame.event.data?.turn);
+                nameMap.set(String(callId), { name: toolName,
+                  turnId: frame.event.data?.turn ?? owner?.turnId, requestId: owner?.requestId });
               }
             }
             if (frame.event.type === 'tool/result') {
               const callId = frame.event.data?.message?.source?.callId;
-              const toolName = callId != null ? (toolCallNames.get(frame.sessionId)?.get(String(callId)) ?? '') : '';
+              const call = callId != null ? toolCallNames.get(frame.sessionId)?.get(String(callId)) : null;
+              const toolName = call?.name ?? '';
+              const turnId = frame.event.data?.turn ?? frame.event.data?.message?.source?.turn ?? call?.turnId;
+              if (call?.turnId != null && String(turnId) !== String(call.turnId)) {
+                log('[turn-routing] 忽略不匹配的工具结果 ' + frame.sessionId);
+                continue;
+              }
               const resultBlock = frame.event.data?.message?.content?.[0];
               const resultError = frame.event.data?.message?.isError === true || resultBlock?.isError === true;
               const errorText = resultError ? String(resultBlock?.text ?? resultBlock?.error ?? frame.event.data?.message?.error ?? '') : '';
               // W97：自动捕获子代理返回，落绑定并同步角色组模型。
-              const turnCtxForTool = resolveActiveTurnContext(frame.sessionId, null);
+              const turnCtxForTool = resolveActiveTurnContext(frame.sessionId, turnId);
+              const active = activeTurnContextBySid.get(frame.sessionId);
+              if (call?.requestId && call.requestId !== turnCtxForTool?.requestId) continue;
+              if (turnCtxForTool?.stateKey) key = turnCtxForTool.stateKey;
               if (!resultError && turnCtxForTool && /delegate/i.test(toolName)) {
                 const parsed = parseSubagentActivationResult(resultBlock?.text ?? resultBlock?.content ?? '');
                 if (parsed?.subagentId) {
@@ -44806,6 +45124,7 @@ if (!lines.length) return '';
               });
               if (callId != null) {
                 toolCallNames.get(frame.sessionId)?.delete(String(callId));
+                if (active && active !== turnCtxForTool) continue;
                 const pending = pendingSendToolCalls.get(frame.sessionId);
                 if (pending?.has(callId)) {
                   pending.delete(callId);
@@ -44822,12 +45141,16 @@ if (!lines.length) return '';
             }
             // collector 生命周期见 trackTurnEvent()：只为 turn/start 建、空壳 turn/end 即清。
             const { ended } = trackTurnEvent(frame.sessionId, frame.event);
+            if (!ended && frame.event.type === 'turn/end') clearTurnContext(frame.sessionId, frame.event.data?.turn);
             if (ended) {
               const turnCtx = resolveActiveTurnContext(frame.sessionId, ended.turn);
+              const active = activeTurnContextBySid.get(frame.sessionId);
+              const late = active && active !== turnCtx;
               const relayTurn = Boolean(turnCtx && isRelayKindV2(turnCtx.kind));
+              clearTurnContext(frame.sessionId, ended.turn);
               // W12：回合真的结束了 ⇒ 在途低优登记清掉（打断标记保留到 TTL，用来继续拦发送）。
-              markAutonomousTurnEndV2(key, frame.sessionId);
-              if (activeSessionEntryKey.get(frame.sessionId) === 'console:watch') activeSessionEntryKey.delete(frame.sessionId);
+              if (!late) markAutonomousTurnEndV2(key, frame.sessionId);
+              if (!late && activeSessionEntryKey.get(frame.sessionId) === 'console:watch') activeSessionEntryKey.delete(frame.sessionId);
               // ── console 直通：这一轮是面板发起的，文本只回 HTTP，永不进下面任何发送分支 ──
               // 认领判据：点名叫 waiter.turn；QQ 回合的 turn id 永远对不上（见 consoleTurns 注释）。
               // 这个 continue 落在 silentQueue 与动作闸之前 ⇒ 结构上不可能发到 QQ。
@@ -44841,6 +45164,7 @@ if (!lines.length) return '';
                 );
                 if (claimed) {
                   consoleTurns.delete(key);
+                  if (!late) clearTurnMarkers(frame.sessionId);
                   if (ended.reason.kind === 'completed') {
                     const t = String(ended.text ?? '');
                     cw.resolve({ text: t, plain: mdToPlain(t), empty: !t.trim() });
@@ -44855,6 +45179,11 @@ if (!lines.length) return '';
                   log(`[console] ${key} turn ${ended.turn} ${ended.reason.kind}，文本 ${String(ended.text ?? '').length} 字，未发 QQ`);
                   continue;
                 }
+              }
+              // 旧结束帧不能消费新回合的发送标记、静默队列或当前房间的回复目标。
+              if (late) {
+                log('[turn-routing] 忽略非活动回合的自动回发 ' + frame.sessionId + ' turn ' + ended.turn);
+                continue;
               }
               // 回合正常完成 = 本地模型活着（纯工具调用回合也算）：清零该 key 的连续失败计数。
               // 刻意不清 usingFallback：兜底后要一直留在云端，直到管理员显式 /model local，
@@ -44889,16 +45218,10 @@ if (!lines.length) return '';
                   log(`[reserved2] ${key} 回合结束但缺少 turn/start（重连补发），跳过无行动计数`);
                 }
               }
-              v2TurnStartAt.delete(frame.sessionId);
-              collectors.delete(frame.sessionId);
-              clearTurnContext(frame.sessionId, ended.turn);
-              turnLeaseNoted.delete(frame.sessionId);
               const sendToolSucceeded = sendToolSucceededSessions.has(frame.sessionId);
               // 发送工具调了但结果还没回来：兜底必须让路，否则可能出现「工具发一条 + 兜底再发一条」。
               const sendToolPending = (pendingSendToolCalls.get(frame.sessionId)?.size ?? 0) > 0;
-              sendToolSucceededSessions.delete(frame.sessionId);
-              pendingSendToolCalls.delete(frame.sessionId);
-              toolCallNames.delete(frame.sessionId);
+              clearTurnMarkers(frame.sessionId);
               // 标记本次 turn 是否为“活跃超时退场”发言（用于准确回到观望，避免把旧回复误判为退场）
               const isFarewell = social.exitingSessions.has(frame.sessionId);
               if (isFarewell) social.exitingSessions.delete(frame.sessionId);
@@ -44991,7 +45314,6 @@ if (!lines.length) return '';
                 // W97：外部 relay 回合的默认文本绝不自动外发；必须由子代理显式调用发送工具。
                 if (relayTurn) {
                   log(`[turn-routing] relay 回合不自动外发 (${key})`);
-                  clearTurnContext(frame.sessionId, ended.turn);
                   continue;
                 }
                 // 本回合已经通过 MCP 发送工具成功发出消息：跳过自动转发，避免重复发送。
@@ -45036,8 +45358,8 @@ if (!lines.length) return '';
                 {
                   const denyAuto = gateDeny('send', 'qq_auto_reply', key);
                   if (denyAuto) {
-                    log(`[gate] 动作闸拦下本轮自动发送 (${key})：${plain.slice(0, 80)}`);
-                    appendActivity(`${key} [gate] 动作闸拦下本轮自动发送`);
+                    log(`[gate] 动作闸拦下本轮自动发送 长度=${plain.length}`);
+                    appendActivity('[gate] 动作闸拦下本轮自动发送');
                     continue;
                   }
                 }
@@ -45083,7 +45405,7 @@ if (!lines.length) return '';
                   if (messages.length > 1) {
                     await sendBurstToQQ(key, messages, cfg.social);
                   } else {
-                    await sendToQQ(key, messages[0]);
+                    await sendToQQ(key, messages[0], 'send');
                   }
                   // 发言后刷新活跃时间，并调度可能的二次补刀
                   const st = socialState(key);
@@ -45139,7 +45461,7 @@ if (!lines.length) return '';
                   }
                   log(`agent 回复 (${key}) ${plain.length} 字`);
                   appendActivity(`${key} agent 回复：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
-                  await sendToQQ(key, plain);
+                  await sendToQQ(key, plain, 'send');
                 }
               } else if (ended.reason.kind === 'error') {
                 const msg = ended.reason.error?.message ?? '未知错误';
@@ -45319,6 +45641,7 @@ if (!lines.length) return '';
       } catch (error) {
         log('事件流中断:', error?.message ?? error);
       } finally {
+        dshMuxReady = false;
         // WebSocket 正常关闭和异常中断都会走到这里；必须清掉旧 turn 相关状态，
         // 否则重连后旧 collector/标记残留会导致回复重复累加或误判。
         collectors.clear(); // 清除旧 turn collector，避免重连后残留导致重复累加
@@ -46243,16 +46566,14 @@ if (!lines.length) return '';
   await consoleServer.bridgeListening;
 
   // W45：预置过程库（QQ 富媒体自学习骨架：qq.send_album_image / qq.send_sticker / qq.reply_latest 等）。
-  // 文件由 phone-evolve 负责落位；还没到（或旧部署没带）就静默跳过 —— 缺它绝不能影响桥启动。
+  // 只补缺失的预置定义。绝不在启动时执行手机过程。
   try {
-    const seedMod = await import('./seed-procedures.mjs').catch(() => null);
-    if (seedMod && typeof seedMod.ensureSeedProcedures === 'function') {
-      const seeded = await seedMod.ensureSeedProcedures(getProcedureLibrary(cfg), { log: (line) => log('[phone-evolve] ' + line) });
-      if (seeded && seeded.ok === true) {
-        log(`[phone-evolve] 预置过程完成：新建 ${seeded.created ?? 0} 条 / 跳过 ${seeded.skipped ?? 0} 条`);
-      }
+    const phone = cfg.socialV2?.phone;
+    if (phone?.enabled === false || phone?.seedProcedures === false) {
+      log('[phone-evolve] 预置过程已关闭');
     } else {
-      log('[phone-evolve] 未找到 seed-procedures.mjs（或未导出 ensureSeedProcedures），跳过预置过程');
+      const seeded = await ensureSeedProcedures(getProcedureLibrary(cfg));
+      log(`[phone-evolve] 预置过程${seeded.ok ? '完成' : '未全部写入'}：新建 ${seeded.created} 条 / 跳过 ${seeded.skipped} 条 / 失败 ${seeded.failed} 条`);
     }
   } catch (error) {
     log('[phone-evolve] 预置过程失败（已忽略，不影响启动）：' + (error?.message ?? error));
@@ -46265,6 +46586,10 @@ if (!lines.length) return '';
   // 角色租约：端口已占住 → 起选举。放在「连 SnowLuma 之前」是有意的：
   // 第一轮选举还没落定（或已经判定为 standby）时，handleIncoming 的门禁已经生效，
   // 不会出现「先收了几条消息再决定谁干活」的窗口。
+  leaseRuntime.onRoleChange = (role) => {
+    if (role === 'active') restoreSelfWakesOnBootV2();
+    else for (const key of socialV2.conversations.keys()) cancelSelfWakeV2(key);
+  };
   initRoleLease(cfg, consoleServer.bridgeToken);
 
   // SnowLuma 尚未就绪时不阻塞桥接启动：SDK 自带后台重连，DSH 侧照常连接。

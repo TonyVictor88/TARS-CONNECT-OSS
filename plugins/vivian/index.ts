@@ -33,8 +33,7 @@ import {
 } from '../../server/data/local/proc.ts';
 import {
   handleLmcFailureFallback,
-  probeLmcGateway,
-  reconcileBrainRouteOnProbe,
+  createBrainRouteMonitor,
   switchBrainRoute,
 } from '../../server/data/local/brain-route.ts';
 
@@ -2062,18 +2061,11 @@ export default {
     ctx.addRoute('POST', '/api/vivian/rotate-rooms', rotateRoomsHandler, { readOnly: false, timeoutMs: 12_000, delegateTokenGate: true });
 
     // W248-C：VIVIAN 全本地化接管状态与手动切换（仅人工触发切换，默认云端优先）。
-    // 启动时非阻塞探活一次：若上次遗留 LOCAL_LMC_ACTIVE 但 :8080 已离线，立即自动熔断回云端兜底。
-    void (async () => {
-      try {
-        const probe = await probeLmcGateway();
-        await reconcileBrainRouteOnProbe(probe);
-      } catch {}
-    })();
-
+    const monitor = createBrainRouteMonitor({}, (detail) => ctx.log('warn', detail));
+    monitor.refresh();
     ctx.addRoute('GET', '/api/vivian/brain-route', async (_req, res) => {
-      const probe = await probeLmcGateway();
-      const { record } = await reconcileBrainRouteOnProbe(probe);
-      ctx.json(res, 200, { ok: true, ...record, lmcProbe: probe });
+      const status = await monitor.read();
+      if (!res.writableEnded && !res.destroyed) ctx.json(res, 200, { ok: true, ...status });
     }, { readOnly: true, timeoutMs: 3000 });
 
     ctx.addRoute('POST', '/api/vivian/brain-route', async (req, res) => {
@@ -2112,7 +2104,8 @@ export default {
         if (typeof parsed.reason === 'string' && parsed.reason.trim()) reason = parsed.reason.trim().slice(0, 120);
       } catch {}
       const out = await handleLmcFailureFallback(reason);
-      ctx.json(res, 200, { ok: true, ...out });
+      ctx.json(res, out.error ? 409 : 200, { ok: !out.error, ...out });
     }, { readOnly: false, timeoutMs: 6000 });
+    return monitor.dispose;
   },
 };

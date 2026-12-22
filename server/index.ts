@@ -18,6 +18,7 @@ import { platformOverview } from './probe.ts';
 import { PLUGINS_DIR, loadPlugins, setRuntimeStatusProvider } from './plugins/loader.ts';
 import { mountAllPlugins, getMountedRuntimes } from './plugins/runtime.ts';
 import type { FeatureGetter } from './plugins/runtime.ts';
+import { instanceId, recordInstance } from './instance.ts';
 import { handleHealth } from './routes/health.ts';
 import { handleStatus } from './routes/status.ts';
 import { handleOverview } from './routes/overview.ts';
@@ -489,7 +490,8 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (pathname === '/api/health') {
-      sendJson(res, 200, handleHealth());
+      const mountedPlugins = getMountedRuntimes().filter(rt => rt.routes.length > 0 && !rt.errors.size).length;
+      sendJson(res, 200, { ...handleHealth(), instanceId, mountedPlugins });
       return;
     }
 
@@ -1088,10 +1090,9 @@ process.on('unhandledRejection', (reason) => {
 
 async function boot(): Promise<void> {
   try {
-    // 启动期迁移：默认已开启的功能，落盘残留旧 false 按新默认 true 走（先备份）。
     const migration = await migrateDefaults(DEFAULT_TRUE_IDS);
-    if (migration.backedUp) {
-      console.log(`[features] 默认值迁移完成：备份 ${migration.backedUp}，改前 ${JSON.stringify(migration.before)}，改后 ${JSON.stringify(migration.after)}`);
+    if (migration.preservedDisabled.length) {
+      console.log(`[features] 保留原有关闭设置 ${migration.preservedDisabled.join(', ')}，如需启用请在控制台复核`);
     }
     const loaded = loadPlugins();
     await mountAllPlugins(loaded.items, features);
@@ -1113,6 +1114,7 @@ async function boot(): Promise<void> {
     console.error('[tars-connect] 插件运行时装载失败（降级为空运行时）：', err);
   }
   server.listen(SELF_PORT, HOST, () => {
+    recordInstance(server, SELF_PORT);
     console.log(`TARS-CONNECT(rewrite) listening on http://${HOST}:${SELF_PORT}`);
     console.log(`[tars-connect] ui dir: ${UI_DIR}`);
   });

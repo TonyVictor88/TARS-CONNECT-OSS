@@ -4,13 +4,15 @@
 
 | 用途 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| **开局引导提示词** | [AGENT-SETUP.md](../AGENT-SETUP.md) | 交给用户自己的 AI Agent 完成一键环境检查、配置、人设与体检 |
-| **默认人设模板** | [user-data/persona/instructions.example.md](../user-data/persona/instructions.example.md) | 标准三段式 Markdown 模板（`身份 / 说话方式 / 安全边界`）；运行时拷贝为 `instructions.md`，更新永不覆盖 |
-| **角色卡转换规范** | [docs/persona-conversion-guide.md](./persona-conversion-guide.md) | 把 SillyTavern V2/V3 JSON、PNG `chara` 卡无损转为 `instructions.md` 的清洗规则与防乱说话规范 |
-| **配置文件模板** | [qq-bridge/config.example.json](../qq-bridge/config.example.json) | 含安全默认值（`allowDesktop`/`allowPhone`/`allowVoice` 默认关闭）与联网更新仓库地址 |
+| **开局引导提示词** | [AGENT-SETUP.md](../AGENT-SETUP.md) | 交给用户自己的 AI Agent 完成环境检查、配置、人设与分层验收 |
+| **接续部署** | [跨会话交接](../AGENT-SETUP.md#跨会话交接) | 可选的脱敏交接表和 `doctor.mjs --handoff` 检查摘要。保留原有配置和编辑稿，按现场重新核实 |
+| **默认人设模板** | [user-data/persona/instructions.example.md](../user-data/persona/instructions.example.md) | 标准三段式 Markdown 模板（`身份 / 说话方式 / 安全边界`）；初始化时拷贝为编辑稿 `instructions.md`，需另验宿主生效情况 |
+| **角色卡转换规范** | [docs/persona-conversion-guide.md](./persona-conversion-guide.md) | 把 SillyTavern V2/V3 JSON、PNG `chara` 卡整理为 `instructions.md` 的清洗规则与防乱说话规范 |
+| **配置文件模板** | [qq-bridge/config.example.json](../qq-bridge/config.example.json) | 含安全默认值（`allowDesktop`/`allowPhone`/`allowVoice`/`allowExternalFile` 默认关闭）与联网更新仓库地址 |
 | **TARS 插件开发模板** | [plugins/_template/](../plugins/_template/) | 新增控制台插件的最小骨架（`manifest.json` + `index.ts` + `ui.js` + `README.md`） |
 | **TARS 插件契约与规范** | [plugins/contract/](../plugins/contract/) | 插件路由、权限、视觉样式（`W38` / `W214`：零 `innerHTML`、零裸 `#hex`、零空 `catch`）契约说明 |
-| **全链路体检 CLI** | [scripts/doctor.mjs](../scripts/doctor.mjs) | 检查 Node ≥ 24、配置、人设完整性与卫生、模型探活、可选工具与端口 |
+| **运行资源清单** | [docs/runtime-requirements.md](./runtime-requirements.md) | 关键缺件、真实字段、模式和宿主边界 |
+| **分层体检 CLI** | [scripts/doctor.mjs](../scripts/doctor.mjs) | 检查 Node ≥ 24、发行资源、配置、人设、可选工具和服务协议 |
 | **联网更新与回滚 CLI** | [scripts/updater.mjs](../scripts/updater.mjs) | GitHub Releases 检查、SHA-256 校验、代码/数据隔离应用与回滚 |
 | **电脑操控总索引** | [docs/desktop-control-and-lumine2-index.md](./desktop-control-and-lumine2-index.md) | 本机通用键鼠 `desktop_control` 与预留 `Lumine 2` 游戏小脑说明 |
 | **斜杠快捷指令契约** | [docs/slash-commands.md](./slash-commands.md) | `/model global|se`、`/route`、`/reset`、`/compact`、`/rotate`、`/groups`、`/silent` 全量说明与回归红线 |

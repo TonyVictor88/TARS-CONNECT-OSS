@@ -24,7 +24,7 @@ import {
   createSeeCompanionController,
 } from '../../server/data/local/see.ts';
 import { bridgeApi } from '../../server/data/local/bridge-client.ts';
-import { createLumineController, type DualGpuSnapshot, type LumineRawEvent } from './lumine-controller.ts';
+import { createLumineController, parseTakeoverMode, type DualGpuSnapshot, type LumineRawEvent } from './lumine-controller.ts';
 import { normalizePerceptEvent, validateActionIntent, type EmbodimentAction } from '../../server/data/local/embodiment-bus.ts';
 
 export function guardSeeControlAction(
@@ -482,7 +482,9 @@ export default {
       method: 'GET' | 'POST',
       body?: Record<string, unknown>,
     ): Promise<T> {
-      const up = await ensureSidecarAlive();
+      // An emergency call targets the current sidecar. Booting a new one
+      // cannot confirm that the old process released its inputs.
+      const up = reqPath === '/emergency-stop' || await ensureSidecarAlive();
       if (!up) {
         throw new Error('companion_sidecar_unavailable');
       }
@@ -495,12 +497,14 @@ export default {
         ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
         signal: AbortSignal.timeout(3500),
       });
+      if (!res.ok && (reqPath === '/emergency-stop' || reqPath === '/estop-reset')) throw new Error('sidecar_unconfirmed');
       return (await res.json()) as T;
     }
 
     let wsConn: { sendJson: (obj: Record<string, unknown>) => void; close: () => void } | null = null;
     let leaseTimer: ReturnType<typeof setInterval> | null = null;
     let loopRunning = false;
+    let loopGeneration = 0;
     let loopSeq = 0;
     let vlmConsecutiveFails = 0;
     const alertCooldownMap = new Map<string, number>();
@@ -513,7 +517,7 @@ export default {
       try {
         await bridgeApi('/api/watch/blackboard-event', {
           method: 'POST',
-          body: JSON.stringify({ kind: 'play_alert', alertKind, summary: summary.slice(0, 180), atMs: now }),
+          body: { kind: 'play_alert', alertKind, summary: summary.slice(0, 180), atMs: now },
           timeoutMs: 3000,
         });
       } catch {
@@ -522,6 +526,7 @@ export default {
     }
 
     function stopCompanionLoop() {
+      ++loopGeneration;
       loopRunning = false;
       if (leaseTimer) {
         clearInterval(leaseTimer);
@@ -676,7 +681,7 @@ export default {
         try {
           await bridgeApi('/api/watch/blackboard-event', {
             method: 'POST',
-            body: JSON.stringify({ kind: 'play_digest', ...digest }),
+            body: { kind: 'play_digest', ...digest },
             timeoutMs: 4000,
           });
         } catch {
@@ -775,7 +780,7 @@ export default {
         active: body.active !== false,
       });
       ctx.json(res, 200, out);
-    }, { readOnly: false, timeoutMs: 4000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 4000 });
 
     ctx.addRoute('GET', '/api/see/play/windows', async (_req, res) => {
       const r = await companion.listWindows();
@@ -846,44 +851,54 @@ export default {
 
     async function startCompanionLoop(epoch: number) {
       stopCompanionLoop();
+      const generation = loopGeneration;
+      const current = () => {
+        if (generation !== loopGeneration) return false;
+        const status = companion.getStatus();
+        return status.epoch === epoch && status.state === 'playing';
+      };
       const up = await ensureSidecarAlive();
-      if (!up) return;
+      if (!up || !current()) return;
       try {
-        wsConn = await connectControlWs(
+        const conn = await connectControlWs(
           (msg) => {
+            if (!current()) return;
             if (msg?.type === 'safety_trip') {
               const kind = String(msg.kind || 'guard');
               const detail = String(msg.detail || 'sidecar_trip');
               companion.handleSidecarTrip(kind, detail);
+              if (kind === 'stop_hotkey') void unifiedStop('sidecar_hotkey');
               if (kind === 'stop_hotkey' || kind === 'watchdog_timeout' || kind === 'ws_disconnected') {
-                void notifyOwnerAlert('safety_trip', `自主陪伴触发安全急停（${kind}：${detail}），已松开全部键鼠。`);
+                void notifyOwnerAlert('safety_trip', `自主陪伴触发安全急停（${kind}：${detail}），请检查键鼠释放状态。`);
               }
               stopCompanionLoop();
             }
           },
           () => {
-            if (companion.getStatus().state === 'playing') {
-              companion.handleSidecarTrip('ws_disconnected', 'control_ws_closed');
-            }
+            if (!current()) return;
+            companion.handleSidecarTrip('ws_disconnected', 'control_ws_closed');
             stopCompanionLoop();
           },
         );
+        if (!current()) { conn.close(); return; }
+        wsConn = conn;
       } catch {
         return;
       }
       loopRunning = true;
       leaseTimer = setInterval(() => {
-        if (!loopRunning || companion.getStatus().state !== 'playing') return;
+        if (!loopRunning || !current()) return;
         wsConn?.sendJson({ type: 'lease_ping', epoch });
       }, 200);
       leaseTimer.unref?.();
 
       void (async () => {
-        while (loopRunning && companion.getStatus().state === 'playing') {
+        while (loopRunning && current()) {
           loopSeq += 1;
           try {
             const st = companion.getStatus();
             const frameUrl = await fetchLatestFrameDataUrl();
+            if (!current()) return;
             const sashPrompt = companion.sash.formatForPrompt();
             const userContent: Array<Record<string, unknown>> = [
               {
@@ -908,19 +923,21 @@ export default {
               }),
               signal: AbortSignal.timeout(8000),
             });
-            if (res.ok && loopRunning && companion.getStatus().state === 'playing') {
+            if (res.ok && loopRunning && current()) {
               const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
               const rawText = String(data?.choices?.[0]?.message?.content ?? '').trim();
+              if (!current()) return;
               if (rawText) {
                 vlmConsecutiveFails = 0;
                 await companion.ingestDecisionStep({ seq: loopSeq }, rawText);
               } else {
                 vlmConsecutiveFails += 1;
               }
-            } else if (loopRunning && companion.getStatus().state === 'playing') {
+            } else if (loopRunning && current()) {
               vlmConsecutiveFails += 1;
             }
           } catch {
+            if (!current()) return;
             vlmConsecutiveFails += 1;
             /* 单步视觉推理超时/离线时不阻断 lease_ping 保活 */
           }
@@ -955,13 +972,15 @@ export default {
         void startCompanionLoop(r.epoch);
       }
       ctx.json(res, r.status, r);
-    }, { readOnly: false, timeoutMs: 8000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 8000 });
 
     // Lumine2 阶段2实时操作小脑融合控制核（与 companion / emergency-stop 原子联动）
+    let releaseInput: ReturnType<typeof companion.emergencyStop> | undefined;
     const lumine = createLumineController({
       onEmergencyStop: async (reason) => {
         stopCompanionLoop();
-        await companion.emergencyStop(reason);
+        releaseInput = companion.emergencyStop(reason);
+        await releaseInput;
       },
       onPauseSidecar: async () => {
         stopCompanionLoop();
@@ -971,7 +990,7 @@ export default {
         try {
           await bridgeApi('/api/watch/blackboard-event', {
             method: 'POST',
-            body: JSON.stringify({ kind: 'lumine_owner_slice', ...slice }),
+            body: { kind: 'lumine_owner_slice', ...slice },
             timeoutMs: 4000,
           });
         } catch {
@@ -1017,29 +1036,35 @@ export default {
 
     ctx.addRoute('POST', '/api/see/lumine/mode', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      if (!parseTakeoverMode(body.mode)) return ctx.json(res, 400, { ok: false, error: 'invalid_mode' });
       const r = await lumine.setMode(body.mode, {
         reason: typeof body.reason === 'string' ? body.reason : 'ui_mode_switch',
         lockWindow: body.lockWindow as { hwnd?: number; title?: string; exeName?: string } | null | undefined,
       });
       ctx.json(res, r.status, r);
-    }, { readOnly: false, timeoutMs: 6000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 6000 });
 
     ctx.addRoute('POST', '/api/see/lumine/whitelist', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      if (!Array.isArray(body.whitelist) && body.lockWindow === undefined) {
+        return ctx.json(res, 400, { ok: false, error: 'invalid_whitelist' });
+      }
       const snap = lumine.updateWhitelist(body.whitelist, body.lockWindow);
       ctx.json(res, 200, { ok: true, snapshot: snap });
-    }, { readOnly: false, timeoutMs: 4000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 4000 });
 
     ctx.addRoute('POST', '/api/see/lumine/confirm', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
       const id = String(body.id || '').trim();
+      if (!id || typeof body.approved !== 'boolean') return ctx.json(res, 400, { ok: false, error: 'invalid_confirmation' });
       const approved = body.approved === true;
       const r = lumine.confirmPendingAction(id, approved);
       ctx.json(res, r.ok ? 200 : 404, r);
-    }, { readOnly: false, timeoutMs: 4000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 4000 });
 
     ctx.addRoute('POST', '/api/see/lumine/telemetry', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      if (!body.telemetry && !body.activeWindow && !body.event) return ctx.json(res, 400, { ok: false, error: 'missing_telemetry' });
       if (body.telemetry) {
         lumine.updateTelemetry(body.telemetry as DualGpuSnapshot, {
           resident8085State: typeof body.resident8085State === 'string'
@@ -1055,14 +1080,40 @@ export default {
         eventResult = await lumine.ingestRawEvent(body.event as LumineRawEvent);
       }
       ctx.json(res, 200, { ok: true, eventResult, snapshot: lumine.getStatus() });
-    }, { readOnly: false, timeoutMs: 6000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 6000 });
 
-    ctx.addRoute('POST', '/api/see/lumine/emergency-stop', async (req, res) => {
-      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
-      const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'lumine_ui_estop';
-      const snap = await lumine.emergencyStop(reason);
-      ctx.json(res, 200, { ok: true, snapshot: snap });
-    }, { readOnly: false, timeoutMs: 4000 });
+    let stopping: ReturnType<typeof stopAll> | undefined;
+    async function stopAll(reason: string) {
+      // Lumine latches synchronously and invokes the companion hook once.
+      const stoppingLumine = lumine.emergencyStop(reason);
+      const release = releaseInput;
+      const closing = bridgeApi<{ ok?: boolean; config?: { actionGate?: Record<string, unknown> } }>(
+        '/api/socialV2/config', {
+          method: 'POST', body: { actionGate: { enabled: true, allowDesktop: false } }, timeoutMs: 3500,
+        }).catch(() => null);
+      const [snapshot, result, bridge] = await Promise.all([stoppingLumine, release?.catch(() => null), closing]);
+      const gate = bridge?.config?.actionGate;
+      const confirmed = {
+        companion: result?.ok === true && snapshot.emergencyStopped,
+        desktop: bridge?.ok === true && gate?.enabled === true && gate.allowDesktop === false,
+      };
+      const ok = confirmed.companion && confirmed.desktop;
+      return { ok, state: result?.state, snapshot, confirmed, ...(ok ? {} : { error: 'stop_unconfirmed' }) };
+    }
+    function unifiedStop(reason: string) {
+      stopping ??= stopAll(reason).finally(() => { stopping = undefined; });
+      return stopping;
+    }
+
+    for (const endpoint of ['/api/see/emergency-stop', '/api/see/lumine/emergency-stop']) {
+      ctx.addRoute('POST', endpoint, async (req, res) => {
+        const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+        guardSeeControlAction('stop', body, { safetyPaused: true });
+        const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'ui_emergency_stop';
+        const r = await unifiedStop(reason);
+        ctx.json(res, r.ok ? 200 : 502, r);
+      }, { readOnly: false, jsonBody: true, timeoutMs: 5000 });
+    }
 
     ctx.addRoute('POST', '/api/see/play/stop', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
@@ -1071,7 +1122,7 @@ export default {
       await lumine.setMode('watch_only', { reason: 'play_stop' });
       const r = await companion.stopPlay(targetState);
       ctx.json(res, 200, r);
-    }, { readOnly: false, timeoutMs: 8000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 8000 });
 
     ctx.addRoute('POST', '/api/see/play/resume', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
@@ -1085,22 +1136,15 @@ export default {
         void startCompanionLoop(r.epoch);
       }
       ctx.json(res, r.status, r);
-    }, { readOnly: false, timeoutMs: 8000 });
-
-    ctx.addRoute('POST', '/api/see/emergency-stop', async (req, res) => {
-      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
-      guardSeeControlAction('stop', body, { safetyPaused: true });
-      const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'ui_emergency_stop';
-      await lumine.emergencyStop(reason);
-      const r = await companion.emergencyStop(reason);
-      ctx.json(res, 200, r);
-    }, { readOnly: false, timeoutMs: 4000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 8000 });
 
     ctx.addRoute('POST', '/api/see/estop-reset', async (_req, res) => {
-      lumine.resetEmergencyStop();
+      if (stopping) return ctx.json(res, 409, { ok: false, error: 'stop_pending' });
       const r = await companion.resetEmergencyStop();
+      if (!r.ok || stopping) return ctx.json(res, 502, { ok: false, error: 'reset_unconfirmed' });
+      lumine.resetEmergencyStop();
       ctx.json(res, 200, r);
-    }, { readOnly: false, timeoutMs: 4000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 4000 });
 
     // 本机通用模型桌面操控（desktop_control）统一挂载进自动陪伴页：只读状态 + 动作闸热开关
     ctx.addRoute('GET', '/api/see/desktop-status', async (_req, res) => {
@@ -1112,14 +1156,18 @@ export default {
         const gate = (cfgData && typeof cfgData === 'object' && cfgData.config && typeof cfgData.config === 'object')
           ? ((cfgData.config as Record<string, unknown>).actionGate as Record<string, unknown> | undefined)
           : undefined;
-        const gateEnabled = gate?.enabled === true;
-        const allowDesktop = gate?.allowDesktop !== false;
+        if (!gate || typeof gate.enabled !== 'boolean') {
+          return ctx.json(res, 502, { ok: false, error: 'gate_unavailable' });
+        }
+        const gateEnabled = gate.enabled;
+        const allowDesktop = gate.allowDesktop === true;
         ctx.json(res, 200, {
           ok: true,
           desktop: desk?.desktop ?? null,
           limits: desk?.limits ?? null,
           tracker: desk?.tracker ?? null,
           gateEnabled,
+          lockAll: gate.lockAll === true,
           allowDesktop,
           dedicatedModelNote: desk?.dedicatedModelNote ?? null,
         });
@@ -1131,23 +1179,34 @@ export default {
 
     ctx.addRoute('POST', '/api/see/desktop-gate', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
-      const allowDesktop = body.allowDesktop === true;
+      if (typeof body.allowDesktop !== 'boolean') return ctx.json(res, 400, { ok: false, error: 'invalid_allowDesktop' });
+      const allowDesktop = body.allowDesktop;
       try {
-        const cfgData = await bridgeApi<Record<string, unknown>>('/api/socialV2/config', { timeoutMs: 5000 }).catch(() => null);
-        const curGate = (cfgData && typeof cfgData === 'object' && cfgData.config && typeof cfgData.config === 'object')
-          ? (((cfgData.config as Record<string, unknown>).actionGate as Record<string, unknown> | undefined) ?? {})
-          : {};
-        const nextGate = { ...curGate, enabled: allowDesktop ? curGate.enabled === true : true, allowDesktop };
-        await bridgeApi<Record<string, unknown>>('/api/socialV2/config', {
-          method: 'POST',
-          body: { actionGate: nextGate },
-          timeoutMs: 6000,
-        });
-        ctx.json(res, 200, { ok: true, allowDesktop, gateEnabled: nextGate.enabled });
+        if (allowDesktop) {
+          if (lumine.getStatus().emergencyStopped) return ctx.json(res, 409, { ok: false, error: 'emergency_stopped_latched' });
+          const current = await bridgeApi<{ config?: { actionGate?: { enabled?: boolean; lockAll?: boolean } } }>(
+            '/api/socialV2/config', { timeoutMs: 2500 });
+          const gate = current?.config?.actionGate;
+          if (lumine.getStatus().emergencyStopped || gate?.enabled !== true || gate.lockAll === true) {
+            return ctx.json(res, 409, { ok: false, error: 'gate_not_ready' });
+          }
+        }
+        // 仅更新本次动作，避免用之前读到的整份闸位覆盖并发撤权。
+        const result = await bridgeApi<{ ok?: boolean; config?: { actionGate?: Record<string, unknown> } }>(
+          '/api/socialV2/config', {
+            method: 'POST',
+            body: { actionGate: allowDesktop ? { allowDesktop } : { enabled: true, allowDesktop } },
+            timeoutMs: 4500,
+          });
+        const live = result?.config?.actionGate;
+        if (result?.ok !== true || live?.enabled !== true || live.allowDesktop !== allowDesktop || (allowDesktop && live.lockAll === true)) {
+          return ctx.json(res, 502, { ok: false, error: 'gate_readback_mismatch' });
+        }
+        ctx.json(res, 200, { ok: true, allowDesktop: live.allowDesktop, gateEnabled: live.enabled });
       } catch (err) {
         const reason = classifyBridgeError(err);
         ctx.json(res, 502, { ok: false, error: reason.detail });
       }
-    }, { readOnly: false, timeoutMs: 8000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 8000 });
   }
 };

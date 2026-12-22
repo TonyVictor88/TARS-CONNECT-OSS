@@ -51,7 +51,7 @@ test('MWG-2 Text2Mem 双层校验：拦坏教训/缺依据/重复条目，放行
   assert.equal(good.ok, true);
 });
 
-test('MWG-3 Letta 快照管理器：原子留底、按限额淘汰旧快照、安全回滚', () => {
+test('MWG-3 Letta 快照管理器：原子留底、按限额淘汰旧快照、安全回滚', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mwg-snap-'));
   try {
     const target = path.join(tmpDir, 'intents.json');
@@ -79,7 +79,7 @@ test('MWG-3 Letta 快照管理器：原子留底、按限额淘汰旧快照、�
     assert.equal(latest.ok, true);
     assert.equal(JSON.parse(fs.readFileSync(target, 'utf8')).v, 3);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await fs.promises.rm(tmpDir, { recursive: true, force: true });
   }
 });
 

@@ -105,6 +105,26 @@ function clampLimit(limit) {
   return Math.floor(n);
 }
 
+function visibilityFields(entry) {
+  return {
+    ...(typeof entry.scope === 'string' ? { scope: entry.scope } : {}),
+    ...(typeof entry.visibility === 'string' ? { visibility: entry.visibility } : {}),
+    ...(typeof entry.private === 'boolean' ? { private: entry.private } : {}),
+  };
+}
+
+function scoreFields(raw) {
+  const fields = {};
+  for (const key of ['importance', 'hitCount', 'lastAccessAt', 'createdAt']) {
+    if (typeof raw[key] === 'number' || typeof raw[key] === 'string') fields[key] = raw[key];
+  }
+  return fields;
+}
+
+function ownerPrivate(entry) {
+  return entry.scope === 'owner_private' || entry.visibility === 'owner_private' || entry.private === true;
+}
+
 /** 归一化单条记录：缺字段补默认；缺 id 且缺 text 的脏条目丢弃。 */
 function normalizeEntry(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -112,6 +132,8 @@ function normalizeEntry(raw) {
   const text = String(raw.text ?? '');
   if (!id && !text) return null;
   return {
+    ...visibilityFields(raw),
+    ...scoreFields(raw),
     id: id || generateId(),
     category: String(raw.category ?? 'general'),
     text,
@@ -203,25 +225,27 @@ function compareSnapshotsNewestFirst(a, b) {
 }
 
 /**
- * 写入前快照留底。目标不存在 / 内容为空 → 直接返回（不建目录、不写文件），保证首次写不产生快照。
- * 整个流程整体 try/catch：失败只 console.warn，绝不阻断主写入。
- * 裁剪只保留最新 maxSnapshots 份；删除失败忽略。
+ * 首次写入没有旧内容。其余写入必须先成功留底，包括人工恢复前的损坏原件。
+ * 只在快照落盘成功后裁剪历史。遇到名称碰撞也不覆盖旧快照。
  */
 function snapshotBeforeWrite(targetPath, maxSnapshots = DEFAULT_MAX_SNAPSHOTS) {
+  const target = resolveStorePath(targetPath);
+  let raw;
   try {
-    const target = resolveStorePath(targetPath);
-    if (!fs.existsSync(target)) return null;
-    const raw = fs.readFileSync(target, 'utf8');
-    if (!raw.trim()) return null;
-
-    const histDir = resolveHistoryDir(target);
+    raw = fs.readFileSync(target);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw new SelfMemoryError('无法读取自记忆原件，已停止写入', 'STORE_UNREADABLE', error.code);
+  }
+  const histDir = resolveHistoryDir(target);
+  const name = makeSnapshotName();
+  try {
     fs.mkdirSync(histDir, { recursive: true });
-    const name = makeSnapshotName();
-    const dst = path.join(histDir, name);
-    const tmp = `${dst}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, raw, 'utf8');
-    fs.renameSync(tmp, dst);
-
+    fs.writeFileSync(path.join(histDir, name), raw, { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    throw new SelfMemoryError('自记忆快照失败，未覆盖原件', 'SNAPSHOT_FAILED', error.code);
+  }
+  try {
     const keep = Number.isInteger(maxSnapshots) && maxSnapshots > 0 ? maxSnapshots : DEFAULT_MAX_SNAPSHOTS;
     const all = fs
       .readdirSync(histDir)
@@ -232,18 +256,17 @@ function snapshotBeforeWrite(targetPath, maxSnapshots = DEFAULT_MAX_SNAPSHOTS) {
       })
       .sort(compareSnapshotsNewestFirst);
 
-    for (const old of all.slice(keep)) {
+    for (const old of all.filter(item => item.name !== name).slice(keep - 1)) {
       try {
         fs.unlinkSync(path.join(histDir, old.name));
       } catch {
         // 删除失败忽略，不影响主流程
       }
     }
-    return name;
   } catch (err) {
-    console.warn('[self-memory-store] 写入前快照留底失败（不阻断主写入）:', err && err.message ? err.message : err);
-    return null;
+    console.warn('[self-memory-store] 历史快照裁剪失败:', err?.message ?? err);
   }
+  return name;
 }
 
 /** 原子写：先落同目录 tmp 文件，写完 rename 覆盖目标；中途失败不留半截 JSON。 */
@@ -253,26 +276,39 @@ function writeStore(storePath, store, { skipSnapshot = false } = {}) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const payload = JSON.stringify({ ...store, updatedAt: new Date().toISOString() }, null, 2);
   const tmp = `${target}.tmp-${crypto.randomBytes(6).toString('hex')}`;
-  fs.writeFileSync(tmp, payload, 'utf8');
-  fs.renameSync(tmp, target);
+  try {
+    fs.writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, target);
+  } catch (error) {
+    if (error.code !== 'EEXIST') {
+      try { fs.unlinkSync(tmp); } catch { /* keep the original error */ }
+    }
+    throw error;
+  }
 }
 
-/**
- * 安全读取自记忆库。
- * 文件不存在 / 空 / 坏 JSON / 结构不对时，返回含默认置顶身份立场条目的合法结构；绝不抛异常。
- */
-export function readSelfMemory(storePath) {
-  const target = resolveStorePath(storePath);
+function validStore(raw) {
+  return raw && typeof raw === 'object' && (raw.version === undefined || raw.version === VERSION)
+    && Array.isArray(raw.entries) && raw.entries.every(e =>
+      e && typeof e.text === 'string' && (e.text || String(e.id ?? '').trim()));
+}
+
+// 只有 ENOENT 代表首次使用。不能用 existsSync 把不可读误判为不存在。
+function readStoreStrict(storePath) {
+  let content;
+  try {
+    content = fs.readFileSync(resolveStorePath(storePath));
+  } catch (error) {
+    if (error.code === 'ENOENT') return emptyStore();
+    throw new SelfMemoryError('自记忆库读取失败，未覆盖原件', 'STORE_UNREADABLE', error.code);
+  }
   let raw;
   try {
-    if (!fs.existsSync(target)) return emptyStore();
-    const content = fs.readFileSync(target, 'utf8');
-    if (!content.trim()) return emptyStore();
-    raw = JSON.parse(content);
-  } catch {
-    return emptyStore();
+    raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(content));
+  } catch { /* invalid encoding, truncated or empty */ }
+  if (!validStore(raw)) {
+    throw new SelfMemoryError('自记忆库损坏或版本不兼容，请先预览健康快照', 'STORE_CORRUPT');
   }
-  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.entries)) return emptyStore();
 
   const entries = raw.entries.map(normalizeEntry).filter(Boolean);
   // 种子条目保底：库内缺种子则补上（只读返回，不落盘）；已存在不重复叠加。
@@ -283,6 +319,12 @@ export function readSelfMemory(storePath) {
     updatedAt: String(raw.updatedAt ?? new Date().toISOString()),
     entries,
   };
+}
+
+/** 只读人设摘要保留原有种子保底。所有写路径和工具查询均走严格读取。 */
+export function readSelfMemory(storePath) {
+  try { return readStoreStrict(storePath); }
+  catch (error) { return { ...emptyStore(), readError: error.code || 'STORE_UNREADABLE' }; }
 }
 
 /**
@@ -349,9 +391,10 @@ function matchesEntry(entry, token) {
  * 置顶优先，同置顶组内按 updatedAt 倒序；query 为空（含纯空格）时返回最近 limit 条。
  * 返回 { total, items }：total = 命中总数，items = 至多 limit 条。
  */
-export function querySelfMemories(query, { limit = DEFAULT_LIMIT, storePath } = {}) {
+export function querySelfMemories(query, { limit = DEFAULT_LIMIT, storePath, excludeOwnerPrivate = false } = {}) {
   const q = String(query ?? '').trim();
-  const { entries } = readSelfMemory(storePath);
+  const store = readStoreStrict(storePath);
+  const entries = excludeOwnerPrivate ? store.entries.filter(e => !ownerPrivate(e)) : store.entries;
 
   let matched;
   if (!q) {
@@ -371,7 +414,7 @@ export function querySelfMemories(query, { limit = DEFAULT_LIMIT, storePath } = 
  * 新增或更新一条自记忆。先过隐私闸：命中即抛 SelfMemoryError(code=PRIVACY_GUARD_REJECTED) 且不落盘。
  * 合法时原子写入，返回写入后的条目（含 id/updatedAt/pinned/tags/category）。
  */
-export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, storePath } = {}) {
+export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, storePath, scope, visibility, private: isPrivate } = {}) {
   const cleanText = String(text ?? '').trim();
   if (!cleanText) throw new SelfMemoryError('条目 text 不能为空', 'BAD_TEXT');
 
@@ -390,7 +433,7 @@ export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, st
     throw new SelfMemoryError(`安全监管拦截污染写入: ${safetyEval.reasons.join(', ')}`, 'SAFETY_QUARANTINED');
   }
 
-  const store = readSelfMemory(storePath);
+  const store = readStoreStrict(storePath);
   const nowIso = new Date().toISOString();
   const trimmedId = id ? String(id).trim() : '';
   const existingIdx = trimmedId ? store.entries.findIndex((e) => e.id === trimmedId) : -1;
@@ -399,6 +442,8 @@ export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, st
   if (existingIdx >= 0) {
     const old = store.entries[existingIdx];
     entry = {
+      ...visibilityFields(old),
+      ...scoreFields(old),
       id: old.id,
       category: category ? String(category) : old.category,
       text: cleanText,
@@ -409,6 +454,7 @@ export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, st
     store.entries[existingIdx] = entry;
   } else {
     entry = {
+      ...visibilityFields({ scope, visibility, private: isPrivate }),
       id: trimmedId || generateId(),
       category: category ? String(category) : 'general',
       text: cleanText,
@@ -426,7 +472,7 @@ export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, st
 /** 按 id 删除；不存在时 removed:false 且不改文件。返回 { removed, id }。 */
 export function removeSelfMemory(id, { storePath } = {}) {
   const targetId = String(id ?? '').trim();
-  const store = readSelfMemory(storePath);
+  const store = readStoreStrict(storePath);
   const idx = store.entries.findIndex((e) => e.id === targetId);
   if (idx < 0) return { removed: false, id: targetId };
 
@@ -469,7 +515,7 @@ export function listSelfMemorySnapshots({ storePath, limit = DEFAULT_MAX_SNAPSHO
  * 不写任何文件、不建目录。快照不存在抛 SNAPSHOT_NOT_FOUND；结构损坏抛 SNAPSHOT_CORRUPT。
  * 回滚前先对当前状态留底（回滚本身可撤销），再以 skipSnapshot 写回。
  */
-export function rollbackSelfMemorySnapshot(snapshotName, { storePath } = {}) {
+function readSnapshot(snapshotName, storePath) {
   if (typeof snapshotName !== 'string' || !SNAPSHOT_NAME_RE.test(snapshotName)) {
     throw new SelfMemoryError(`非法快照文件名: ${String(snapshotName)}`, 'INVALID_SNAPSHOT');
   }
@@ -483,24 +529,37 @@ export function rollbackSelfMemorySnapshot(snapshotName, { storePath } = {}) {
     if (!fs.existsSync(snapPath)) {
       throw new SelfMemoryError(`快照不存在: ${snapshotName}`, 'SNAPSHOT_NOT_FOUND');
     }
-    parsed = JSON.parse(fs.readFileSync(snapPath, 'utf8'));
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(snapPath)));
   } catch (err) {
     if (err instanceof SelfMemoryError) throw err;
     throw new SelfMemoryError(`快照读取/解析失败: ${snapshotName}`, 'SNAPSHOT_CORRUPT');
   }
 
-  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.entries)) {
-    throw new SelfMemoryError(`快照结构损坏（entries 须为数组）: ${snapshotName}`, 'SNAPSHOT_CORRUPT');
+  if (!validStore(parsed)) {
+    throw new SelfMemoryError(`快照格式或版本不兼容: ${snapshotName}`, 'SNAPSHOT_CORRUPT');
   }
-  if (parsed.version !== undefined && typeof parsed.version !== 'number') {
-    throw new SelfMemoryError(`快照版本字段非法: ${snapshotName}`, 'SNAPSHOT_CORRUPT');
-  }
+  return parsed;
+}
 
-  // 回滚前留底当前状态，保证这次回滚本身可撤销。
-  snapshotBeforeWrite(target);
+export function previewSelfMemoryRecovery({ storePath } = {}) {
+  for (const { name } of listSelfMemorySnapshots({ storePath })) {
+    try {
+      const data = readSnapshot(name, storePath);
+      return { ok: true, name, version: data.version, count: data.entries.length };
+    } catch (error) {
+      if (!(error instanceof SelfMemoryError)) throw error;
+    }
+  }
+  return { ok: false, error: 'NO_USABLE_SNAPSHOT' };
+}
+
+export function rollbackSelfMemorySnapshot(snapshotName, { storePath } = {}) {
+  const target = resolveStorePath(storePath);
+  const parsed = readSnapshot(snapshotName, storePath);
+  const backup = snapshotBeforeWrite(target);
   writeStore(target, parsed, { skipSnapshot: true });
 
-  return { ok: true, restored: snapshotName, version: parsed.version, count: parsed.entries.length };
+  return { ok: true, restored: snapshotName, backup, version: parsed.version, count: parsed.entries.length };
 }
 
 // ── 记忆体检与脏数据审计/清理（确定性去重、格式修复、带偏与注入检测） ──
@@ -619,7 +678,7 @@ export function auditAndCleanSelfMemory({
   now = Date.now(),
 } = {}) {
   const target = resolveStorePath(storePath);
-  const store = readSelfMemory(target);
+  const store = readStoreStrict(target);
   const originalEntries = store.entries.map((e) => ({ ...e, tags: Array.isArray(e.tags) ? [...e.tags] : [] }));
 
   const autoCleaned = [];
@@ -698,13 +757,15 @@ export function auditAndCleanSelfMemory({
   for (const entry of stage1) {
     const isProtected = entry.id === SEED_ENTRY.id || entry.pinned === true;
     const normKey = normalizeMemoryAuditKey(entry.text);
+    const identity = JSON.stringify([visibilityFields(entry), normKey]);
 
     let duplicateOf = null;
-    if (normKey && seenKeys.has(normKey)) {
-      duplicateOf = seenKeys.get(normKey);
+    if (normKey && seenKeys.has(identity)) {
+      duplicateOf = seenKeys.get(identity);
     } else if (normKey && normKey.length >= 12) {
       for (const existing of kept) {
-        if (existing.category !== entry.category) continue;
+        if (existing.category !== entry.category || existing.scope !== entry.scope
+          || existing.visibility !== entry.visibility || existing.private !== entry.private) continue;
         const exKey = normalizeMemoryAuditKey(existing.text);
         if (!exKey) continue;
         const shorter = normKey.length <= exKey.length ? normKey : exKey;
@@ -728,7 +789,7 @@ export function auditAndCleanSelfMemory({
     }
 
     kept.push(entry);
-    if (normKey && !seenKeys.has(normKey)) seenKeys.set(normKey, entry);
+    if (normKey && !seenKeys.has(identity)) seenKeys.set(identity, entry);
   }
 
   const nonSeedTotal = originalEntries.filter((e) => e.id !== SEED_ENTRY.id).length;
@@ -802,8 +863,18 @@ export function compactSelfMemory({
   maxActive = 80,
 } = {}) {
   const target = resolveStorePath(storePath);
-  const store = readStore(target);
+  const store = readStoreStrict(target);
+  let archiveClass;
   const res = applyMemoryDecayAndSummarize(store.entries, {
+    // 480 chars fit seven 60-char snippets plus separators. Defer the rest,
+    // including any other visibility class, to a later compaction.
+    maxChanges: Math.floor(480 / (60 + 3)),
+    canArchive(entry) {
+      if (!entry.text.trim()) return false;
+      const identity = JSON.stringify(visibilityFields(entry));
+      archiveClass ??= identity;
+      return archiveClass === identity;
+    },
     now,
     halfLifeDays,
     forgetThreshold,
@@ -811,7 +882,13 @@ export function compactSelfMemory({
     maxActive,
   });
   const nextEntries = [...res.retained];
-  if (res.summaryEntry) nextEntries.push(res.summaryEntry);
+  if (res.summaryEntry) {
+    Object.assign(res.summaryEntry, visibilityFields(res.archived[0]));
+    const base = res.summaryEntry.id;
+    const ids = new Set(store.entries.map(e => e.id));
+    for (let n = 2; ids.has(res.summaryEntry.id); n++) res.summaryEntry.id = `${base}-${n}`;
+    nextEntries.push(res.summaryEntry);
+  }
   if (!nextEntries.some((e) => e.id === SEED_ENTRY.id)) nextEntries.unshift(cloneSeed());
 
   const changed = res.archived.length > 0 || res.dropped.length > 0;

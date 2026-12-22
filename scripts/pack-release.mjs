@@ -1,37 +1,81 @@
 // TARS-CONNECT-OSS 发行打包脚本：生成 release/tars-connect-oss-v<ver>.zip 与 manifest.json
-// 用法：node scripts/pack-release.mjs [--version 0.2.0]
+// 只从本地已提交的 HEAD 构建，运行数据和工作区改动不属于发行物。
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { readZipEntries } from '../server/plugins/zip.ts';
 import { sha256File, PROTECTED_PATHS } from './updater.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const args = process.argv.slice(2);
 const vIdx = args.indexOf('--version');
-const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-const version = (vIdx >= 0 && args[vIdx + 1]) ? String(args[vIdx + 1]).replace(/^v/, '') : String(pkg.version || '0.2.0');
+const git = (...args) => execFileSync('git', ['--literal-pathspecs', ...args], { cwd: ROOT, encoding: 'utf8' });
+if (fs.realpathSync(git('rev-parse', '--show-toplevel').trim()) !== fs.realpathSync(ROOT)) {
+  throw new Error('请在独立的 TARS Git 仓库中打包');
+}
+const commit = git('rev-parse', '--verify', 'HEAD').trim();
+const pkg = JSON.parse(git('show', commit + ':package.json'));
+const version = vIdx >= 0 ? (args[vIdx + 1] || '').replace(/^v/, '') : pkg.version;
+if (!/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version)) throw new Error('发行版本号无效');
+
+const required = [
+  'package.json', 'AGENT-SETUP.md', 'scripts/doctor.mjs', 'scripts/setup.ps1', 'scripts/updater.mjs',
+  'server/index.ts', 'qq-bridge/src/bridge.js', 'qq-bridge/config.example.json', 'qq-bridge/package.json',
+  'user-data/persona/instructions.example.md',
+];
+const bundledPlugins = new Set([
+  '_shared', '_template', 'anywhere', 'archive', 'bridge', 'chat', 'console', 'contract', 'gate',
+  'guardian', 'handoff', 'low-power', 'monitor', 'mood', 'overview', 'plugins', 'see', 'settings',
+  'timeline', 'tts', 'vivian', 'wd-tagger',
+]);
+const publicRoots = new Set(['.github', 'assets', 'bin', 'docs', 'scripts', 'server', 'tests', 'ui']);
+const publicFiles = new Set([...required, '.gitignore', 'CHANGELOG.md', 'LICENSE', 'README.md', 'start.bat', 'stop.bat']);
+function publishable(name) {
+  if (publicFiles.has(name)) return true;
+  const parts = name.split('/');
+  if (parts.some(p => /^(?:__pycache__|\.git|\.rollback|\.env(?:\..*)?|node_modules|state|logs|archives|runtime|user-data|persona|config\.json|dsh|snowluma|release|tools)$/i.test(p))) return false;
+  if (/\.(?:py[co]|key|pem|token|credentials.*|bak.*|log|tmp|gguf|onnx|safetensors|bin)$/i.test(name)) return false;
+  return publicRoots.has(parts[0]) || (parts[0] === 'plugins' && bundledPlugins.has(parts[1]))
+    || name.startsWith('qq-bridge/src/');
+}
+
+const members = [];
+for (const record of git('ls-tree', '-rz', commit).split('\0')) {
+  if (!record) continue;
+  const name = record.slice(record.indexOf('\t') + 1);
+  if (!publishable(name)) continue;
+  if (!/^100(?:644|755) blob /.test(record)) throw new Error('不支持链接或子模块：' + name);
+  members.push(name);
+}
+for (const name of required) if (!members.includes(name)) throw new Error('提交缺少发行必需文件：' + name);
 
 const relDir = path.join(ROOT, 'release');
 fs.mkdirSync(relDir, { recursive: true });
 const fileName = `tars-connect-oss-v${version}.zip`;
 const zipPath = path.join(relDir, fileName);
-if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
-
-const exclude = new Set(['release', '.git', 'node_modules', '.rollback', 'logs', 'state', 'qq-bridge/state', 'qq-bridge/config.json']);
-const items = fs.readdirSync(ROOT)
-  .filter((name) => !exclude.has(name))
-  .map((name) => path.join(ROOT, name));
-
-execFileSync('powershell.exe', [
-  '-NoProfile', '-NonInteractive', '-Command',
-  `$items = @(${items.map((p) => `'${p.replace(/'/g, "''")}'`).join(',')}); Compress-Archive -Path $items -DestinationPath '${zipPath.replace(/'/g, "''")}' -CompressionLevel Optimal`,
-], { stdio: 'inherit' });
+const staging = fs.mkdtempSync(path.join(relDir, 'pack-'));
+try {
+  const tmp = path.join(staging, fileName);
+  git('archive', '--format=zip', '--output=' + tmp, commit, '--', ...members);
+  const entries = readZipEntries(fs.readFileSync(tmp), {
+    maxEntries: 16000, maxBytes: 128 * 1024 * 1024, maxUnzipped: 256 * 1024 * 1024,
+  });
+  const expected = new Set(members);
+  for (const entry of entries) {
+    if (!entry.isDirectory && !expected.delete(entry.name)) throw new Error('未批准的发行成员：' + entry.name);
+  }
+  if (expected.size) throw new Error('缺少发行成员：' + [...expected].join(', '));
+  fs.renameSync(tmp, zipPath);
+} finally {
+  await fs.promises.rm(staging, { recursive: true, force: true, maxRetries: 2 });
+}
 
 const sha256 = sha256File(zipPath);
 const sizeBytes = fs.statSync(zipPath).size;
 const manifest = {
   schema: 'tars-oss-manifest-v1',
   version,
+  commit,
   channel: 'stable',
   file: fileName,
   sizeBytes,

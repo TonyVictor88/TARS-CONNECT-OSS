@@ -662,7 +662,7 @@ export class NodeApiClient extends AbstractApiClient {
    * session/follow 的 event 帧映射成旧 pumpMux 能消费的 session/event 信封。
    */
   events = {
-    mux: (_payload, signal, onOpen) => this.openRemoteEventStream(signal, onOpen),
+    mux: (options, signal, onOpen) => this.openRemoteEventStream(signal, onOpen, options),
     host: (_payload, signal, onOpen) => this.openRemoteEventStream(signal, onOpen),
     follow: (sessionId) => this._followSession(sessionId),
     /**
@@ -679,8 +679,8 @@ export class NodeApiClient extends AbstractApiClient {
     },
   };
 
-  openRemoteEventStream(signal, onOpen) {
-    const gen = this._remoteMuxGenerator(signal, onOpen);
+  openRemoteEventStream(signal, onOpen, options) {
+    const gen = this._remoteMuxGenerator(signal, onOpen, options);
     return {
       [Symbol.asyncIterator]: () => gen,
       follow: (sessionId) => this._followSession(sessionId),
@@ -696,7 +696,17 @@ export class NodeApiClient extends AbstractApiClient {
     if (this._muxSendOpen) this._muxSendOpen(sid);
   }
 
-  async *_remoteMuxGenerator(signal, onOpen) {
+  muxQueueStats() {
+    const s = this._muxStats;
+    return {
+      depth: s?.depth ?? 0, bytes: s?.bytes ?? 0, skippedChunks: s?.skippedChunks ?? 0,
+      oldestWaitMs: s?.depth ? Math.max(0, Date.now() - s.oldest) : 0,
+      maxFrames: 4096, maxBytes: 64 * 1024 * 1024,
+      overloaded: s?.overloaded ?? false, overloads: this._muxOverloads ?? 0,
+    };
+  }
+
+  async *_remoteMuxGenerator(signal, onOpen, options) {
     const own = signal === undefined ? new AbortController() : undefined;
     const sig = signal ?? own.signal;
     sig.throwIfAborted();
@@ -706,6 +716,9 @@ export class NodeApiClient extends AbstractApiClient {
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(url, { headers: { cookie: this.cookie } });
     const inbox = [];
+    const { maxFrames, maxBytes } = this.muxQueueStats();
+    const stats = { depth: 0, bytes: 0, oldest: 0, skippedChunks: 0, overloaded: false };
+    this._muxStats = stats;
     let wake;
     let socketOpen = false;
     let eventStreamId = null;
@@ -714,8 +727,7 @@ export class NodeApiClient extends AbstractApiClient {
     const followed = new Set();
     const streamToSession = new Map();
     const sessionToStream = new Map();
-    const enqueue = (item) => {
-      inbox.push(item);
+    const notify = () => {
       wake?.();
       wake = undefined;
     };
@@ -725,7 +737,7 @@ export class NodeApiClient extends AbstractApiClient {
       if (this._muxSendOpen === sendOpen) this._muxSendOpen = null;
       // 连接断开（含鉴权失败/DSH 重启）时丢弃旧 Cookie，重连会重新 token exchange。
       if (!sig.aborted) this.invalidateAuth();
-      enqueue({ kind: 'end' });
+      notify();
     };
     const sendOpen = (sessionId) => {
       if (ended || !socketOpen || sessionToStream.has(sessionId) || followed.has(sessionId)) return;
@@ -786,6 +798,25 @@ export class NodeApiClient extends AbstractApiClient {
       if (!ended) onOpen?.();
     };
     const handleMessage = (event) => {
+      if (ended) return;
+      const enqueue = (item) => {
+        // Native WebSocket has no pause(). On overload stop intake, drain accepted
+        // frames in order and signal the existing re-follow loop. Never replay
+        // historical turn/end as a fresh reply or synthesize an approval.
+        const bytes = Buffer.byteLength(event.data);
+        if (inbox.length >= maxFrames || stats.bytes + bytes > maxBytes) {
+          stats.overloaded = true;
+          this._muxOverloads = (this._muxOverloads ?? 0) + 1;
+          endStream();
+          socket.close();
+          return;
+        }
+        inbox.push({ ...item, bytes, at: Date.now() });
+        stats.depth = inbox.length;
+        stats.bytes += bytes;
+        stats.oldest = inbox[0].at;
+        notify();
+      };
       let msg;
       try {
         if (typeof event.data !== 'string') throw new Error('binary frame');
@@ -838,6 +869,12 @@ export class NodeApiClient extends AbstractApiClient {
           }
           // emit/cancel 帧忽略
         } else if (sessionId && msg.value?.type === 'event') {
+          // The bridge only consumes complete assistant/message blocks. Other
+          // consumers keep the original stream, including assistant/chunk.
+          if (options?.skipAssistantChunks === true && msg.value.event?.type === 'assistant/chunk') {
+            stats.skippedChunks++;
+            return;
+          }
           enqueue({
             kind: 'frame',
             envelope: {
@@ -918,13 +955,21 @@ export class NodeApiClient extends AbstractApiClient {
       while (true) {
         while (inbox.length > 0) {
           const item = inbox.shift();
-          if (item.kind === 'end') return;
+          stats.depth = inbox.length;
+          stats.bytes -= item.bytes;
+          stats.oldest = inbox[0]?.at ?? 0;
           yield item.envelope;
         }
+        if (stats.overloaded) {
+          throw Object.assign(new Error('DSH 事件队列超限，后续事件可能缺失，将重新订阅'), { code: 'MUX_OVERLOAD' });
+        }
+        if (ended) return;
         await new Promise((resolve) => { wake = resolve; });
       }
     } finally {
       if (this._muxSendOpen === sendOpen) this._muxSendOpen = null;
+      inbox.length = 0;
+      stats.depth = stats.bytes = stats.oldest = 0;
       sig.removeEventListener('abort', handleAbort);
       socket.removeEventListener('open', handleOpen);
       socket.removeEventListener('message', handleMessage);

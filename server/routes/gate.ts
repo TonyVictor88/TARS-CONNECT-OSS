@@ -7,8 +7,8 @@
  *  ① 同源门 → ② Content-Type: application/json → ③ 一次性绑定 token（pluginId='gate'，族 'gate'）
  *
  * 入参校验：
- *  - body 只接受 7 个布尔键：enabled / lockAll / allowSend / allowVoice /
- *    allowFileWrite / allowMemoryWrite / allowPhone；
+ *  - body 只接受 9 个布尔键：enabled / lockAll / allowSend / allowVoice /
+ *    allowFileWrite / allowExternalFile / allowMemoryWrite / allowPhone / allowDesktop；
  *  - 白名单外字段 → 400 invalid_field（响应带 field）；
  *  - 非布尔值     → 400 invalid_type（响应带 field）；
  *  - 空 body {}   → 400 bad_request。
@@ -16,9 +16,9 @@
  * 落盘顺序（安全第一，缺一步不上）：
  *  ① 严格读基线：损坏 / 缺字段 → 500 config_corrupt，绝不覆盖；
  *  ② 先备份 config.json.bak-<yyyymmdd-hhmmss>（同目录）；备份失败整个操作中止；
- *  ③ 深合并 patch 到内存对象（只动 socialV2.actionGate 的七个键）；
+ *  ③ 深合并 patch 到内存对象（只动 socialV2.actionGate 的已知键）；
  *  ④ 临时文件 config.json.tmp-<pid>-<hex> → fsync → rename 原子替换；
- *  ⑤ 重新读盘逐字段比对；不一致 → 500 readback_mismatch，并把备份恢复回去；
+ *  ⑤ 临时文件校验、原件比对、替换后读回。冲突保留其它写入者的版本和本次备份；
  *  ⑥ 桥在线且提供 REST 时 POST /api/socialV2/config 热同步；失败 / 离线一律
  *    bridgeSynced:false，绝不假装同步成功。
  *
@@ -28,10 +28,11 @@
  *  - 本路由不读环境变量、不接外部域名，出站只允许本机回环 3100。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { readFile, rename, copyFile, rm } from 'node:fs/promises';
-import { openSync, fsyncSync, closeSync, writeSync, readFileSync, existsSync } from 'node:fs';
+import { readFile, copyFile, rm } from 'node:fs/promises';
+import { openSync, fsyncSync, closeSync, writeFileSync, readFileSync, existsSync, renameSync, constants } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { EXPLICIT_CONSENT } from '../../qq-bridge/src/action-gate.js';
 import { BRIDGE_CONFIG } from '../config.ts';
 import { probeTcp } from '../probe.ts';
 import { handleWrite } from '../plugins/write-gate.ts';
@@ -51,6 +52,7 @@ const GATE_KEYS = [
   'allowExternalFile',
   'allowMemoryWrite',
   'allowPhone',
+  'allowDesktop',
 ] as const;
 
 type GateKey = (typeof GATE_KEYS)[number];
@@ -99,6 +101,7 @@ function stampLocal(d: Date = new Date()): string {
 /* ------------------------------------------------------------------ */
 
 type Baseline = {
+  original: string;
   obj: Record<string, unknown>;
   gate: GateMap;
 };
@@ -114,6 +117,7 @@ async function readBaseline(): Promise<Baseline | null> {
   } catch {
     return null;
   }
+  const original = raw;
   if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
 
   let parsed: unknown;
@@ -132,14 +136,14 @@ async function readBaseline(): Promise<Baseline | null> {
   const gate = {} as GateMap;
   for (const key of GATE_KEYS) {
     const v = actionGate[key];
-    if (key === 'allowExternalFile' && v === undefined) {
-      gate[key] = true;
+    if (EXPLICIT_CONSENT.includes(key) && v === undefined) {
+      gate[key] = false;
       continue;
     }
     if (typeof v !== 'boolean') return null;
     gate[key] = v;
   }
-  return { obj: parsed, gate };
+  return { obj: parsed, gate, original };
 }
 
 /* ------------------------------------------------------------------ */
@@ -166,15 +170,16 @@ function readConsoleToken(obj: Record<string, unknown>): string {
 /* ------------------------------------------------------------------ */
 
 /**
- * 桥在线则 POST /api/socialV2/config {actionGate} 热同步；
+ * 桥在线则 POST /api/socialV2/config 从当前文件重读，禁止重放已过期的高权限快照。
  * 离线 / 超时 / 非 2xx / 桥报 ok:false 一律返回 false，不抛错、不假装成功。
  */
 async function syncToBridge(nextGate: GateMap, obj: Record<string, unknown>): Promise<boolean> {
+  if (Number(obj.consolePort ?? BRIDGE_PORT) !== BRIDGE_PORT) return false;
   const probe = await probeTcp(BRIDGE_HOST, BRIDGE_PORT, 800);
   if (!probe.up) return false;
 
   const token = readConsoleToken(obj);
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'x-tars-gate-sync': 'reload' };
   if (token) headers['x-console-token'] = token;
 
   let res: Response;
@@ -182,7 +187,8 @@ async function syncToBridge(nextGate: GateMap, obj: Record<string, unknown>): Pr
     res = await fetch(`http://${BRIDGE_HOST}:${BRIDGE_PORT}${BRIDGE_SYNC_PATH}`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ actionGate: nextGate }),
+      body: '{}',
+      redirect: 'error',
       signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
     });
   } catch {
@@ -196,7 +202,9 @@ async function syncToBridge(nextGate: GateMap, obj: Record<string, unknown>): Pr
   } catch {
     return false;
   }
-  return !(isPlainObject(data) && data.ok === false);
+  if (!isPlainObject(data) || data.ok !== true || data.gateReloaded !== true || !isPlainObject(data.config)) return false;
+  const live = readbackGate({ socialV2: data.config });
+  return live !== null && GATE_KEYS.every(key => live[key] === nextGate[key]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -215,7 +223,7 @@ type PersistResult =
   | { ok: true; value: PersistOk }
   | { ok: false; status: number; error: string; field?: string };
 
-/** 从读回对象里取七个闸键；缺键 / 类型不符返回 null。 */
+/** 从读回对象里取全部闸键；缺键 / 类型不符返回 null。 */
 function readbackGate(obj: unknown): GateMap | null {
   if (!isPlainObject(obj)) return null;
   const socialV2 = obj.socialV2;
@@ -246,9 +254,12 @@ async function persistGate(patch: Partial<Record<GateKey, boolean>>): Promise<Pe
   }
 
   // ② 先备份：备份失败整个操作中止，原文件不动。
-  const backup = join(dirname(BRIDGE_CONFIG), `${basename(BRIDGE_CONFIG)}.bak-${stampLocal()}`);
+  const backup = join(dirname(BRIDGE_CONFIG), `${basename(BRIDGE_CONFIG)}.bak-${stampLocal()}-${randomBytes(4).toString('hex')}`);
   try {
-    await copyFile(BRIDGE_CONFIG, backup);
+    await copyFile(BRIDGE_CONFIG, backup, constants.COPYFILE_EXCL);
+    if (await readFile(backup, 'utf8') !== baseline.original) {
+      return { ok: false, status: 409, error: 'config_changed' };
+    }
   } catch {
     return { ok: false, status: 500, error: 'backup_failed' };
   }
@@ -259,7 +270,7 @@ async function persistGate(patch: Partial<Record<GateKey, boolean>>): Promise<Pe
   if (!isPlainObject(socialV2)) {
     return { ok: false, status: 500, error: 'config_corrupt' };
   }
-  socialV2.actionGate = next;
+  socialV2.actionGate = { ...(socialV2.actionGate as Record<string, unknown>), ...next };
 
   const outText = JSON.stringify(outObj, null, 2);
   JSON.parse(outText); // 序列化产物回解析校验
@@ -269,53 +280,41 @@ async function persistGate(patch: Partial<Record<GateKey, boolean>>): Promise<Pe
   const tmp = `${BRIDGE_CONFIG}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
   let wroteTmp = false;
   try {
-    const buf = Buffer.from(outText, 'utf8');
-    const fd = openSync(tmp, 'w');
+    const fd = openSync(tmp, 'wx', 0o600);
+    wroteTmp = true;
     try {
-      writeSync(fd, buf, 0, buf.length, 0);
+      writeFileSync(fd, outText, 'utf8');
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
-    wroteTmp = true;
-    await rename(tmp, BRIDGE_CONFIG);
+    if (readFileSync(tmp, 'utf8') !== outText) throw new Error('staged_readback_mismatch');
+    // 与桥或编辑器发生冲突时，保留新版本。比较到替换之间不让出事件循环。
+    if (readFileSync(BRIDGE_CONFIG, 'utf8') !== baseline.original) {
+      return { ok: false, status: 409, error: 'config_changed' };
+    }
+    renameSync(tmp, BRIDGE_CONFIG);
     wroteTmp = false;
   } catch (err) {
-    console.error('[gate] persist tmp/rename failed:', err && (err as NodeJS.ErrnoException).code, err && (err as Error).message);
-    if (wroteTmp) {
-      try {
-        await rm(tmp, { force: true });
-      } catch {
-        /* 尽力清理 */
-      }
-    }
+    console.error('[gate] persist failed:', (err as NodeJS.ErrnoException).code || 'io_error');
     return { ok: false, status: 500, error: 'persist_failed' };
+  } finally {
+    if (wroteTmp) {
+      try { await rm(tmp, { force: true }); }
+      catch { console.error('[gate] temporary file cleanup failed'); }
+    }
   }
 
-  // ⑤ 重新读盘逐字段比对；不一致 → 回滚备份并报 readback_mismatch。
+  // ⑤ 已验证再替换。此后其他进程可能已撤权，不能用旧备份覆盖更新的状态。
   let readback: GateMap | null = null;
   try {
-    const rbRaw = await readFile(BRIDGE_CONFIG, 'utf8');
-    let rbParsed: unknown;
-    try {
-      rbParsed = JSON.parse(rbRaw.charCodeAt(0) === 0xfeff ? rbRaw.slice(1) : rbRaw);
-    } catch {
-      rbParsed = null;
-    }
-    readback = readbackGate(rbParsed);
+    const raw = await readFile(BRIDGE_CONFIG, 'utf8');
+    if (raw !== outText) return { ok: false, status: 409, error: 'config_changed' };
+    readback = readbackGate(JSON.parse(raw));
   } catch {
-    readback = null;
+    return { ok: false, status: 500, error: 'readback_mismatch' };
   }
-
-  const mismatch =
-    readback === null || GATE_KEYS.some((k) => readback[k] !== next[k]);
-
-  if (mismatch) {
-    try {
-      await copyFile(backup, BRIDGE_CONFIG);
-    } catch {
-      /* 回滚失败也不再二次覆写；响应仍报 readback_mismatch */
-    }
+  if (!readback || GATE_KEYS.some(k => readback?.[k] !== next[k])) {
     return { ok: false, status: 500, error: 'readback_mismatch' };
   }
 

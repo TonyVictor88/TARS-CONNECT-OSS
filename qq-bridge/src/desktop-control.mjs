@@ -254,7 +254,13 @@ export function validateDesktopAction(input = {}, cfg = {}) {
 }
 
 /** 构造单次 PowerShell Win32 脚本（所有输入走 base64 JSON，杜绝命令注入）。 */
-export function buildWin32Script(stepsPayload) {
+export function buildWin32Script(stepsPayload, guardSteps = false) {
+  // A single child still handles the batch. Ask the parent before starting each
+  // native step, including the first one after a potentially slow cold start.
+  const guard = guardSteps ? `
+  [Console]::Out.WriteLine('TARS_STEP')
+  [Console]::Out.Flush()
+  if ([Console]::In.ReadLine() -ne 'go') { $cancelled = $true; break }` : '';
   const b64 = Buffer.from(JSON.stringify(stepsPayload), 'utf8').toString('base64');
   return `
 $ErrorActionPreference = 'Stop'
@@ -291,7 +297,8 @@ function Clamp-Coord([int]$v, [int]$maxv) {
   return $v
 }
 
-foreach ($s in $steps) {
+$cancelled = $false
+foreach ($s in $steps) {${guard}
   switch ($s.action) {
     'status' {
       $pt = New-Object TarsDesktopNative+POINT
@@ -396,15 +403,15 @@ foreach ($s in $steps) {
     }
   }
 }
-$outJson = @{ ok=$true; screenWidth=$sw; screenHeight=$sh; results=$results } | ConvertTo-Json -Depth 5 -Compress
+$outJson = @{ ok=(-not $cancelled); cancelled=$cancelled; screenWidth=$sw; screenHeight=$sh; results=$results } | ConvertTo-Json -Depth 5 -Compress
 [Console]::Out.Write([System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($outJson)))
 `.trim();
 }
 
 /** 默认 Win32 执行器（调用 powershell.exe，零第三方依赖）。 */
-export function defaultExecWin32(stepsPayload, { timeoutMs = 15000 } = {}) {
+export function defaultExecWin32(stepsPayload, { timeoutMs = 15000, beforeStep } = {}) {
   return new Promise((resolve) => {
-    const script = buildWin32Script(stepsPayload);
+    const script = buildWin32Script(stepsPayload, typeof beforeStep === 'function');
     const child = spawn('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script,
     ], { windowsHide: true });
@@ -417,7 +424,20 @@ export function defaultExecWin32(stepsPayload, { timeoutMs = 15000 } = {}) {
       try { child.kill(); } catch { /* ignore */ }
       resolve({ ok: false, error: `desktop_control 执行超时（${timeoutMs}ms）` });
     }, timeoutMs);
-    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+    child.stdin.on('error', err => {
+      // A closed pipe cannot authorize any further steps. Keep the exit handler
+      // to collect any already completed results.
+      stderr += String(err.message || err);
+    });
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+      while (!settled && beforeStep && /^TARS_STEP\r?\n/.test(stdout)) {
+        stdout = stdout.replace(/^TARS_STEP\r?\n/, '');
+        let allowed = false;
+        try { allowed = beforeStep() === true; } catch { /* deny on gate failure */ }
+        child.stdin.write(allowed ? 'go\n' : 'stop\n');
+      }
+    });
     child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
     child.on('error', (err) => {
       if (settled) return;
@@ -456,21 +476,50 @@ export function createDesktopController({
   config = {},
   execWin32 = defaultExecWin32,
   grabFrame = null,
-  clock = () => Date.now(),
+  clock = () => performance.now(),
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  canExecute = () => true,
+  maxPending = 8,
 } = {}) {
   const cfg = normalizeDesktopConfig(config);
   const tracker = createActionFrameTracker({ maxFrames: cfg.maxTrackerFrames });
   let stepSeq = 0;
-  let lastActionAt = 0;
+  let lastActionAt = null;
+  const pending = [];
+  let running = false;
+  let generation = 0;
+  function cancelPending() {
+    generation++;
+    for (const job of pending.splice(0)) {
+      job.resolve({ ok: false, cancelled: true, error: '已取消排队的桌面操作' });
+    }
+  }
 
-  async function captureDiff(actionLabel, targetArgs = {}) {
+  async function drain() {
+    if (running) return;
+    running = true;
+    try {
+      while (pending.length) {
+        const job = pending.shift();
+        try {
+          job.resolve(await runWrite(job.spec, job.generation));
+        } catch (error) {
+          job.resolve({ ok: false, action: job.spec.action, error: String(error?.message ?? error) });
+        }
+      }
+    } finally {
+      running = false;
+    }
+  }
+
+  async function captureDiff(step, actionLabel, targetArgs = {}) {
     if (typeof grabFrame !== 'function') return { frame: null, diff: null };
     try {
       const shot = await grabFrame(targetArgs);
       if (!shot?.ok || !Buffer.isBuffer(shot.buffer) || shot.buffer.length === 0) {
         return { frame: null, diff: { changed: false, reason: 'capture_failed', error: shot?.error || 'no_buffer' } };
       }
-      const diff = tracker.push({ step: stepSeq, action: actionLabel, buf: shot.buffer, note: actionLabel });
+      const diff = tracker.push({ step, action: actionLabel, buf: shot.buffer, note: actionLabel });
       return {
         frame: {
           base64: shot.buffer.toString('base64'),
@@ -518,8 +567,8 @@ export function createDesktopController({
     }
 
     if (spec.action === 'screenshot') {
-      stepSeq += 1;
-      const { frame, diff } = await captureDiff('screenshot', {
+      const step = ++stepSeq;
+      const { frame, diff } = await captureDiff(step, 'screenshot', {
         target: spec.target || 'screen',
         title: spec.title || '',
         region: spec.region || '',
@@ -529,38 +578,52 @@ export function createDesktopController({
       return {
         ok: true,
         action: 'screenshot',
-        step: stepSeq,
+        step,
         frame,
         frameDiff: diff,
         tracker: { activeCount: snap.activeCount, evictedCount: snap.evictedCount, dedupedCount: snap.dedupedCount, summaryText: snap.summaryText },
       };
     }
 
-    // 轻量节流保护，避免模型连发导致按键粘连
-    const now = clock();
-    const gap = now - lastActionAt;
-    if (lastActionAt > 0 && cfg.minActionGapMs > 0 && gap < cfg.minActionGapMs) {
-      await new Promise((r) => setTimeout(r, cfg.minActionGapMs - gap));
+    if (pending.length >= maxPending) {
+      return { ok: false, busy: true, error: '桌面操作队列已满' };
     }
+    return new Promise(resolve => {
+      pending.push({ spec, resolve, generation });
+      void drain();
+    });
+  }
+
+  async function runWrite(spec, expected) {
+    const beforeStep = () => expected === generation && canExecute() === true;
+    while (lastActionAt !== null) {
+      const wait = cfg.minActionGapMs - (clock() - lastActionAt);
+      if (wait <= 0) break;
+      await sleep(wait);
+    }
+    if (!beforeStep()) return { ok: false, cancelled: true, error: '桌面操作授权已撤销' };
     lastActionAt = clock();
-    stepSeq += 1;
+    const step = ++stepSeq;
 
     const payload = spec.action === 'batch' ? spec.steps : [spec];
-    const native = await execWin32(payload);
+    const native = await execWin32(payload, { beforeStep });
+    if (native?.cancelled) {
+      return { ok: false, cancelled: true, action: spec.action, step, results: native.results ?? [], error: '桌面操作已中止' };
+    }
     if (!native || native.ok === false) {
-      return { ok: false, action: spec.action, step: stepSeq, error: native?.error || 'Win32 执行失败' };
+      return { ok: false, action: spec.action, step, error: native?.error || 'Win32 执行失败' };
     }
 
     const out = {
       ok: true,
       action: spec.action,
-      step: stepSeq,
+      step,
       screenWidth: native.screenWidth,
       screenHeight: native.screenHeight,
       results: native.results || [],
     };
-    if (spec.verify) {
-      const { frame, diff } = await captureDiff(spec.action, { target: 'screen' });
+    if (spec.verify && beforeStep()) {
+      const { frame, diff } = await captureDiff(step, spec.action, { target: 'screen' });
       out.frameDiff = diff;
       if (frame && diff?.changed !== false) out.frame = frame;
       const snap = tracker.snapshot();
@@ -569,5 +632,5 @@ export function createDesktopController({
     return out;
   }
 
-  return { execute, getTrackerSnapshot: () => tracker.snapshot() };
+  return { execute, cancelPending, getTrackerSnapshot: () => tracker.snapshot() };
 }

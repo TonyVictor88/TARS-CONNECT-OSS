@@ -1,6 +1,6 @@
 # TARS-CONNECT-OSS
 
-**在你的电脑上，养一个看得见屏幕、读得懂群聊、记得住人设、能安全可控操作电脑、并且支持更新包无痛升级的本地 AI 机器人。**
+**在你的电脑上，养一个看得见屏幕、读得懂群聊、记得住人设、能安全可控操作电脑、并且支持本地备份和更新的本地 AI 机器人。**
 
 > 协议：MIT（见 [LICENSE](./LICENSE)） · 当前版本：`v0.2.2` · 更新日志：[CHANGELOG.md](./CHANGELOG.md) · 模板与契约总索引：[docs/templates-and-contracts.md](./docs/templates-and-contracts.md)
 
@@ -21,10 +21,11 @@
 
 ## 项目目标与愿景
 
-1. **人人可部署的本地机器人底座**：普通用户下载后不需要懂一堆散落的脚本，既可以 3 步手动启动，也可以直接把 [AGENT-SETUP.md](./AGENT-SETUP.md) 交给自己的 AI Agent（Antigravity / Codex / Claude Code / Cursor 等）全自动完成环境检查、配置与人设导入。
-2. **代码与数据彻底分离、按更新包无痛升级**：所有版本均以 **GitHub Release 更新包（`.zip` + `manifest.json` + `SHA-256`）** 发布；更新器永远跳过用户数据、记忆、人设与配置，支持一键 `--dry-run` 预览与 `.rollback/` 秒级回滚。
-3. **默认安全、边界清晰**：电脑键鼠、手机控制、语音外呼等高权限动作默认全部关闭，须在控制台手动放行；群聊天然隔离危险操作，零隐式越权。
-4. **完全解耦的开放生态**：不强制绑定任何单一模型或主脑——可接本地 `llama.cpp` / `Ollama` / `ninfer-all` / 任意 OpenAI 兼容 API，也可独立挂载 `DSH` 主脑，方便社区按契约扩展自己的插件。
+1. **让 AI 编程助手协助部署**。把 [AGENT-SETUP.md](./AGENT-SETUP.md) 交给自己的助手，由它检查环境、保留已有配置、初始化人设并逐项验收。首次使用请先核对[当前缺件](./docs/runtime-requirements.md)。
+2. **按更新包升级**。可用 `--dry-run` 预览代码变更与配置补缺，检查 `.rollback/` 中的本次备份。升级与回滚前请停写，并保留用户资料的独立备份。
+3. **按需授权**。默认模板关闭桌面写操作、手机操作、语音和外部文件。使用已有配置时请在开启设备前核对总闸、具体权限和请求来源。
+4. **模型接入**：项目包含本地推理服务与主脑路由的管理逻辑。当前公开代码中的普通聊天路径依赖桥及就绪的 DSH。
+
 
 ---
 
@@ -32,10 +33,10 @@
 
 | 场景 | 你能用它做什么 |
 | :--- | :--- |
-| **QQ 群聊 / 私聊常驻 AI 伴侣** | 接入 OneBot/QQ 桥接，支持群聊多轮语境理解、表情互动、图片 `1600px` 清晰度与 CPU RapidOCR 预读，让 AI 真正“看清图里的字再开口”。 |
-| **自主陪伴与屏幕共看（三档互斥）** | `只陪看`（只读看屏与字幕，零风险）→ `通用键鼠`（本地模型通过 `desktop_control` 操控键鼠，帧去重 + `batch<=8` + 一键急停）→ `Lumine 2 小脑`（预留独立游戏 AI Sidecar 接口）。 |
-| **本地 / 云端混合大脑控制台** | 在同一界面统一管理本地推理引擎与云端模型路由；遇到云端配额耗尽（`429`）时可自动降级回本地兜底，避免群聊卡死。 |
-| **SillyTavern / 通用角色卡无损迁移** | 附带 [persona-conversion-guide.md](./docs/persona-conversion-guide.md) 与 `doctor.mjs` 完整性校验，让你的 AI Agent 把现有角色卡转换为防乱说话、零占位符残留的人设文件。 |
+| **QQ 群聊 / 私聊常驻 AI 伴侣** | 接入 OneBot/QQ 桥接，支持群聊多轮语境理解、表情互动、支持图像处理。独立图片 OCR 预读入口尚需确认。 |
+| **自主陪伴与屏幕共看（三档互斥）** | `只陪看`（只读看屏与字幕，需确认画面范围和隐私）→ `通用键鼠`（本地模型通过 `desktop_control` 操控键鼠，帧去重 + `batch<=8` + 一键急停）→ `Lumine 2 小脑`（预留独立游戏 AI Sidecar 接口）。 |
+| **本地 / 云端混合大脑控制台** | 在同一界面统一管理本地推理引擎与云端模型路由；遇到云端配额耗尽（`429`）时需结合宿主策略核对回退结果。 |
+| **SillyTavern / 通用角色卡转换** | 助手按[角色卡指南](./docs/persona-conversion-guide.md) 提取设定，用 `doctor.mjs` 检查编辑稿，运行时装载另行核对。 |
 | **AI Agent 协作与插件二次开发** | 自带 `plugins/_template/` 开发骨架与 `plugins/contract/` 契约文档，所有前端改动遵循统一色板与卫生规范（`W38` / `W214`），便于个人或团队持续扩展功能模块。 |
 
 ---
@@ -51,26 +52,28 @@ flowchart LR
     B --> M["主脑路由 (解耦)"]
     M --> L1["本地引擎 (Ollama / llama.cpp / ninfer-all)"]
     M --> L2["云端 API (OpenAI 兼容 / Gemini / DeepSeek)"]
-    M --> L3["独立 DSH 主脑 (可选)"]
+    M --> L3["独立 DSH 主脑 (普通聊天)"]
     UP["GitHub Releases 更新包 (.zip + manifest.json)"] --> UPG["scripts/updater.mjs (SHA-256 + 备份 + 回滚)"]
 ```
 
 ---
 
-## 部署模式（可按需自由组合，互不强绑定）
+## 部署模式与当前交付边界
+
+先读 [运行资源清单](docs/runtime-requirements.md)。本版公开树缺插件规则、桥安装钩子及记忆适配文件，未补齐时相应入口不可用。Android 包还需核对 `SPEC.md` 与布局。
 
 | 组件 / 路径 | 说明 | 是否必需 |
 | :--- | :--- | :--- |
 | **TARS 控制台**（本仓库） | 界面、插件、动作闸、`doctor.mjs` 与更新包升级器 | 必需 |
-| **DSH 主脑**（独立文件夹安装） | 与本仓库完全解耦，升级或换版本不影响 TARS；在 `config.json` 填 `dsh.url`（默认 `http://127.0.0.1:3220`）即可接入 | 可选 |
-| **本地 / 云端模型** | 不装 DSH 也能直接接 Ollama / llama.cpp / 任意 OpenAI 兼容 API（填 `llm.baseUrl`） | 二选一或搭配 |
-| **外部 Agent 控制**（Antigravity / Codex / Claude Code 等） | 可直接用你的 AI Agent 执行 `AGENT-SETUP.md` 完成部署、转换角色卡，或调用本仓库 CLI/接口 | 可选（不用也能手动 3 步跑） |
+| **DSH 主脑**（独立安装） | 通过 `dsh.baseUrl` 指向已确认的服务，桥缺省回环 3080 | 普通文本聊天需要 |
+| **本地 / 云端模型** | 模型管理与列表探测可单独验证，`llm.baseUrl` 不能替代聊天适配 | 依宿主而定 |
+| **编程助手** | 建议按 `AGENT-SETUP.md` 进行环境适配、配置、人设与逐项验收 | 推荐 |
 
 ---
 
 ## 最省心用法：让你的 AI Agent 帮你部署
 
-打开 [AGENT-SETUP.md](./AGENT-SETUP.md)，把里面的整段提示词**复制发给你的 AI 编程助手**（Antigravity / Claude Code / Codex / Cursor / Gemini CLI 等），它会自动帮你完成环境检查、配置、人设初始化（含 **SillyTavern JSON/PNG 角色卡按 [persona-conversion-guide.md](./docs/persona-conversion-guide.md) 无损转换**）与全链路体检。
+打开 [AGENT-SETUP.md](./AGENT-SETUP.md)，把里面的整段提示词**复制发给你的 AI 编程助手**（Antigravity / Claude Code / Codex / Cursor / Gemini CLI 等），由助手检查环境、适配配置，按 [角色卡指南](./docs/persona-conversion-guide.md) 初始化人设并逐项汇报可用性。
 
 开发新插件或查契约直接看：[docs/templates-and-contracts.md](./docs/templates-and-contracts.md)（直达 `plugins/_template/`、`plugins/contract/` 与默认人设模板）。
 
@@ -84,30 +87,37 @@ flowchart LR
 # 1. 初始化目录、config.json 与默认人设模板（不覆盖已有用户数据）
 powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1
 
-# 2. 全链路体检（支持 --json）
-node .\scripts\doctor.mjs
+# 2. 根据提示补齐官方资源并填写人设，再运行离线预检
+node .\scripts\doctor.mjs --offline --json
 
 # 3. 双击 start.bat 启动控制台（http://127.0.0.1:3210）
-#    停止：双击 stop.bat
+#    另开终端执行 node .\scripts\doctor.mjs --live --json
+#    停止当前实例用 stop.bat，可指定控制台端口，例如 stop.bat 3211
 ```
 
 ---
 
-## 联网更新（按更新包部署，代码/数据严格分离，一键回滚）
+控制台按模块位置解析仓库根，与启动目录无关。旧批次只读目录默认在 `legacy/archives`，如需沿用其他位置请显式设置 `TARS_LEGACY_ARCHIVE_DIR`。已有 `TARS_ARCHIVE_ROOT` 只重定向 Vivian 和新归档，不能重定向桥配置。两个归档目录请保持分离。
 
-本仓库通过 **GitHub Releases 更新包** 分发（每次发行包含 `tars-connect-oss-v<version>.zip` 与校验清单 `manifest.json`）。更新器**只覆盖代码文件**，永不碰：
+## 使用更新包与本地备份
+
+本仓库通过 **GitHub Releases 更新包** 分发（每次发行包含 `tars-connect-oss-v<version>.zip` 与校验清单 `manifest.json`）。以下路径不会从更新包直接覆盖或删除。
 `qq-bridge/config.json`、`qq-bridge/state/`、`user-data/`、`state/`、`logs/`、`archives/`、`persona/`、`runtime/`、`.env`、`dsh/`、`SnowLuma/`、`tools/`。
 
-### 方式一：一键拉取并部署最新更新包（推荐）
+应用前请停用写入服务并核对预览中的 `created`、`replaced` 和 `migrateConfig`。配置迁移会单独备份原文件并补齐缺失字段，已有字段值保留。请保护含原始配置的本地备份。应用出错时更新器尝试撤回本次写入，若进程中断，请使用对应的 `backupDir` 手动回滚。新格式备份只删除本次新增且内容未变化的文件，遇到 `conflicts` 请保留现场、逐项核对。旧格式备份缺少哈希和新增清单，只能覆盖恢复已有副本。
+
+发行维护者请在独立 Git 仓库中执行 `node scripts/pack-release.mjs`，它只打包已提交的 HEAD。增加内置插件、资源或运行时组件时同步核对发行清单及安装验收。
+
+### 方式一：拉取并部署最新更新包
 
 ```powershell
 # 1. 检查 GitHub Releases 是否有新版本更新包
 node .\scripts\updater.mjs check --repo TonyVictor88/TARS-CONNECT-OSS --target .
 
-# 2. 预览将更新的更新包内容（不实际写入磁盘）
+# 2. 下载到临时目录并预览，不更改目标文件
 node .\scripts\updater.mjs upgrade --repo TonyVictor88/TARS-CONNECT-OSS --target . --dry-run
 
-# 3. 自动下载 manifest.json + .zip 更新包 → 校验大小与 SHA-256 → 备份到 .rollback/<时间戳>/ → 应用更新并幂等迁移配置
+# 3. 自动下载 manifest.json + .zip 更新包 → 校验大小与 SHA-256 → 备份到 .rollback/txn-*/ → 应用更新并幂等迁移配置
 node .\scripts\updater.mjs upgrade --repo TonyVictor88/TARS-CONNECT-OSS --target .
 ```
 
@@ -117,25 +127,31 @@ node .\scripts\updater.mjs upgrade --repo TonyVictor88/TARS-CONNECT-OSS --target
 # 1. 校验本地下载的更新包 SHA-256
 node .\scripts\updater.mjs verify --zip .\tars-connect-oss-v0.2.2.zip --sha256 <hex>
 
-# 2. 预览更新（不写入）
+# 2. 解压到临时目录并预览，不更改目标文件
 node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.2.2.zip --sha256 <hex> --target . --dry-run
 
 # 3. 正式应用更新包
 node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.2.2.zip --sha256 <hex> --target .
 
-# 4. 如需一键回滚到更新前状态
-node .\scripts\updater.mjs rollback --backup .\.rollback\<时间戳> --target .
+# 4. 停写后指定本次返回的 backupDir。rollback 会实际写入，不支持 --dry-run。
+node .\scripts\updater.mjs rollback --backup .\.rollback\<实际备份目录名> --target .
 ```
 
 ---
 
-## 安全默认值
+## 新模板中的动作闸
+
+以下字段位于 `qq-bridge/config.json` 的 `socialV2` 下。
 
 - `actionGate.enabled = true`
 - `actionGate.allowDesktop = false`（需在控制台手动放行）
 - `actionGate.allowPhone = false`
 - `actionGate.allowVoice = false`
-- 群聊禁止调用 `desktop_control`，并默认拦截 `ctrl+alt+del`、`win+l`、`ctrl+shift+esc`。
+- `actionGate.allowExternalFile = false`
+
+兼容提示：启用总闸时，桌面、手机、语音和外部文件只接受显式布尔值 `true` 放行。旧配置缺失这些字段时会保持关闭，请在控制台逐项核对。关闭总闸或整段配置缺失时仍沿用旧版的旁路语义，不应视作安全配置。
+
+默认模板关闭群聊桌面写入。状态和截图的边界不同，不能从桌面写入开关推断截图权限。多人环境请先读[桌面控制说明](./docs/desktop-control-and-lumine2-index.md)并核对实际会话身份。
 
 ---
 
