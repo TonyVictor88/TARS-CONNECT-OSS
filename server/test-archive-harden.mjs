@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'w12-archive-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'w12-archive-中文-'));
 
 /* 夹具全部落在 TMP：TARS_ARCHIVE_ROOT 让 vivian / archives 都指向 TMP */
 process.env.TARS_ARCHIVE_ROOT = TMP;
@@ -236,9 +236,10 @@ console.log('\n' + results.length + ' tests, ' + (results.length - failed.length
 console.log('fixtures dir: ' + TMP);
 
 try {
-  fs.rmSync(TMP, { recursive: true, force: true });
-} catch {
-  /* 清理失败不影响结论 */
+  await fs.promises.rm(TMP, { recursive: true, force: true });
+} catch (error) {
+  console.error('archive fixture cleanup failed', error);
+  process.exitCode = 1;
 }
 
-process.exit(failed.length === 0 ? 0 : 1);
+if (failed.length > 0) process.exitCode = 1;

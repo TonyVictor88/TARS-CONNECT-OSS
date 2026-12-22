@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'restore-'));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'restore-中文-'));
 process.env.TARS_ARCHIVE_ROOT = root;
 const { createArchive, executeRestore, planRestore, deleteArchive } = await import('../server/data/local/archive.ts');
 const id = 'persona-20260506-012345';
@@ -37,17 +37,17 @@ before(() => {
   cp.execFile = (exe, args, opts, callback) => callback(null, '"test","S-1-5-21-123-456-1234"', '');
   syncBuiltinESMExports();
 });
-beforeEach(() => {
-  fs.rmSync(live, { recursive: true, force: true });
+beforeEach(async () => {
+  await fsp.rm(live, { recursive: true, force: true });
   fs.mkdirSync(live);
   fs.writeFileSync(a, 'original');
   fs.writeFileSync(c, 'old');
   save({ root: live, files: [entry('a.md', 'changed'), entry('nested/b.md', 'new'), entry('c.md', 'end')] });
 });
-after(() => {
+after(async () => {
   cp.execFile = command;
   syncBuiltinESMExports();
-  fs.rmSync(root, { recursive: true, force: true });
+  await fsp.rm(root, { recursive: true, force: true });
 });
 function intercept(t, fn) {
   fsp.rename = fn;

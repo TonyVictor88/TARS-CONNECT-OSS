@@ -101,10 +101,46 @@ test('archives report verified rotation separately from creation and preserve re
   for (const name of r.value.pruned) assert.ok(!fs.existsSync(path.join(dir, name)));
   for (const name of [old[0], old.at(-1), ...protectedIds]) assert.ok(fs.existsSync(path.join(dir, name)));
   assert.equal(sync.mock.callCount(), 0);
+  // Cover both the native rmSync path and the localized Windows implementation.
+  t.mock.method(fs, 'unlinkSync', () => {});
+  t.mock.method(fs, 'rmdirSync', () => {});
   const noop = pruneOldArchives(2);
   assert.equal(noop.ok, false);
   assert.ok(noop.failed.includes(old[0]));
   assert.deepEqual(noop.removed, []);
+});
+
+test('legacy synchronous rotation removes nested batches in localized paths and keeps recovery data', t => {
+  simulate(t);
+  const dir = path.join(root, 'archives');
+  const batch = 'snap-19990101-121212';
+  const keep = 'pre-restore-19990101-121212';
+  for (const id of [batch, keep]) {
+    const nested = path.join(dir, id, '子目录');
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(path.join(nested, '记录.md'), 'synthetic');
+  }
+  // The newest archive of each kind must always survive pruning.
+  for (const name of ['persona-20990101-100000', 'snap-20990101-110000']) {
+    fs.mkdirSync(path.join(dir, name), { recursive: true });
+  }
+  const resolve = fs.realpathSync;
+  const first = path.join(dir, batch, '子目录');
+  const changed = t.mock.method(fs, 'realpathSync', (name, ...args) =>
+    name === first ? path.join(root, 'elsewhere') : resolve(name, ...args));
+  const refused = pruneOldArchives(2);
+  changed.mock.restore();
+  assert.equal(refused.ok, false);
+  assert.ok(refused.failed.includes(batch));
+  assert.equal(fs.readFileSync(path.join(first, '记录.md'), 'utf8'), 'synthetic');
+
+  const result = pruneOldArchives(2);
+  assert.equal(result.ok, true, JSON.stringify(result.failed));
+  assert.ok(result.removed.includes(batch));
+  assert.equal(fs.existsSync(path.join(dir, batch)), false);
+  assert.equal(fs.readFileSync(path.join(dir, keep, '子目录', '记录.md'), 'utf8'), 'synthetic');
+  assert.ok(result.kept.includes('snap-20990101-110000'));
+  assert.ok(result.kept.includes('persona-20990101-100000'));
 });
 
 test('TARS-060 command/readback failures revert staging inheritance', async t => {

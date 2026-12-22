@@ -1309,13 +1309,33 @@ function recordPrune(result: PruneResult, id: string, success: boolean) {
   }
 }
 
+// Node 24.13 在 Windows 上对含中文路径的 rmSync 可能静默无效。
+// 仅供旧同步接口处理已经列入轮转计划的目录。拒绝越出本批次或经过目录链接。
+function removeLocalizedBatch(dir: string, parent: string): void {
+  const real = fs.realpathSync(dir);
+  if (path.dirname(real) !== parent || !fs.lstatSync(dir).isDirectory()) {
+    throw new Error('archive_directory_changed');
+  }
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const child = path.join(dir, entry.name);
+    if (entry.isDirectory()) removeLocalizedBatch(child, real);
+    else if (entry.isFile()) fs.unlinkSync(child);
+    else throw new Error('unexpected_archive_entry');
+  }
+  fs.rmdirSync(dir);
+}
+
 // 保持原有同步调用契约。删除结果以文件系统复核为准。
 export function pruneOldArchives(keepCount = readArchiveKeep()): PruneResult {
   const { result, drop } = planPrune(keepCount);
   for (const id of drop) {
     const dir = path.join(OPS_ARCHIVE_DIR, id);
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      if (process.platform === 'win32' && /[^\x00-\x7f]/.test(dir)) {
+        removeLocalizedBatch(dir, fs.realpathSync(OPS_ARCHIVE_DIR));
+      } else {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
       recordPrune(result, id, !fs.lstatSync(dir, { throwIfNoEntry: false }));
     } catch {
       recordPrune(result, id, false);

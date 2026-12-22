@@ -25,7 +25,7 @@ const REPO = path.resolve(HERE, '..');
 const ARCHIVE_TS = path.join(REPO, 'server/data/local/archive.ts');
 
 /* 父进程夹具根；CASE-4/5 在父进程内跑，CASE-1/2/3/6 各起独立子进程 + 各自 env。 */
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'w180-archive-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'w180-archive-中文-'));
 process.env.TARS_ARCHIVE_ROOT = TMP;
 
 let mod = null;
@@ -187,7 +187,7 @@ if (missing.length > 0) {
     const before = runChild('CASE-3a', TMP3, body);
     assert(before.hit, 'entity-inner-state.json 存在但无对应 scope');
     assert(before.hit.bytes > 0, 'scope bytes=0');
-    fs.rmSync(stateFile, { force: true });
+    fs.unlinkSync(stateFile);
     const after = runChild('CASE-3b', TMP3, body);
     assert(!after.hit, '删除 entity-inner-state.json 后 scope 仍存在：' + JSON.stringify(after.hit));
   });
