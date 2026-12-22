@@ -4,7 +4,7 @@
  * 边界：只写 os.tmpdir() 夹具，绝不碰正式 archives/；不改 archive.ts / paths.ts / plugins。
  *
  * 覆盖六用例：
- *  CASE-1 真实仓 persona 实测（独立子进程，去掉 TARS_ARCHIVE_ROOT）：总量 <10MB，
+ *  CASE-1 真实仓 persona 实测（独立子进程，去掉 TARS_ARCHIVE_ROOT）：总量 <50MB，
  *         excluded 含 plugins/dsh-superagent-vivian/node_modules
  *  CASE-2 plugin scope：manifest.archiveScope 收录声明文件，排除 node_modules
  *  CASE-3 缺件不抛：state 文件在则有 scope，删除后 scope 消失
@@ -115,7 +115,7 @@ if (missing.length > 0) {
   for (const m of missing) results.push({ ok: false, name: m, err: '等待 archive.ts 并入该导出' });
 } else {
   /* ---------- CASE-1 真实仓 persona 实测（独立子进程，env 去掉 TARS_ARCHIVE_ROOT） ---------- */
-  await testAsync('CASE-1 真实仓 persona 总量 <10MB，排除 dsh-superagent-vivian/node_modules', () => {
+  await testAsync('CASE-1 真实仓 persona 总量 <50MB，排除 dsh-superagent-vivian/node_modules', () => {
     const res = runChild('CASE-1', null, `
       const p = (T.collectPersonaEntries || mod.collectPersonaEntries)();
       const bytes = p.entries.reduce((n, e) => n + e.size, 0);
@@ -126,7 +126,7 @@ if (missing.length > 0) {
     `);
     const { bytes, files, excluded } = res;
     const exclBytes = excluded.reduce((n, x) => n + x.bytes, 0);
-    assert(bytes < 10 * 1024 * 1024, `persona 总量 ${bytes} B（${(bytes / 1048576).toFixed(2)} MB）≥ 10MB`);
+    assert(bytes < 50 * 1024 * 1024, `persona 总量 ${bytes} B（${(bytes / 1048576).toFixed(2)} MB）≥ 50MB`);
     assert(
       excluded.some((x) => x.path.includes('plugins/dsh-superagent-vivian/node_modules')),
       'excluded 未命中 dsh-superagent-vivian/node_modules；现有：' + excluded.map((x) => x.path).join(','),

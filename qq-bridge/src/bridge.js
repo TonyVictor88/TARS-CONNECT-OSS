@@ -25241,8 +25241,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               seenSeq,
               hint: newUnseenCount > 0
                 ? `你在思考或处理期间又有 ${newUnseenCount} 条未读新消息到达（最新 seq=${latestUnreadSeq}，已展示水位 seq=${seenSeq}）。请先调 qq_get_unread_messages 读完新消息：若内容需要回应或继续行动，请直接继续思考并回复/执行，不要直接二次收尾敷衍结束；只有确认这些新消息确实不需要你回复时，才再调一次 qq_finish_turn(decision="no_action", throughSeq=最新readThroughSeq) 收尾。`
-                : `最新消息（seq=${latestUnreadSeq}）你本轮已看过；未读队列仍有 ${unreadCount} 条未标记已读的历史消息（可按需调 qq_get_unread_messages 或 qq_mark_read 清理）。`
-            } : {})
+                : `最新消息（seq=${latestUnreadSeq}）你本轮已看过；未读队列仍有 ${unreadCount} 条未标记已读的历史消息（可按需调 qq_get_unread_messages 或 qq_mark_read 清理）。结束本轮时请输出一句简短内部记录（如“已收尾。”），不要留空。`
+            } : {
+              hint: '已收尾。结束本轮时请输出一句简短内部记录（如“已收尾。”），不要返回空内容。'
+            })
           });
           return;
         }

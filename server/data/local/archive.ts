@@ -2,7 +2,7 @@
  * TARS-CONNECT /api/archive · vivian 两档存档。
  *
  * 档一 persona（默认轻量档）：人格包白名单（persona / VIVIAN.json / 情绪·角色·语音 /
- *  profiles 配置三件 / state / refs / plugins），总字节 ≤ 10MB，excluded 为空数组。
+ *  profiles 配置三件 / state / refs / plugins），总字节 ≤ 50MB，excluded 为空数组。
  * 档二 full（全量瘦身档）：整棵 vivian 树，node_modules / logs / 可下载二进制不复制，
  *  在 manifest.excluded 里写来源说明；其余原样拷贝。
  *
@@ -63,8 +63,8 @@ const MEDIA_CACHE_DIRS = new Set(['media-cache', 'media_cache', 'recordings', 't
 /** W180-A：瞬时/易失文件——日志、临时、SQLite WAL/SHM 不能单独恢复，留着只会让 restore 出坏库。 */
 const DEV_SKIP_FILE_RE = /(?:\.log|\.tmp|\.sqlite-wal|\.sqlite-shm|\.db-wal|\.db-shm)$/i;
 
-const PERSONA_SKIP_DIRS = new Set(['_staged', 'benchmarks']);
-const PERSONA_SKIP_FILE_RE = /(?:^|\/)(?:orchestrator\.sqlite|token-ledger\.jsonl)$/i;
+const PERSONA_SKIP_DIRS = new Set(['_staged', 'benchmarks', '_tmp', '%SystemDrive%']);
+const PERSONA_SKIP_FILE_RE = /(?:^|\/)(?:orchestrator\.sqlite|token-ledger\.jsonl|memory-cards-archive\.jsonl|tmp_[^/]+)$|\.map$/i;
 
 function walkFiles(
   root: string,
@@ -781,7 +781,7 @@ function manifestDigest(files: ManifestEntry[]): string {
 }
 
 /* ================================================================== */
-/* 档一 · persona 人格备份（默认轻量档，≤10MB）                          */
+/* 档一 · persona 人格备份（默认轻量档，≤50MB）                          */
 /* ================================================================== */
 
 /** 人格档整目录源（包内相对名 = vivian 相对名）。 */
@@ -805,8 +805,8 @@ const PERSONA_FILE_SOURCES: Array<{ rel: string; redact: boolean }> = [
   { rel: 'home/profiles/vivian/package.json', redact: true },
 ];
 
-/** 人格档总字节上限 10MB。 */
-const PERSONA_MAX_BYTES = 10 * 1024 * 1024;
+/** 人格档总字节上限 50MB。 */
+const PERSONA_MAX_BYTES = 50 * 1024 * 1024;
 /** 单次 create 文件数上限。 */
 const MAX_FILES = 20000;
 
