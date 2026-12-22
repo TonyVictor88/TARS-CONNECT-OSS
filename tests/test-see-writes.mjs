@@ -81,3 +81,38 @@ test('TARS-017 reject incomplete/oversize controls and detect a mismatched ACK',
   assert.equal(result.status, 502);
   assert.equal(result.data.ok, false);
 });
+
+test('TARS-018 one request stops both backends once and reset leaves desktop off', async t => {
+  const { post, calls } = await fixture(t);
+  let stops = 0;
+  globalThis.__seeCompanion.emergencyStop = async () => { stops++; return { ok: true, state: 'emergency_stopped' }; };
+  globalThis.__seeCompanion.resetEmergencyStop = async () => ({ ok: true, state: 'idle' });
+  const r = await post('emergency-stop', {});
+  assert.equal(stops, 1);
+  assert.equal(r.data.snapshot.emergencyStopped, true);
+  assert.deepEqual(r.data.confirmed, { companion: true, desktop: true });
+  assert.equal((await post('desktop-gate', { allowDesktop: true })).status, 409);
+  assert.equal((await post('estop-reset', {})).data.ok, true);
+  assert.equal(calls.filter(c => c.body.actionGate).length, 1);
+  assert.deepEqual(calls.find(c => c.body.actionGate).body.actionGate, { enabled: true, allowDesktop: false });
+});
+
+test('TARS-018 alias reports partial failure and remains latched if reset fails', async t => {
+  const { post } = await fixture(t);
+  globalThis.__seeBridge = async () => { throw Error('offline'); };
+  globalThis.__seeCompanion.resetEmergencyStop = async () => ({ ok: false, state: 'emergency_stopped' });
+  const r = await post('lumine/emergency-stop', {});
+  assert.equal(r.status, 502);
+  assert.deepEqual(r.data.confirmed, { companion: true, desktop: false });
+  assert.equal((await post('estop-reset', {})).status, 502);
+  assert.equal((await post('desktop-gate', { allowDesktop: true })).status, 409);
+});
+
+test('TARS-018 sidecar failure never masks confirmed desktop revocation', async t => {
+  const { post } = await fixture(t);
+  globalThis.__seeCompanion.emergencyStop = async () => { throw Error('unavailable'); };
+  const r = await post('emergency-stop', {});
+  assert.equal(r.status, 502);
+  assert.equal(r.data.snapshot.emergencyStopped, true);
+  assert.deepEqual(r.data.confirmed, { companion: false, desktop: true });
+});

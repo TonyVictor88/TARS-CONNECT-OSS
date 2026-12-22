@@ -526,7 +526,7 @@ export function createLumineController(hooks: LumineControllerHooks = {}) {
       compute.arbiterState = 'IDLE';
     }
 
-    appendMilestone('human_takeover', `触发急停并释放键鼠（${cleanReason}），已退回人类接管`, {
+    appendMilestone('human_takeover', `触发急停锁存（${cleanReason}），已退回人类接管`, {
       reason: cleanReason,
     });
     const snap = getStatus();

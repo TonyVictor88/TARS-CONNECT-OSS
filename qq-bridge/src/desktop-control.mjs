@@ -254,7 +254,13 @@ export function validateDesktopAction(input = {}, cfg = {}) {
 }
 
 /** 构造单次 PowerShell Win32 脚本（所有输入走 base64 JSON，杜绝命令注入）。 */
-export function buildWin32Script(stepsPayload) {
+export function buildWin32Script(stepsPayload, guardSteps = false) {
+  // A single child still handles the batch. Ask the parent before starting each
+  // native step, including the first one after a potentially slow cold start.
+  const guard = guardSteps ? `
+  [Console]::Out.WriteLine('TARS_STEP')
+  [Console]::Out.Flush()
+  if ([Console]::In.ReadLine() -ne 'go') { $cancelled = $true; break }` : '';
   const b64 = Buffer.from(JSON.stringify(stepsPayload), 'utf8').toString('base64');
   return `
 $ErrorActionPreference = 'Stop'
@@ -291,7 +297,8 @@ function Clamp-Coord([int]$v, [int]$maxv) {
   return $v
 }
 
-foreach ($s in $steps) {
+$cancelled = $false
+foreach ($s in $steps) {${guard}
   switch ($s.action) {
     'status' {
       $pt = New-Object TarsDesktopNative+POINT
@@ -396,15 +403,15 @@ foreach ($s in $steps) {
     }
   }
 }
-$outJson = @{ ok=$true; screenWidth=$sw; screenHeight=$sh; results=$results } | ConvertTo-Json -Depth 5 -Compress
+$outJson = @{ ok=(-not $cancelled); cancelled=$cancelled; screenWidth=$sw; screenHeight=$sh; results=$results } | ConvertTo-Json -Depth 5 -Compress
 [Console]::Out.Write([System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($outJson)))
 `.trim();
 }
 
 /** 默认 Win32 执行器（调用 powershell.exe，零第三方依赖）。 */
-export function defaultExecWin32(stepsPayload, { timeoutMs = 15000 } = {}) {
+export function defaultExecWin32(stepsPayload, { timeoutMs = 15000, beforeStep } = {}) {
   return new Promise((resolve) => {
-    const script = buildWin32Script(stepsPayload);
+    const script = buildWin32Script(stepsPayload, typeof beforeStep === 'function');
     const child = spawn('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script,
     ], { windowsHide: true });
@@ -417,7 +424,20 @@ export function defaultExecWin32(stepsPayload, { timeoutMs = 15000 } = {}) {
       try { child.kill(); } catch { /* ignore */ }
       resolve({ ok: false, error: `desktop_control 执行超时（${timeoutMs}ms）` });
     }, timeoutMs);
-    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+    child.stdin.on('error', err => {
+      // A closed pipe cannot authorize any further steps. Keep the exit handler
+      // to collect any already completed results.
+      stderr += String(err.message || err);
+    });
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+      while (!settled && beforeStep && /^TARS_STEP\r?\n/.test(stdout)) {
+        stdout = stdout.replace(/^TARS_STEP\r?\n/, '');
+        let allowed = false;
+        try { allowed = beforeStep() === true; } catch { /* deny on gate failure */ }
+        child.stdin.write(allowed ? 'go\n' : 'stop\n');
+      }
+    });
     child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
     child.on('error', (err) => {
       if (settled) return;
@@ -467,6 +487,13 @@ export function createDesktopController({
   let lastActionAt = null;
   const pending = [];
   let running = false;
+  let generation = 0;
+  function cancelPending() {
+    generation++;
+    for (const job of pending.splice(0)) {
+      job.resolve({ ok: false, cancelled: true, error: '已取消排队的桌面操作' });
+    }
+  }
 
   async function drain() {
     if (running) return;
@@ -475,7 +502,7 @@ export function createDesktopController({
       while (pending.length) {
         const job = pending.shift();
         try {
-          job.resolve(await runWrite(job.spec));
+          job.resolve(await runWrite(job.spec, job.generation));
         } catch (error) {
           job.resolve({ ok: false, action: job.spec.action, error: String(error?.message ?? error) });
         }
@@ -562,23 +589,27 @@ export function createDesktopController({
       return { ok: false, busy: true, error: '桌面操作队列已满' };
     }
     return new Promise(resolve => {
-      pending.push({ spec, resolve });
+      pending.push({ spec, resolve, generation });
       void drain();
     });
   }
 
-  async function runWrite(spec) {
+  async function runWrite(spec, expected) {
+    const beforeStep = () => expected === generation && canExecute() === true;
     while (lastActionAt !== null) {
       const wait = cfg.minActionGapMs - (clock() - lastActionAt);
       if (wait <= 0) break;
       await sleep(wait);
     }
-    if (!canExecute()) return { ok: false, cancelled: true, error: '桌面操作授权已撤销' };
+    if (!beforeStep()) return { ok: false, cancelled: true, error: '桌面操作授权已撤销' };
     lastActionAt = clock();
     const step = ++stepSeq;
 
     const payload = spec.action === 'batch' ? spec.steps : [spec];
-    const native = await execWin32(payload);
+    const native = await execWin32(payload, { beforeStep });
+    if (native?.cancelled) {
+      return { ok: false, cancelled: true, action: spec.action, step, results: native.results ?? [], error: '桌面操作已中止' };
+    }
     if (!native || native.ok === false) {
       return { ok: false, action: spec.action, step, error: native?.error || 'Win32 执行失败' };
     }
@@ -591,7 +622,7 @@ export function createDesktopController({
       screenHeight: native.screenHeight,
       results: native.results || [],
     };
-    if (spec.verify) {
+    if (spec.verify && beforeStep()) {
       const { frame, diff } = await captureDiff(step, spec.action, { target: 'screen' });
       out.frameDiff = diff;
       if (frame && diff?.changed !== false) out.frame = frame;
@@ -601,5 +632,5 @@ export function createDesktopController({
     return out;
   }
 
-  return { execute, getTrackerSnapshot: () => tracker.snapshot() };
+  return { execute, cancelPending, getTrackerSnapshot: () => tracker.snapshot() };
 }

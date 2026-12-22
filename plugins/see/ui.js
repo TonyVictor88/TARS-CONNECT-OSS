@@ -1885,11 +1885,18 @@ function applyFeedFilter(state) {
 }
 
 async function triggerUnifiedEmergencyStop(ctx, state, reason) {
-  const deskRes = await postSeeWrite(ctx, '/api/see/desktop-gate', { allowDesktop: false }, 4000);
-  if (deskRes && deskRes.ok !== false && state.desktopStatus) {
-    state.desktopStatus = { ...state.desktopStatus, allowDesktop: false };
-  }
-  await triggerLumineEmergencyStop(ctx, state, reason || 'controls_dock_estop');
+  const r = await postSeeWrite(ctx, '/api/see/emergency-stop', { reason }, 6000);
+  const desk = r?.confirmed?.desktop === true;
+  const play = r?.confirmed?.companion === true;
+  if (desk && state.desktopStatus) state.desktopStatus = { ...state.desktopStatus, allowDesktop: false };
+  const note = '桌面闸' + (desk ? '已关闭' : '未确认') + '，陪玩急停' + (play ? '已确认' : '未确认')
+    + (desk && play ? '。' : '。请人工检查设备。');
+  setNote(state.askNote, desk && play, note);
+  setNote(state.playNote, desk && play, note);
+  state.lumineStatus = r?.snapshot || await fetchLumineStatus(ctx);
+  state.playStatus = await fetchPlayStatus(ctx);
+  refresh(state);
+  refreshCompanionPlay(state);
   refreshDesktopControls(state);
   updateControlBadge(state);
 }
@@ -2752,10 +2759,7 @@ function buildCompanionPlayPanel(ui, state) {
   estopBtn.type = 'button';
   estopBtn.dataset.alwaysEnabled = 'true';
   estopBtn.addEventListener('click', async () => {
-    const r = await postSeeWrite(ctxRef, '/api/see/emergency-stop', { reason: 'ui_emergency_stop' }, 4000);
-    setNote(state.playNote, r.ok !== false, r.ok !== false ? '已触发急停并松开全部按键' : String(r.error || '急停失败'));
-    state.playStatus = await fetchPlayStatus(ctxRef);
-    refreshCompanionPlay(state);
+    await triggerUnifiedEmergencyStop(ctxRef, state, 'ui_emergency_stop');
   });
 
   bar.appendChild(badge);
@@ -3029,16 +3033,6 @@ async function switchLumineMode(ctx, state, nextMode) {
   refresh(state);
 }
 
-async function triggerLumineEmergencyStop(ctx, state, reason) {
-  const r = await postSeeWrite(ctx, '/api/see/lumine/emergency-stop', { reason: reason || 'ui_emergency_stop' }, 4000);
-  if (r && r.snapshot) state.lumineStatus = r.snapshot;
-  else state.lumineStatus = await fetchLumineStatus(ctx);
-  state.playStatus = await fetchPlayStatus(ctx);
-  setNote(state.askNote, r && r.ok !== false, r && r.ok !== false ? '已触发一键急停并释放全部键鼠。' : String((r && r.error) || '急停失败'));
-  refresh(state);
-  refreshCompanionPlay(state);
-}
-
 async function respondLumineConfirm(ctx, state, id, approved) {
   const r = await postSeeWrite(ctx, '/api/see/lumine/confirm', { id, approved }, 4000);
   if (r && r.snapshot) state.lumineStatus = r.snapshot;
@@ -3135,7 +3129,7 @@ function bindLumineHotkeys(ctx, state) {
     const isCtrlAltPause = ev.ctrlKey && ev.altKey && (ev.key === 'Pause' || ev.code === 'Pause');
     if (isCtrlShiftEsc || isCtrlAltPause) {
       ev.preventDefault();
-      void triggerLumineEmergencyStop(ctx, state, 'hotkey_estop');
+      void triggerUnifiedEmergencyStop(ctx, state, 'hotkey_estop');
     }
   };
   window.addEventListener('keydown', handler);

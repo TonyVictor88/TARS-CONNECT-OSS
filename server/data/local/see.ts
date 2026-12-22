@@ -235,6 +235,7 @@ export function createSeeCompanionController(deps: CompanionDeps = {}) {
 
   let state: CompanionState = 'idle';
   let epoch = 0;
+  let stopGeneration = 0;
   let boundHwnd = 0;
   let boundTitle = '';
   let playBackend: PlayBackend = 'follow_dsh';
@@ -289,6 +290,7 @@ export function createSeeCompanionController(deps: CompanionDeps = {}) {
       : opts.inputDriver === 'vigem' ? 'vigem'
       : opts.inputDriver === 'dual_bg' ? 'dual_bg'
       : inputDriver;
+    const generation = stopGeneration;
     const nextEpoch = epoch + 1;
     if (typeof sidecar.arm === 'function') {
       const armed = await sidecar.arm({
@@ -302,6 +304,7 @@ export function createSeeCompanionController(deps: CompanionDeps = {}) {
         return { ok: false, status: 403, state, error: armed?.error || 'sidecar_arm_rejected' };
       }
     }
+    if (generation !== stopGeneration) return { ok: false, status: 409, state, error: 'play_interrupted' };
     epoch = nextEpoch;
     boundHwnd = hwnd;
     boundTitle = String(opts.title || `HWND:${hwnd}`).slice(0, 120);
@@ -318,6 +321,7 @@ export function createSeeCompanionController(deps: CompanionDeps = {}) {
     heldKeys = [];
     pushAudit('play_start', `hwnd=${boundHwnd} backend=${playBackend} mouse=${mouseMode}`);
     await emitBlackboard('play_state', `开启自主陪玩：${boundTitle}`);
+    if (generation !== stopGeneration || epoch !== nextEpoch) return { ok: false, status: 409, state, error: 'play_interrupted' };
     return { ok: true, status: 200, state, epoch };
   }
 
@@ -365,23 +369,29 @@ export function createSeeCompanionController(deps: CompanionDeps = {}) {
   }
 
   async function emergencyStop(reason = 'ui_emergency_stop'): Promise<{ ok: boolean; state: CompanionState }> {
-    await emitEpisodeDigest('emergency_stopped');
-    if (typeof sidecar.emergencyStop === 'function') {
-      await sidecar.emergencyStop().catch(() => {});
-    }
+    ++stopGeneration;
     state = 'emergency_stopped';
-    heldKeys = [];
     focusLocked = false;
     watchdogRemainMs = 0;
     pushAudit('emergency_stop', reason);
-    await emitBlackboard('play_state', `急停锁存：${reason}`);
-    return { ok: true, state };
+    // No memory or telemetry writes on the critical path to releasing input.
+    let ok = true;
+    try {
+      if (sidecar.emergencyStop) ok = (await sidecar.emergencyStop())?.ok === true;
+    } catch { ok = false; }
+    if (ok) heldKeys = [];
+    else pushAudit('emergency_stop_unconfirmed', reason);
+    void emitEpisodeDigest('emergency_stopped');
+    void emitBlackboard('play_state', `急停锁存：${reason}`);
+    return { ok, state };
   }
 
   async function resetEmergencyStop(): Promise<{ ok: boolean; state: CompanionState }> {
-    if (typeof sidecar.resetEmergency === 'function') {
-      await sidecar.resetEmergency().catch(() => {});
-    }
+    const generation = stopGeneration;
+    try {
+      if (sidecar.resetEmergency && (await sidecar.resetEmergency())?.ok !== true) return { ok: false, state };
+    } catch { return { ok: false, state }; }
+    if (generation !== stopGeneration) return { ok: false, state };
     state = 'idle';
     heldKeys = [];
     boundHwnd = 0;
@@ -396,6 +406,7 @@ export function createSeeCompanionController(deps: CompanionDeps = {}) {
     heldKeys = [];
     watchdogRemainMs = 0;
     if (kind === 'stop_hotkey' || kind === 'watchdog_timeout' || kind === 'ws_disconnected') {
+      ++stopGeneration;
       state = 'emergency_stopped';
       focusLocked = false;
     } else if (state === 'playing') {

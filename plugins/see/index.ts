@@ -482,7 +482,9 @@ export default {
       method: 'GET' | 'POST',
       body?: Record<string, unknown>,
     ): Promise<T> {
-      const up = await ensureSidecarAlive();
+      // An emergency call targets the current sidecar. Booting a new one
+      // cannot confirm that the old process released its inputs.
+      const up = reqPath === '/emergency-stop' || await ensureSidecarAlive();
       if (!up) {
         throw new Error('companion_sidecar_unavailable');
       }
@@ -495,12 +497,14 @@ export default {
         ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
         signal: AbortSignal.timeout(3500),
       });
+      if (!res.ok && (reqPath === '/emergency-stop' || reqPath === '/estop-reset')) throw new Error('sidecar_unconfirmed');
       return (await res.json()) as T;
     }
 
     let wsConn: { sendJson: (obj: Record<string, unknown>) => void; close: () => void } | null = null;
     let leaseTimer: ReturnType<typeof setInterval> | null = null;
     let loopRunning = false;
+    let loopGeneration = 0;
     let loopSeq = 0;
     let vlmConsecutiveFails = 0;
     const alertCooldownMap = new Map<string, number>();
@@ -522,6 +526,7 @@ export default {
     }
 
     function stopCompanionLoop() {
+      ++loopGeneration;
       loopRunning = false;
       if (leaseTimer) {
         clearInterval(leaseTimer);
@@ -846,44 +851,54 @@ export default {
 
     async function startCompanionLoop(epoch: number) {
       stopCompanionLoop();
+      const generation = loopGeneration;
+      const current = () => {
+        if (generation !== loopGeneration) return false;
+        const status = companion.getStatus();
+        return status.epoch === epoch && status.state === 'playing';
+      };
       const up = await ensureSidecarAlive();
-      if (!up) return;
+      if (!up || !current()) return;
       try {
-        wsConn = await connectControlWs(
+        const conn = await connectControlWs(
           (msg) => {
+            if (!current()) return;
             if (msg?.type === 'safety_trip') {
               const kind = String(msg.kind || 'guard');
               const detail = String(msg.detail || 'sidecar_trip');
               companion.handleSidecarTrip(kind, detail);
+              if (kind === 'stop_hotkey') void unifiedStop('sidecar_hotkey');
               if (kind === 'stop_hotkey' || kind === 'watchdog_timeout' || kind === 'ws_disconnected') {
-                void notifyOwnerAlert('safety_trip', `自主陪伴触发安全急停（${kind}：${detail}），已松开全部键鼠。`);
+                void notifyOwnerAlert('safety_trip', `自主陪伴触发安全急停（${kind}：${detail}），请检查键鼠释放状态。`);
               }
               stopCompanionLoop();
             }
           },
           () => {
-            if (companion.getStatus().state === 'playing') {
-              companion.handleSidecarTrip('ws_disconnected', 'control_ws_closed');
-            }
+            if (!current()) return;
+            companion.handleSidecarTrip('ws_disconnected', 'control_ws_closed');
             stopCompanionLoop();
           },
         );
+        if (!current()) { conn.close(); return; }
+        wsConn = conn;
       } catch {
         return;
       }
       loopRunning = true;
       leaseTimer = setInterval(() => {
-        if (!loopRunning || companion.getStatus().state !== 'playing') return;
+        if (!loopRunning || !current()) return;
         wsConn?.sendJson({ type: 'lease_ping', epoch });
       }, 200);
       leaseTimer.unref?.();
 
       void (async () => {
-        while (loopRunning && companion.getStatus().state === 'playing') {
+        while (loopRunning && current()) {
           loopSeq += 1;
           try {
             const st = companion.getStatus();
             const frameUrl = await fetchLatestFrameDataUrl();
+            if (!current()) return;
             const sashPrompt = companion.sash.formatForPrompt();
             const userContent: Array<Record<string, unknown>> = [
               {
@@ -908,19 +923,21 @@ export default {
               }),
               signal: AbortSignal.timeout(8000),
             });
-            if (res.ok && loopRunning && companion.getStatus().state === 'playing') {
+            if (res.ok && loopRunning && current()) {
               const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
               const rawText = String(data?.choices?.[0]?.message?.content ?? '').trim();
+              if (!current()) return;
               if (rawText) {
                 vlmConsecutiveFails = 0;
                 await companion.ingestDecisionStep({ seq: loopSeq }, rawText);
               } else {
                 vlmConsecutiveFails += 1;
               }
-            } else if (loopRunning && companion.getStatus().state === 'playing') {
+            } else if (loopRunning && current()) {
               vlmConsecutiveFails += 1;
             }
           } catch {
+            if (!current()) return;
             vlmConsecutiveFails += 1;
             /* 单步视觉推理超时/离线时不阻断 lease_ping 保活 */
           }
@@ -958,10 +975,12 @@ export default {
     }, { readOnly: false, jsonBody: true, timeoutMs: 8000 });
 
     // Lumine2 阶段2实时操作小脑融合控制核（与 companion / emergency-stop 原子联动）
+    let releaseInput: ReturnType<typeof companion.emergencyStop> | undefined;
     const lumine = createLumineController({
       onEmergencyStop: async (reason) => {
         stopCompanionLoop();
-        await companion.emergencyStop(reason);
+        releaseInput = companion.emergencyStop(reason);
+        await releaseInput;
       },
       onPauseSidecar: async () => {
         stopCompanionLoop();
@@ -1063,12 +1082,38 @@ export default {
       ctx.json(res, 200, { ok: true, eventResult, snapshot: lumine.getStatus() });
     }, { readOnly: false, jsonBody: true, timeoutMs: 6000 });
 
-    ctx.addRoute('POST', '/api/see/lumine/emergency-stop', async (req, res) => {
-      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
-      const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'lumine_ui_estop';
-      const snap = await lumine.emergencyStop(reason);
-      ctx.json(res, 200, { ok: true, snapshot: snap });
-    }, { readOnly: false, jsonBody: true, timeoutMs: 4000 });
+    let stopping: ReturnType<typeof stopAll> | undefined;
+    async function stopAll(reason: string) {
+      // Lumine latches synchronously and invokes the companion hook once.
+      const stoppingLumine = lumine.emergencyStop(reason);
+      const release = releaseInput;
+      const closing = bridgeApi<{ ok?: boolean; config?: { actionGate?: Record<string, unknown> } }>(
+        '/api/socialV2/config', {
+          method: 'POST', body: { actionGate: { enabled: true, allowDesktop: false } }, timeoutMs: 3500,
+        }).catch(() => null);
+      const [snapshot, result, bridge] = await Promise.all([stoppingLumine, release?.catch(() => null), closing]);
+      const gate = bridge?.config?.actionGate;
+      const confirmed = {
+        companion: result?.ok === true && snapshot.emergencyStopped,
+        desktop: bridge?.ok === true && gate?.enabled === true && gate.allowDesktop === false,
+      };
+      const ok = confirmed.companion && confirmed.desktop;
+      return { ok, state: result?.state, snapshot, confirmed, ...(ok ? {} : { error: 'stop_unconfirmed' }) };
+    }
+    function unifiedStop(reason: string) {
+      stopping ??= stopAll(reason).finally(() => { stopping = undefined; });
+      return stopping;
+    }
+
+    for (const endpoint of ['/api/see/emergency-stop', '/api/see/lumine/emergency-stop']) {
+      ctx.addRoute('POST', endpoint, async (req, res) => {
+        const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+        guardSeeControlAction('stop', body, { safetyPaused: true });
+        const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'ui_emergency_stop';
+        const r = await unifiedStop(reason);
+        ctx.json(res, r.ok ? 200 : 502, r);
+      }, { readOnly: false, jsonBody: true, timeoutMs: 5000 });
+    }
 
     ctx.addRoute('POST', '/api/see/play/stop', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
@@ -1093,18 +1138,11 @@ export default {
       ctx.json(res, r.status, r);
     }, { readOnly: false, jsonBody: true, timeoutMs: 8000 });
 
-    ctx.addRoute('POST', '/api/see/emergency-stop', async (req, res) => {
-      const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
-      guardSeeControlAction('stop', body, { safetyPaused: true });
-      const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'ui_emergency_stop';
-      await lumine.emergencyStop(reason);
-      const r = await companion.emergencyStop(reason);
-      ctx.json(res, 200, r);
-    }, { readOnly: false, jsonBody: true, timeoutMs: 4000 });
-
     ctx.addRoute('POST', '/api/see/estop-reset', async (_req, res) => {
-      lumine.resetEmergencyStop();
+      if (stopping) return ctx.json(res, 409, { ok: false, error: 'stop_pending' });
       const r = await companion.resetEmergencyStop();
+      if (!r.ok || stopping) return ctx.json(res, 502, { ok: false, error: 'reset_unconfirmed' });
+      lumine.resetEmergencyStop();
       ctx.json(res, 200, r);
     }, { readOnly: false, jsonBody: true, timeoutMs: 4000 });
 
@@ -1145,10 +1183,11 @@ export default {
       const allowDesktop = body.allowDesktop;
       try {
         if (allowDesktop) {
+          if (lumine.getStatus().emergencyStopped) return ctx.json(res, 409, { ok: false, error: 'emergency_stopped_latched' });
           const current = await bridgeApi<{ config?: { actionGate?: { enabled?: boolean; lockAll?: boolean } } }>(
             '/api/socialV2/config', { timeoutMs: 2500 });
           const gate = current?.config?.actionGate;
-          if (gate?.enabled !== true || gate.lockAll === true) {
+          if (lumine.getStatus().emergencyStopped || gate?.enabled !== true || gate.lockAll === true) {
             return ctx.json(res, 409, { ok: false, error: 'gate_not_ready' });
           }
         }
