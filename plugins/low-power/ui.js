@@ -194,6 +194,7 @@ function endpointView(s) {
 
   if (selected) {
     const status = text(selected.status, 12);
+    if (status === 'stopping') return { state: 'stopping', label: '停止待确认', detail: '等待独立模型退出 ' + portLabel(selected), port: Number(selected.port) || 0 };
     if (status === 'starting') {
       return { state: 'starting', label: '启动加载中…', detail: '独立模型 ' + portLabel(selected) + ' 正在加载权重并探 /health', port: Number(selected.port) || 0, modelId: text(selected.modelId, 80) };
     }
@@ -1568,7 +1569,7 @@ function standaloneSnapshot(s) {
     const runningRaw = managedObj['running_' + d.key] !== undefined ? managedObj['running_' + d.key]
       : (live ? live.available === true : null);
     let status = 'stopped';
-    if (managedStatus === 'starting' || managedStatus === 'running' || managedStatus === 'failed' || managedStatus === 'stopped') status = managedStatus;
+    if (managedStatus === 'stopping' || managedStatus === 'starting' || managedStatus === 'running' || managedStatus === 'failed' || managedStatus === 'stopped') status = managedStatus;
     else if (runningRaw === true) status = 'running';
     else if (runningRaw === false) status = 'stopped';
     const logTail = managedEntry && Array.isArray(managedEntry.logTail) ? managedEntry.logTail.slice(-1) : [];
@@ -1665,15 +1666,15 @@ async function postStandalone(ctx, body) {
 }
 
 /* W71：离开小模型模式时统一收回本页托管的独立小模型。
-   只对 running/starting 发 stop；真正是否 kill 由后端 stopStandaloneModel 的
+   只对运行、启动或等待停止的模型发 stop；真正是否 kill 由后端 stopStandaloneModel 的
    adopted 守卫决定——接管来的外部进程只摘表，绝不杀。 */
 async function stopRunningStandalone(ctx, st) {
   const snap = standaloneSnapshot((st && st.status) || {});
   let stopped = 0;
   for (const m of snap.models) {
-    if (m.status !== 'running' && m.status !== 'starting') continue;
+    if (m.status !== 'running' && m.status !== 'starting' && m.status !== 'stopping') continue;
     const res = await postStandalone(ctx, { action: 'stop', modelId: m.modelId, port: m.port });
-    if (res && res.ok === true) stopped += Number(res.stopped) || 1;
+    if (res && res.ok === true) stopped += Number(res.stopped) || 0;
   }
   if (st && st.saLine) st.saLine.style.display = 'none';
   if (st && st.saMeta) {
@@ -2317,7 +2318,7 @@ function renderModeCard(ctx, st, s) {
       const keep = st.saSel.value;
       st.saSel.replaceChildren();
       snapSa.models.forEach((m) => {
-        const tail = m.status === 'running' ? '运行中' : (m.status === 'starting' ? '启动中' : (m.status === 'failed' ? '启动失败' : '已停止'));
+        const tail = m.status === 'stopping' ? '停止待确认' : m.status === 'running' ? '运行中' : (m.status === 'starting' ? '启动中' : (m.status === 'failed' ? '启动失败' : '已停止'));
         const o = ctx.ui.el('option', null, m.label + ' · :' + m.port + ' · ' + tail);
         o.value = m.id;
         o.dataset.modelId = m.modelId || '';
@@ -2493,8 +2494,9 @@ function renderNotes(ctx, st) {
 
 /* ---------- 渲染入口与轮询 ---------- */
 
-/* 四态 → 人话（服务端 status 原样是 starting/running/failed/stopped）。 */
+/* 进程状态显示 */
 function stateLabel(status) {
+  if (status === 'stopping') return '停止待确认';
   if (status === 'running') return '运行中';
   if (status === 'starting') return '启动加载中';
   if (status === 'failed') return '启动失败';
@@ -2821,6 +2823,10 @@ export default {
       if (!m) { setReceipt(st.receipts.model, 'err', 'ERR · 未探测到小模型定义，请刷新页面重试'); return; }
       if (st.saMeta) st.saMeta.textContent = m.params || '';
       if (snapNow.android) { setReceipt(st.receipts.model, 'err', 'ERR · 当前宿主为 Android，重模型不能手机直跑'); return; }
+      if (m.status === 'stopping') {
+        setReceipt(st.receipts.model, 'busy', '等待上次进程退出，请稍后查询状态');
+        return;
+      }
       if (m.status === 'starting') {
         setReceipt(st.receipts.model, 'busy', '启动加载中：' + m.label + ' 正在拉起并探活，加载完成前请勿重复提交');
         return;

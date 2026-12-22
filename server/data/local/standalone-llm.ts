@@ -594,7 +594,7 @@ export type ManagedModelState = {
   gpuIndex?: string;
   gpuUuid?: string;
   logTail: string[];
-  status: 'starting' | 'running' | 'failed' | 'stopped';
+  status: 'starting' | 'running' | 'failed' | 'stopping' | 'stopped';
   lastError: string;
   exitedCode: number | null;
   /** true = 端口上已有健康 llama-server，本服务只是接管复用（adopt），并未 spawn；stop 时不得杀该进程。 */
@@ -610,6 +610,7 @@ export type ManagedModelDeps = StandaloneLlmDeps & {
   probeHealth?: (port: number) => Promise<boolean>;
   /** spawn 后早退观察窗口（毫秒），默认 600；单测可用 0/20 加速。 */
   startupWaitMs?: number;
+  stopWaitMs?: number;
   /** 冷启动健康探测宽限（毫秒），默认 150000；单测可用更短值。 */
   healthTimeoutMs?: number;
   walk?: (dir: string) => string[];
@@ -636,7 +637,7 @@ export type StandaloneModelStatus = {
   portSuggested: number;
   specError: string | null;
   /** 实时生命周期：starting 已拉起未就绪 / running 已过 /health / failed 早退或超时 / stopped。 */
-  status: 'starting' | 'running' | 'failed' | 'stopped';
+  status: 'starting' | 'running' | 'failed' | 'stopping' | 'stopped';
   lastError: string;
   exitedCode: number | null;
   lmcParamsSummary: string;
@@ -673,9 +674,20 @@ export type StandaloneModelsStatus = {
 
 /** 进程内托管表（只在内存；重启服务即清空，不写任何实例清单）。 */
 const managedModels = new Map<string, ManagedModelState>();
+const ownedChildren = new WeakMap<ManagedModelState, ManagedChild>();
+type StartJob = { port: number; cancelled: boolean; result: Promise<StartStandaloneResult> };
+const starting = new Map<string, StartJob>();
+const onStopped = new WeakMap<ManagedModelState, Set<() => void>>();
+
+function inactive(record: ManagedModelState): boolean {
+  return managedModels.get(record.modelId) !== record
+    || record.status === 'failed' || record.status === 'stopped' || record.status === 'stopping';
+}
 
 /** 单测专用：清空托管表，避免用例间串状态。 */
 export function resetManagedModels(): void {
+  for (const job of starting.values()) job.cancelled = true;
+  starting.clear();
   managedModels.clear();
 }
 
@@ -1006,10 +1018,11 @@ async function refreshManagedStatus(
   deps: ManagedModelDeps,
   now: number,
 ): Promise<ManagedModelState['status']> {
-  if (record.status === 'failed' || record.status === 'stopped') return record.status;
+  if (inactive(record)) return record.status;
   const grace = deps.healthTimeoutMs ?? STANDALONE_HEALTH_TIMEOUT_MS;
   const open = await safeProbePort(record.port, deps);
   const healthy = open ? await probeHealthOnce(record.port, deps) : false;
+  if (inactive(record)) return record.status;
   if (healthy) {
     record.status = 'running';
     record.lastError = '';
@@ -1225,12 +1238,47 @@ export async function startStandaloneModel(
   if (!entry) {
     return { ok: false, error: 'unknown_model', detail: `不认识的独立小模型：${String(input.model)}` };
   }
-  const running = managedModels.get(entry.id);
-  if (running && running.status === 'failed') {
-    // 失败记录仅用于状态展示；再次 start 视为重试，不因失败记录永久挡住。
-    managedModels.delete(entry.id);
+  const port = input.port ?? STANDALONE_DEFAULT_PORT_BY_MODEL[entry.id] ?? deps.allowedPorts?.[0] ?? STANDALONE_PORTS[0];
+  const current = starting.get(entry.id);
+  if (current) {
+    if (current.port === port && !current.cancelled) return current.result;
+    return { ok: false, error: 'start_in_progress', detail: '此模型已有启动任务，请核对端口并等待完成' };
   }
-  if (running && running.status !== 'failed') {
+  if ([...starting.values()].some((job) => job.port === port)) {
+    return { ok: false, error: 'port_in_use', detail: '另一模型已预留该端口' };
+  }
+  // 先同步占位，再进行异步显卡/端口探测。别名按解析后的模型 ID 合并。
+  const job: StartJob = {
+    port, cancelled: false,
+    result: Promise.resolve().then(() => launchStandaloneModel(input, deps, entry, job)),
+  };
+  starting.set(entry.id, job);
+  try {
+    return await job.result;
+  } finally {
+    if (starting.get(entry.id) === job) starting.delete(entry.id);
+  }
+}
+
+function cancelledStart(): StartStandaloneResult {
+  return { ok: false, error: 'start_cancelled', detail: '启动期间已请求停止' };
+}
+
+async function launchStandaloneModel(
+  input: Parameters<typeof startStandaloneModel>[0], deps: ManagedModelDeps,
+  entry: NonNullable<ReturnType<typeof resolveStandaloneModel>>, job: StartJob,
+): Promise<StartStandaloneResult> {
+  if (job.cancelled) return cancelledStart();
+  const running = managedModels.get(entry.id);
+  if (running && (running.status === 'failed' || running.status === 'stopped')) {
+    if (ownedChildren.has(running)) {
+      return { ok: false, error: 'process_still_owned', detail: '上次进程未确认退出，请先停止后重试' };
+    }
+    managedModels.delete(entry.id);
+  } else if (running) {
+    if (running.status === 'stopping' || (input.port != null && running.port !== job.port)) {
+      return { ok: false, error: 'model_busy', detail: '该模型正在停止或已在其他端口运行' };
+    }
     const lmc = readLmcLaunchDefaults(deps);
     return {
       ok: true,
@@ -1263,9 +1311,10 @@ export async function startStandaloneModel(
     return { ok: false, error: built.error, detail: built.detail };
   }
   const spec = built.spec;
+  if (job.cancelled) return cancelledStart();
 
   for (const other of managedModels.values()) {
-    if (other.port === spec.port) {
+    if (other.port === spec.port && (!inactive(other) || ownedChildren.has(other))) {
       return { ok: false, error: 'port_in_use', detail: `端口 ${spec.port} 已被托管模型 ${other.modelId} 占用。` };
     }
   }
@@ -1273,12 +1322,14 @@ export async function startStandaloneModel(
   try {
     occupied = await (deps.probePort ?? ((p: number) => probePort(p, 400)))(spec.port);
   } catch {
-    occupied = false;
+    return { ok: false, error: 'port_probe_failed', detail: '无法确认独立端口是否空闲' };
   }
+  if (job.cancelled) return cancelledStart();
   if (occupied) {
     // 端口上已有进程：先健康探活（/health 或 /v1/models）。健康且是同一款模型 ⇒ 接管复用（adopt），
     // 不重复 spawn、不回 failed；不健康或跑的是别的模型 ⇒ 不抢端口，如实报错。
     const health = await probeEndpointHealth(spec.port, deps);
+    if (job.cancelled) return cancelledStart();
     if (!health.healthy) {
       return { ok: false, error: 'port_occupied', detail: `端口 ${spec.port} 已有服务在监听，但未通过健康探活（/health 与 /v1/models 均不可用），先停掉再起。` };
     }
@@ -1381,16 +1432,24 @@ export async function startStandaloneModel(
   };
   child.stdout?.on?.('data', (chunk: unknown) => pushLog(record, chunk));
   child.stderr?.on?.('data', (chunk: unknown) => pushLog(record, chunk));
+  record.source = 'spawned';
+  ownedChildren.set(record, child);
   child.on?.('exit', (...args: unknown[]) => {
     const code = typeof args[0] === 'number' ? args[0] : null;
     record.exitedCode = code;
-    if (record.status !== 'stopped') {
+    ownedChildren.delete(record);
+    if (record.status === 'stopping') {
+      record.status = 'stopped';
+      if (managedModels.get(record.modelId) === record) managedModels.delete(record.modelId);
+      for (const done of onStopped.get(record) ?? []) done();
+    } else if (record.status !== 'stopped') {
       record.status = 'failed';
       record.lastError = record.lastError || `process_exited(code=${code ?? 'unknown'})`;
     }
   });
   child.on?.('error', (...args: unknown[]) => {
-    record.status = 'failed';
+    if (record.pid === null) ownedChildren.delete(record); // spawn 自身失败
+    if (record.status !== 'stopping' && record.status !== 'stopped') record.status = 'failed';
     record.lastError = record.lastError || `process_error(${String(args[0] ?? 'unknown')})`;
   });
   managedModels.set(entry.id, record);
@@ -1398,6 +1457,7 @@ export async function startStandaloneModel(
   // 早退观察窗口：进程立刻 OOM/参数错误退出时，不再假报 ok:true。
   const waitMs = Math.max(0, Number(deps.startupWaitMs ?? STANDALONE_READY_GRACE_MS));
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+  if (job.cancelled) return cancelledStart();
   if (record.status === 'failed') {
     return {
       ok: false,
@@ -1409,7 +1469,10 @@ export async function startStandaloneModel(
   }
 
   // 过了早退窗口：有 /health 就算 running，否则保持 starting，交给 getStatus 继续探活。
-  if (await probeHealthOnce(record.port, deps)) record.status = 'running';
+  const healthy = await probeHealthOnce(record.port, deps);
+  if (job.cancelled) return cancelledStart();
+  if (inactive(record)) return { ok: false, error: 'process_exited', detail: record.lastError || '进程已退出' };
+  if (healthy) record.status = 'running';
   const lmc = readLmcLaunchDefaults(deps);
 
   return {
@@ -1438,44 +1501,83 @@ export async function startStandaloneModel(
   };
 }
 
-/**
- * 停掉托管模型（按 modelId 或 port）：只杀本进程表里记录过的 pid，绝不按名杀进程。
- * 没在托管 ⇒ ok:true stopped:0，供前端幂等停止。
- */
-export function stopStandaloneModel(
-  input: { model?: string; port?: number },
-  deps: ManagedModelDeps = {},
-): { ok: true; stopped: number; models: string[] } | { ok: false; error: string; detail: string } {
+type StopInput = { model?: string; port?: number };
+type StopResult = { ok: true; stopped: number; models: string[]; pending?: string[] }
+  | { ok: false; error: string; detail: string; stopped?: number; models?: string[]; pending?: string[] };
+
+/** 同步请求停止。已发信号的进程在 exit 前仍占位，调用方可用 stopStandaloneAndWait 等待确认。 */
+export function stopStandaloneModel(input: StopInput, deps: ManagedModelDeps = {}): StopResult {
   const entry = input.model ? resolveStandaloneModel(input.model) : null;
-  if (input.model && !entry) {
-    return { ok: false, error: 'unknown_model', detail: `不认识的独立小模型：${String(input.model)}` };
+  if (input.model && !entry) return { ok: false, error: 'unknown_model', detail: '不认识的独立小模型' };
+  const matches = (id: string, port: number) =>
+    (!entry || entry.id === id) && (typeof input.port !== 'number' || input.port === port);
+  for (const [id, job] of starting) {
+    if (matches(id, job.port)) job.cancelled = true;
   }
-  const targets = [...managedModels.values()].filter((m) =>
-    (entry ? m.modelId === entry.id : true) && (typeof input.port === 'number' ? m.port === input.port : true),
-  );
-  const killFn = deps.kill ?? ((pid: number, signal?: string) => {
-    try {
-      process.kill(pid, (signal as NodeJS.Signals | undefined) ?? 'SIGTERM');
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  const stopped: string[] = [];
-  for (const m of targets) {
-    m.status = 'stopped';
-    // adopted（接管外部既有进程）的记录只摘表，绝不 kill 外部进程；只有本服务 spawned 的才杀 pid。
-    if (!m.adopted && m.pid !== null) {
+  const stopped: string[] = [], pending: string[] = [], failed: string[] = [];
+  for (const m of [...managedModels.values()]) {
+    if (!matches(m.modelId, m.port)) continue;
+    const child = ownedChildren.get(m);
+    // 外部端点只解除托管。已退出记录也绝不能按历史 PID 再杀一次。
+    if (!m.adopted && child) {
+      const before = m.status;
+      m.status = 'stopping';
+      let sent = false;
       try {
-        killFn(m.pid, 'SIGTERM');
+        sent = deps.kill && m.pid !== null ? deps.kill(m.pid, 'SIGTERM') : child.kill?.('SIGTERM') === true;
       } catch {
-        /* 记录存在但杀失败：仍从表里移除，避免占端口 */
+        sent = false;
+      }
+      if (ownedChildren.has(m)) {
+        if (!sent) {
+          m.status = before;
+          m.lastError = 'stop_failed';
+          failed.push(m.modelId);
+        } else {
+          pending.push(m.modelId);
+        }
+        continue;
       }
     }
-    managedModels.delete(m.modelId);
+    if (managedModels.get(m.modelId) === m) managedModels.delete(m.modelId);
+    m.status = 'stopped';
     stopped.push(m.modelId);
   }
-  return { ok: true, stopped: stopped.length, models: stopped };
+  const result = { stopped: stopped.length, models: stopped, ...(pending.length ? { pending } : {}) };
+  if (failed.length) return { ...result, ok: false, error: 'stop_failed', detail: '未能停止 ' + failed.join(', ') };
+  return { ...result, ok: true };
+}
+
+export async function stopStandaloneAndWait(input: StopInput, deps: ManagedModelDeps = {}): Promise<StopResult> {
+  const result = stopStandaloneModel(input, deps);
+  if (!result.pending?.length) return result;
+  const stopped = [...(result.models ?? [])];
+  const pending = new Set(result.pending);
+  await Promise.all(result.pending.map(async (id) => {
+    const record = managedModels.get(id);
+    if (!record || record.status !== 'stopping') return;
+    const listeners = onStopped.get(record) ?? new Set<() => void>();
+    onStopped.set(record, listeners);
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        listeners.delete(finish);
+        if (record.status === 'stopped') {
+          stopped.push(id);
+          pending.delete(id);
+        } else {
+          record.lastError = 'stop_timeout';
+        }
+        resolve();
+      };
+      const timer = setTimeout(finish, deps.stopWaitMs ?? 1500);
+      listeners.add(finish);
+    });
+  }));
+  const counts = { stopped: stopped.length, models: stopped };
+  if (!result.ok) return { ...result, ...counts, pending: [...pending] };
+  if (pending.size) return { ...counts, ok: false, error: 'stop_timeout', pending: [...pending], detail: '已发送停止信号，进程尚未确认退出' };
+  return { ...counts, ok: true };
 }
 
 /* ------------------------------------------------------------------ */

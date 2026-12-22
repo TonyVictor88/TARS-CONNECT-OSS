@@ -533,16 +533,18 @@ await test('W37-D-13 托管 start/stop 全生命周期（mock spawn，argv 数�
   resetManagedModels();
   const calls = [];
   const killed = [];
+  let onExit;
   const spawn = (exe, args, opts) => {
     calls.push({ exe, args, opts });
     return {
       pid: 4242,
+      on(event, fn) { if (event === 'exit') onExit = fn; },
       kill: () => true,
       stdout: { on: () => {} },
       stderr: { on: () => {} },
     };
   };
-  const deps = managerDeps({ spawn, kill: (pid) => { killed.push(pid); return true; } });
+  const deps = managerDeps({ spawn, kill: (pid) => { killed.push(pid); onExit(0); return true; } });
 
   const q = await startStandaloneModel({ model: 'qwen3.5-9b-q8_0' }, deps);
   assert.equal(q.ok, true, JSON.stringify(q));

@@ -10,7 +10,7 @@ const api = await withImports({
   '/server/data/local/standalone-llm.ts': [
     'export const STANDALONE_PORTS=[8085];',
     'export const startStandaloneModel=async()=>({ok:true,port:8085,status:"starting"});',
-    'export const stopStandaloneModel=()=>{ globalThis.__stops++; return {ok:true,stopped:0}; };',
+    'export const stopStandaloneAndWait=()=>{ globalThis.__stops++; return {ok:true,stopped:0}; };',
   ].join('\n'),
 }, () => import('../server/data/local/brain-route.ts'));
 const { switchBrainRoute, readBrainRouteState, handleLmcFailureFallback } = api;

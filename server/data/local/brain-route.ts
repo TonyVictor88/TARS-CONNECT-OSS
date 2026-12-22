@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { STANDALONE_PORTS, startStandaloneModel, stopStandaloneModel } from './standalone-llm.ts';
+import { STANDALONE_PORTS, startStandaloneModel, stopStandaloneAndWait } from './standalone-llm.ts';
 
 export type BrainRouteStateName =
   | 'CLOUD_PRIMARY'
@@ -635,7 +635,7 @@ async function switchBrainRouteImpl(
   // 两端已接管后才能释放原小脑。清理失败不抹去已收到的切换确认。
   if (targetMode === 'local_lmc') {
     try {
-      const stopped = stopStandaloneModel({});
+      const stopped = await stopStandaloneAndWait({});
       if (!stopped.ok) transition.cleanupError = stopped.detail;
     } catch {
       transition.cleanupError = '停止独立小脑失败，请检查进程状态';

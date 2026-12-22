@@ -47,7 +47,7 @@ import {
   getStandaloneModelsStatus,
   resolveStandaloneModel,
   startStandaloneModel,
-  stopStandaloneModel,
+  stopStandaloneAndWait,
 } from '../data/local/standalone-llm.ts';
 
 const LOW_POWER_PLUGIN_ID = 'low-power';
@@ -72,7 +72,7 @@ export type LowPowerOpsDeps = {
   snapshot?: (deps?: LowPowerDeps) => Promise<Record<string, unknown>>;
   proxyPost?: typeof proxyLowPowerPost;
   saveConfig?: typeof saveLowPowerConfig;
-  /** W71：离开独立小模型模式时收回本服务托管的模型；默认 stopStandaloneModel。 */
+  /** W71：离开独立小模型模式时收回本服务托管的模型；默认 stopStandaloneAndWait。 */
   stop?: (input: { model?: string; port?: number }) => Record<string, unknown>;
   /** W172：切挡写透传（先 vivian 3220，再桥 3100 兜底）；默认 proxyAwarenessGear。 */
   awarenessPost?: typeof proxyAwarenessGear;
@@ -126,9 +126,9 @@ async function standaloneReclaimFields(
 ): Promise<Record<string, unknown>> {
   if (!leavesStandaloneMode(patch)) return {};
   try {
-    const out = await (deps.stop ?? stopStandaloneModel)({});
+    const out = await (deps.stop ?? stopStandaloneAndWait)({});
     if (out && out.ok === false) {
-      return { standaloneStopped: 0, standaloneReclaimError: String(out.error ?? 'stop_failed') };
+      return { standaloneStopped: Number(out.stopped) || 0, standaloneReclaimError: String(out.error ?? 'stop_failed') };
     }
     return { standaloneStopped: Number(out?.stopped) || 0 };
   } catch (error) {
@@ -655,13 +655,13 @@ export async function handleLowPowerStandalonePost(
 
         const snapshotBefore = await readSnapshot(deps);
         const activeBefore = activeStandalonePort(snapshotBefore);
-        const out = (deps.stop ?? stopStandaloneModel)({ model: modelId, port: portCheck.port });
+        const out = await (deps.stop ?? stopStandaloneAndWait)({ model: modelId, port: portCheck.port });
         if (out.ok !== true) {
           sendJson(res, 400, { ok: false, error: out.error, detail: out.detail });
           return;
         }
         const stoppedPort = portCheck.port !== undefined ? portCheck.port : null;
-        const releasedActive = stoppedPort !== null && activeBefore === stoppedPort;
+        const releasedActive = Number(out.stopped) > 0 && stoppedPort !== null && activeBefore === stoppedPort;
         sendJson(res, 200, {
           ok: true,
           action: 'stop',
