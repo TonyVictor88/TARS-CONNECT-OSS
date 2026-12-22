@@ -1,0 +1,33 @@
+{
+  "note": "路径归属与枚举的唯一真源：在线 server/plugins/loader.ts（校验）与离线 tools/verify/plugin-check-core.mjs（校验器）必须读同一份；两侧不得各写一份。改动本表后两侧同时生效，禁止在任一硬编码侧另抄副本。权限执行点口径：api:register:post=POST 路由注册期硬校验（runtime.addRoute 抛错 broken）；api:register:get=GET 路由注册期校验（runtime.addRoute 抛错 broken）；ui:render=存在 ui.js/访问插件 assets 子树时静态通道 404，装载期静态判据缺声明即 broken；legacy:proxy:get=ctx.legacyGet 包装调用期拒；privacy:screen-read=ctx.legacyRaw 二进制/截图透传包装调用期拒，另对声明 /shot 截图路由做装载期静态判据。fs:read:self 当前 ctx 不暴露 fs、无受控读自身目录通道，暂无执行点，声明保留待接入；privacy:screen-read 的截图帧读取走本地数据模块（server/data/local/see.ts），跨插件受控截图 ctx 通道待接入，当前仅做声明一致性静态校验。",
+  "coreActionPaths": [
+    "POST /api/settings",
+    "POST /api/watchdog/gateway/adopt",
+    "POST /api/watchdog/tts/adopt",
+    "POST /api/plugins/rescan",
+    "POST /api/plugins/import"
+  ],
+  "coreSegments": [
+    "plugins",
+    "health",
+    "status",
+    "overview",
+    "features",
+    "contract",
+    "system"
+  ],
+  "enums": {
+    "stage": ["now", "P1", "P2", "P3", "P4"],
+    "kind": ["builtin", "local"],
+    "style": ["primary", "ghost", "warn", "danger"],
+    "method": ["POST"],
+    "multi": ["single", "multi"],
+    "enableWhen": {
+      "exact": ["always", "selected"],
+      "param": [
+        { "prefix": "service:", "idRe": "[a-z0-9-]{1,32}", "suffix": ":up" },
+        { "prefix": "feature:", "idRe": "[a-z0-9-]{1,32}", "suffix": ":on" }
+      ]
+    }
+  }
+}
