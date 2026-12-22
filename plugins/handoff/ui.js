@@ -66,6 +66,7 @@ function fmtHandoff(value) {
     const from = fromRaw && typeof fromRaw === 'object' ? pick(fromRaw, 'id', 'selfId', 'name') : fromRaw;
     const to = toRaw && typeof toRaw === 'object' ? pick(toRaw, 'id', 'selfId', 'name') : toRaw;
     const route = from != null && to != null ? String(from) + ' → ' + String(to) : '';
+    if (value.reconciliationRequired) return '结果待核对，可能双活 · ' + route + ' · ' + String(value.transactionId || '');
     const type = pick(value, 'type', 'action');
     return [at !== '未返回' ? at : '', route || (type != null ? String(type) : '')].filter(Boolean).join(' · ') || '无记录';
   }
@@ -362,7 +363,8 @@ async function runAction(ctx, host, label, body) {
     setResult(host, label + '完成' + detail, true);
     if (typeof ctx.refresh === 'function') void ctx.refresh();
   } else {
-    setResult(host, label + '失败：' + (res.error || humanize(res)), false);
+    setResult(host, label + '失败：' + (res?.error || humanize(res)), false);
+    if (body.action === 'switch' && typeof ctx.refresh === 'function') void ctx.refresh();
   }
 }
 

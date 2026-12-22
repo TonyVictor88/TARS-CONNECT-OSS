@@ -654,12 +654,18 @@ export async function handleHandoffPost(
       }
 
       if (!reply.ok) {
+        const failure = reply.data as { reconciliationRequired?: boolean; stage?: string } | null;
+        let detail = reply.error;
+        if (failure?.reconciliationRequired) detail = '交接结果待核对，可能双活，请先检查两端角色';
+        else if (normalized === 'switch' && failure?.stage === 'precondition' && (!forward.targetId || !forward.targetUrl)) {
+          detail = '缺少对端 targetId 或 targetUrl，未执行交接';
+        } else if (normalized === 'recover' && failure?.stage === 'restore') detail = '未能恢复，请核对存档点和跳过项';
         sendJson(res, reply.status >= 400 ? reply.status : 502, {
           ok: false,
           error: 'bridge_error',
           action: normalized,
           status: reply.status,
-          detail: reply.error,
+          detail,
           hostPlatform,
           bridge: redactSensitive(reply.data, token),
           generatedAt: now(),

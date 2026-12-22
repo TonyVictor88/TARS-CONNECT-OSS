@@ -5,10 +5,10 @@
  *   ① PC 与手机默认都叫 `localhost-3100` 的身份冲突：按平台生成可区分的默认实例 id
  *      （`pc-<host>-<port>` / `android-<host>-<port>`）。
  *   ② `role.mode='manual'`：**彻底禁用**自动选举抢占与到期自动夺权 —— 只有人显式
- *      `confirm:true` 才切换。六步原子交接：
+ *      `confirm:true` 才切换。六步手工交接：
  *        校验 → 交接前存档点 → 排空活跃回合 → 导出连续态包 →
  *        推送对端 + 校验回执 → 促进对端 active、本端降级 standby。
- *      任何一步失败：原端保持 active（失败即回滚，绝不出现「两个 standby 没人干活」）。
+ *      升主请求发出后可能丢回执。记录待对账事务，不能承诺分区下单活。
  *
  * 本模块不 import 桥内任何东西：文件集合、存档引擎、网络、落盘角色全部由 deps 注入，
  * 因此可以脱离 bridge.js 在临时沙盒里单独跑单测。
@@ -309,7 +309,13 @@ export function createHandoffCore(deps = {}) {
   const nowFn = typeof deps.now === 'function' ? deps.now : () => Date.now();
   const logFn = typeof deps.log === 'function' ? deps.log : () => {};
   const waitTimeoutMs = Math.max(0, Number(deps.waitTimeoutMs) || DEFAULT_WAIT_TIMEOUT_MS);
-  const state = { orphaned: false, lastHandoff: null };
+  const state = { orphaned: false, lastHandoff: deps.readHandoffRecord?.() ?? null };
+  let switching = false;
+  const exclusive = fn => async options => {
+    if (switching) return { ok: false, stage: 'drain', error: 'lock_busy' };
+    switching = true;
+    try { return await fn(options); } finally { switching = false; }
+  };
   const log = (msg) => { try { logFn(String(msg)); } catch { /* ignore */ } };
 
   const getRole = () => (typeof deps.getRole === 'function' ? deps.getRole() : 'standby');
@@ -341,7 +347,7 @@ export function createHandoffCore(deps = {}) {
   }
 
   /**
-   * 六步原子交接。只由用户显式 confirm:true 触发。
+   * 六步手工交接。只由用户显式 confirm:true 触发。
    * 失败语义：**原端保持 active**；只有第 ⑥ 步对端 promote 成功后才降级本端。
    */
   async function executeManualHandoff({ targetId, targetUrl, confirm, waitMs } = {}) {
@@ -361,6 +367,7 @@ export function createHandoffCore(deps = {}) {
 
     // ① 校验当前本端为 active（或目标端可达），防止重复切换。
     const active = getRole() === 'active';
+    const generation = deps.getGeneration?.();
     const holder = getHolder();
     if (!active) {
       if (holder === to) return fail('precondition', `目标端 ${to} 已经是当前 holder`);
@@ -416,30 +423,45 @@ export function createHandoffCore(deps = {}) {
     }
 
     // ⑥ 促进对端为 manual active，然后自我降级为 standby。
+    const transactionId = crypto.randomUUID();
+    const record = {
+      type: 'switch', from: selfId, to, at: iso(nowFn()), generation, transactionId,
+      syncDigest: bundle.totalSha256, checkpointId: checkpoint.id, reconciliationRequired: true
+    };
+    if (generation !== deps.getGeneration?.() || active !== (getRole() === 'active') || getMode() !== 'manual') {
+      return fail('precondition', '交接期间角色已变化，请重新核对');
+    }
+    // 先记录意图。对端可能已经提交，不能把超时当作未执行。
+    try {
+      await deps.writeHandoffRecord?.(record);
+      state.lastHandoff = record;
+    } catch (error) {
+      return fail('record', '无法记录交接意图，尚未提升对端 ' + String(error?.message ?? error));
+    }
+    const uncertain = (stage, error) => fail(stage,
+      '交接结果待核对，可能双活，请先检查两端角色 ' + error, { transactionId, reconciliationRequired: true });
     let promo;
     try {
-      promo = await deps.postToPeer(baseUrl, '/api/lease/manual-promote', { confirm: true, holder: to, from: selfId });
+      promo = await deps.postToPeer(baseUrl, '/api/lease/manual-promote', { confirm: true, holder: to, from: selfId, transactionId });
     } catch (error) {
-      return fail('promote', `对端提升失败：${error?.message ?? error}`);
+      return uncertain('promote', String(error?.message ?? error));
     }
-    if (!promo || promo.ok !== true || promo.role !== 'active') {
-      return fail('promote', `对端提升未确认：${promo?.error ?? '回执缺少 role=active'}`);
+    if (!promo || promo.ok !== true || promo.role !== 'active' ||
+        (promo.transactionId != null && promo.transactionId !== transactionId) ||
+        (promo.holder != null && promo.holder !== to)) {
+      return uncertain('promote', promo?.error || '对端回执不匹配');
     }
     try {
       await setRole('standby', { holder: to, reason: 'manual-handoff' });
+      await deps.writeHandoffRecord?.({ ...record, at: iso(nowFn()), reconciliationRequired: false });
     } catch (error) {
-      return {
-        ok: false,
-        stage: 'demote',
-        error: `本端降级失败（对端已 active，存在双活风险）：${error?.message ?? error}`,
-        from: selfId,
-        to
-      };
+      return uncertain('demote', '对端已提升，本端降级或记录未确认 ' + String(error?.message ?? error));
     }
     await setOrphaned(false);
     const completedAt = nowFn();
     const result = {
       ok: true,
+      transactionId,
       from: { id: selfId, role: 'active', platform },
       to: { id: to, url: baseUrl, role: 'active' },
       checkpoint: { id: checkpoint.id, createdAt: checkpoint.createdAt, totalSha256: checkpoint.totalSha256 },
@@ -552,8 +574,8 @@ export function createHandoffCore(deps = {}) {
   return {
     selfId,
     platform,
-    executeManualHandoff,
-    recoverManualLease,
+    executeManualHandoff: exclusive(executeManualHandoff),
+    recoverManualLease: exclusive(recoverManualLease),
     getStatus,
     exportBundle,
     get orphaned() { return getOrphaned(); }

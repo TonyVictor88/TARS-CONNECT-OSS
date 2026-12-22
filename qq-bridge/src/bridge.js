@@ -7609,8 +7609,10 @@ function leasePersist() {
       platform: leaseRuntime.cfg?.platform ?? undefined,
       updatedAt: new Date().toISOString()
     });
+    return true;
   } catch (error) {
     log(`[lease] 租约落盘失败：${error?.message ?? error}`);
+    return false;
   }
 }
 
@@ -8378,7 +8380,11 @@ function buildP1Runtime({ handoffModule, checkpointModule, lanModule, cfg, conso
     log: logP1
   });
 
+  const handoffRecord = path.join(STATE_DIR, 'handoff', 'last.json');
   const handoff = handoffModule.createHandoffCore({
+    getGeneration: () => leaseRuntime.generation,
+    readHandoffRecord: () => fs.existsSync(handoffRecord) ? readJsonSafe(handoffRecord, null) : null,
+    writeHandoffRecord: record => atomicWriteJson(handoffRecord, record),
     selfId: leaseRuntime.selfId || leaseSelfId(cfg),
     platform: leaseRuntime.cfg?.platform ?? leasePlatform(cfg),
     getMode: () => leaseRuntime.cfg?.mode ?? (cfg.role?.mode || 'active'),
@@ -8409,7 +8415,7 @@ function buildP1Runtime({ handoffModule, checkpointModule, lanModule, cfg, conso
           why: meta.reason || 'manual'
         });
       }
-      leasePersist();
+      if (leasePersist() === false) throw Error('手工角色持久化失败，需核对实际角色');
     },
     checkpoint,
     restoreCheckpoint,
@@ -20038,9 +20044,13 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             expiresAt: leaseRuntime.local.expiresAt,
             why: `人工提升${from ? `（由 ${from} 授权）` : ''}`
           });
-          leasePersist();
+          const transactionId = typeof body.transactionId === 'string' ? body.transactionId.slice(0, 80) : undefined;
+          if (leasePersist() === false) {
+            sendJson({ ok: false, error: '角色已应用但未落盘，请核对两端', transactionId, reconciliationRequired: true }, 503);
+            return;
+          }
           log(`[lease] manual 人工提升：${leaseRuntime.selfId} → active${from ? `（授权方 ${from}）` : ''}`);
-          sendJson({ ok: true, role: 'active', holder: leaseRuntime.selfId, selfId: leaseRuntime.selfId, mode: 'manual' });
+          sendJson({ ok: true, role: 'active', holder: leaseRuntime.selfId, selfId: leaseRuntime.selfId, mode: 'manual', transactionId });
           return;
         }
         // 手动交接 / 连续态同步 / 存档点 / 局域网 Worker。
