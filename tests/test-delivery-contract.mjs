@@ -30,6 +30,13 @@ test('TARS-013 CI runs existing checks and blocks incomplete source and release 
   const files = [...workflow.matchAll(/(?:server|tests)\/test-[a-z0-9-]+\.mjs/g)].map(m => m[0]);
   assert.ok(files.includes('server/test-image-ocr-worker.mjs'));
   for (const file of files) assert.ok(read(file).length > 0);
+  const suite = fs.readdirSync(import.meta.dirname).filter(name => /^test-(?!w\d+)[a-z0-9-]+\.mjs$/.test(name));
+  for (const name of suite) assert.ok(files.includes('tests/' + name), 'CI omitted ' + name);
+  assert.equal(new Set(files).size, files.length);
+  for (const required of ['plugins/see/lumine-controller.test.ts', 'qq-bridge/src/core/session-router.test.mjs',
+    'plugins/see/sidecar/test_sidecar_safety.py']) {
+    assert.ok(workflow.includes(required) && read(required).length > 0, required);
+  }
 });
 
 test('assistant distinguishes source, local settings and actual service readiness', () => {
