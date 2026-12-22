@@ -24322,6 +24322,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (!_desktopCtrl) {
             _desktopCtrl = createDesktopController({
               config: deskCfg,
+              canExecute: () => cfg.socialV2?.desktop?.enabled !== false && gateCheck('desktop', cfg.socialV2?.actionGate).allowed,
               grabFrame: (args) => captureScreenTargetFrame({ ...args, seeCfg: deskSeeCfg }),
             });
           }
@@ -24356,7 +24357,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (act !== 'status' && act !== 'screenshot') {
             const gate = gateCheck('desktop', cfg.socialV2?.actionGate);
             if (!gate.allowed) {
-              log(`[desktop/control] ${gateLogLine(gate)}`);
+              log(`[desktop/control] ${gateLogLine('desktop_control', gate.flag, 'desktop')}`);
               sendJson({ ok: false, error: gate.reason, flag: gate.flag }, 403);
               return;
             }

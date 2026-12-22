@@ -456,21 +456,43 @@ export function createDesktopController({
   config = {},
   execWin32 = defaultExecWin32,
   grabFrame = null,
-  clock = () => Date.now(),
+  clock = () => performance.now(),
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  canExecute = () => true,
+  maxPending = 8,
 } = {}) {
   const cfg = normalizeDesktopConfig(config);
   const tracker = createActionFrameTracker({ maxFrames: cfg.maxTrackerFrames });
   let stepSeq = 0;
-  let lastActionAt = 0;
+  let lastActionAt = null;
+  const pending = [];
+  let running = false;
 
-  async function captureDiff(actionLabel, targetArgs = {}) {
+  async function drain() {
+    if (running) return;
+    running = true;
+    try {
+      while (pending.length) {
+        const job = pending.shift();
+        try {
+          job.resolve(await runWrite(job.spec));
+        } catch (error) {
+          job.resolve({ ok: false, action: job.spec.action, error: String(error?.message ?? error) });
+        }
+      }
+    } finally {
+      running = false;
+    }
+  }
+
+  async function captureDiff(step, actionLabel, targetArgs = {}) {
     if (typeof grabFrame !== 'function') return { frame: null, diff: null };
     try {
       const shot = await grabFrame(targetArgs);
       if (!shot?.ok || !Buffer.isBuffer(shot.buffer) || shot.buffer.length === 0) {
         return { frame: null, diff: { changed: false, reason: 'capture_failed', error: shot?.error || 'no_buffer' } };
       }
-      const diff = tracker.push({ step: stepSeq, action: actionLabel, buf: shot.buffer, note: actionLabel });
+      const diff = tracker.push({ step, action: actionLabel, buf: shot.buffer, note: actionLabel });
       return {
         frame: {
           base64: shot.buffer.toString('base64'),
@@ -518,8 +540,8 @@ export function createDesktopController({
     }
 
     if (spec.action === 'screenshot') {
-      stepSeq += 1;
-      const { frame, diff } = await captureDiff('screenshot', {
+      const step = ++stepSeq;
+      const { frame, diff } = await captureDiff(step, 'screenshot', {
         target: spec.target || 'screen',
         title: spec.title || '',
         region: spec.region || '',
@@ -529,38 +551,48 @@ export function createDesktopController({
       return {
         ok: true,
         action: 'screenshot',
-        step: stepSeq,
+        step,
         frame,
         frameDiff: diff,
         tracker: { activeCount: snap.activeCount, evictedCount: snap.evictedCount, dedupedCount: snap.dedupedCount, summaryText: snap.summaryText },
       };
     }
 
-    // 轻量节流保护，避免模型连发导致按键粘连
-    const now = clock();
-    const gap = now - lastActionAt;
-    if (lastActionAt > 0 && cfg.minActionGapMs > 0 && gap < cfg.minActionGapMs) {
-      await new Promise((r) => setTimeout(r, cfg.minActionGapMs - gap));
+    if (pending.length >= maxPending) {
+      return { ok: false, busy: true, error: '桌面操作队列已满' };
     }
+    return new Promise(resolve => {
+      pending.push({ spec, resolve });
+      void drain();
+    });
+  }
+
+  async function runWrite(spec) {
+    while (lastActionAt !== null) {
+      const wait = cfg.minActionGapMs - (clock() - lastActionAt);
+      if (wait <= 0) break;
+      await sleep(wait);
+    }
+    if (!canExecute()) return { ok: false, cancelled: true, error: '桌面操作授权已撤销' };
     lastActionAt = clock();
-    stepSeq += 1;
+    const step = ++stepSeq;
 
     const payload = spec.action === 'batch' ? spec.steps : [spec];
     const native = await execWin32(payload);
     if (!native || native.ok === false) {
-      return { ok: false, action: spec.action, step: stepSeq, error: native?.error || 'Win32 执行失败' };
+      return { ok: false, action: spec.action, step, error: native?.error || 'Win32 执行失败' };
     }
 
     const out = {
       ok: true,
       action: spec.action,
-      step: stepSeq,
+      step,
       screenWidth: native.screenWidth,
       screenHeight: native.screenHeight,
       results: native.results || [],
     };
     if (spec.verify) {
-      const { frame, diff } = await captureDiff(spec.action, { target: 'screen' });
+      const { frame, diff } = await captureDiff(step, spec.action, { target: 'screen' });
       out.frameDiff = diff;
       if (frame && diff?.changed !== false) out.frame = frame;
       const snap = tracker.snapshot();
