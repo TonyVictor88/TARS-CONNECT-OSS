@@ -139,11 +139,99 @@ for (const fault of ['rename', 'register', 'state']) {
       unchanged();
       if (fault === 'register') assert.equal(res.detail.registerError, 'init failed');
       else assert.equal(once, false);
-      if (fault === 'state') assert.equal(res.detail.reason, '启用态落盘失败');
+      if (fault === 'state') {
+        assert.equal(res.detail.reason, '启用态落盘失败');
+        assert.deepEqual(fs.readdirSync(path.dirname(state)).filter(n => n.startsWith('.plugins.json.tmp-')), []);
+      }
       assert.equal(res.detail.rollback, 'complete');
       assert.deepEqual(fs.readdirSync(path.join(path.dirname(target), '.incoming')), []);
     }));
 }
+test('TARS-052 plugin state keeps BOM input, disabled choices and extension fields across writers', t =>
+  fixture(t, async ({ state, runtime }) => {
+    const data = { extra: '保留', plugins: { [id]: { enabled: false, extra: 1 } } };
+    fs.writeFileSync(state, '\ufeff' + JSON.stringify(data));
+    const report = runtime.ensureRegisteredState([{ id: 'other', status: 'ok', manifest: { defaultEnabled: false } }]);
+    assert.deepEqual(report.added, [{ id: 'other', enabled: false }]);
+    const current = () => JSON.parse(fs.readFileSync(state, 'utf8').replace(/^\ufeff/, ''));
+    assert.equal(current().extra, '保留');
+    assert.deepEqual(current().plugins[id], data.plugins[id]);
+    runtime.removePersistedState('other');
+    assert.equal(current().extra, '保留');
+    assert.deepEqual(current().plugins, data.plugins);
+    fs.writeFileSync(state, '\ufeff' + JSON.stringify(data));
+    await runtime.persistPluginEnabled(id, true);
+    assert.equal(current().plugins[id].extra, 1);
+    assert.equal(current().plugins[id].enabled, true);
+    assert.equal(current().extra, '保留');
+  }));
+
+test('TARS-052 broken state is not a first install or an empty registry', t =>
+  fixture(t, async ({ state, runtime, install, route }) => {
+    for (const invalid of ['', '  ', '{', '{}', '{"plugins":{"other":{"enabled":"invalid"}}}']) {
+      fs.writeFileSync(state, invalid);
+      const report = runtime.ensureRegisteredState([{ id, status: 'ok' }]);
+      assert.deepEqual(report.added, []);
+      assert.equal(fs.readFileSync(state, 'utf8'), invalid);
+      await assert.rejects(runtime.persistPluginEnabled(id, false), /plugins.json/);
+      runtime.removePersistedState('other');
+      const failed = await install('candidate');
+      assert.equal(failed.ok, false);
+      assert.equal(failed.error, 'persist_failed');
+      assert.equal(fs.readFileSync(state, 'utf8'), invalid);
+      assert.ok(route('old') && !route('candidate'));
+    }
+    fs.unlinkSync(state);
+    const report = runtime.ensureRegisteredState([{ id, status: 'ok', manifest: { defaultEnabled: false } }]);
+    assert.deepEqual(report.added, [{ id, enabled: false }]);
+    assert.equal(JSON.parse(fs.readFileSync(state, 'utf8')).plugins[id].enabled, false);
+  }));
+
+for (const fault of ['short write', 'flush', 'read']) {
+  test('TARS-052 no false auto-registration or lost original on ' + fault, t =>
+    fixture(t, async ({ state, runtime }) => {
+      const read = fs.readFileSync, write = fs.writeSync;
+      const before = read(state, 'utf8');
+      const io = () => { throw Object.assign(Error('synthetic disk error'), { code: 'EIO' }); };
+      const mock = fault === 'read'
+        ? t.mock.method(fs, 'readFileSync', (file, ...args) => file === state ? io() : read(file, ...args))
+        : fault === 'flush'
+          ? t.mock.method(fs, 'fsyncSync', io)
+          : t.mock.method(fs, 'writeSync', (fd, data, ...args) =>
+              typeof fd === 'number' && fd > 2 ? write(fd, Buffer.from(data).subarray(0, 3)) : write(fd, data, ...args));
+      syncBuiltinESMExports();
+      let report;
+      try {
+        report = runtime.ensureRegisteredState([{ id: 'another', status: 'ok', manifest: { defaultEnabled: false } }]);
+      } finally {
+        mock.mock.restore();
+        syncBuiltinESMExports();
+      }
+      assert.deepEqual(report.added, []);
+      assert.equal(read(state, 'utf8'), before);
+      assert.deepEqual(fs.readdirSync(path.dirname(state)).filter(n => n.startsWith('.plugins.json.tmp-')), []);
+    }));
+}
+
+test('TARS-052 a concurrent disable during candidate registration is retained', t =>
+  fixture(t, async ({ install, state, target, route }) => {
+    const ready = Promise.withResolvers(), wait = Promise.withResolvers();
+    globalThis.__ready = ready.resolve;
+    globalThis.__wait = wait.promise;
+    const pending = install('candidate', 'globalThis.__ready(); await globalThis.__wait;');
+    assert.equal(await Promise.race([ready.promise, pending]), undefined);
+    const latest = JSON.stringify({ plugins: { [id]: { enabled: false } }, extra: 'new' });
+    fs.writeFileSync(state, latest);
+    wait.resolve();
+    const result = await pending;
+    assert.equal(result.ok, false);
+    assert.equal(result.status, 409);
+    assert.equal(result.detail.rollback, 'complete');
+    assert.equal(fs.readFileSync(state, 'utf8'), latest);
+    assert.equal(fs.readFileSync(path.join(target, 'index.ts'), 'utf8'), code('old'));
+    assert.equal(route('candidate'), false);
+  }));
+
 test('TARS-052 failed rollback names a complete recovery copy', t =>
   fixture(t, async ({ failAt, target, install, route, root }) => {
     failAt((src, dst) => dst === target);

@@ -21,7 +21,7 @@ import {
   chmodSync,
   readFileSync,
   renameSync,
-  rmSync,
+  unlinkSync,
   existsSync,
   statSync,
   openSync,
@@ -1446,144 +1446,78 @@ export async function persistPluginEnabled(id: string, enabled: boolean): Promis
   persistPluginEnabledSync(id, enabled);
 }
 
-function persistPluginEnabledSync(id: string, enabled: boolean): void {
-  let data: PersistedState;
-  let raw = '';
-  try {
-    raw = readFileSync(PLUGINS_STATE_FILE, 'utf8');
-  } catch (err) {
-    const e = err as NodeJS.ErrnoException;
-    if (e && e.code === 'ENOENT') {
-      raw = '';
-    } else {
-      throw e;
-    }
-  }
-
-  if (raw.trim() !== '') {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (err) {
-      throw new Error(`plugins.json 解析失败，拒绝覆写：${(err as Error).message || String(err)}`);
-    }
-    if (!isPlainObject(parsed) || !isPlainObject(parsed.plugins)) {
-      throw new Error('plugins.json 结构非法（缺少 plugins 段），拒绝覆写');
-    }
-    data = parsed as PersistedState;
-  } else {
-    data = { updatedAt: new Date().toISOString(), plugins: {} };
-  }
-
+function persistPluginEnabledSync(id: string, enabled: boolean, expected?: { enabled: boolean | undefined }): boolean {
+  const data: PersistedState = readPersistedState() ?? { updatedAt: new Date().toISOString(), plugins: {} };
+  if (expected && data.plugins[id]?.enabled !== expected.enabled) return false;
   data.plugins[id] = { ...data.plugins[id], enabled, updatedAt: new Date().toISOString() };
   data.updatedAt = new Date().toISOString();
-
-  const out = JSON.stringify(data, null, 2);
-  // 写前校验序列化产物可解析
-  JSON.parse(out);
-
-  mkdirSync(RUNTIME_DIR, { recursive: true });
-  const tmp = join(RUNTIME_DIR, `.plugins.json.tmp-${process.pid}-${randomBytes(4).toString('hex')}`);
-  let wroteTmp = false;
-  try {
-    writeFileSync(tmp, out, { encoding: 'utf8' });
-    wroteTmp = true;
-    JSON.parse(readFileSync(tmp, 'utf8'));
-    renameSync(tmp, PLUGINS_STATE_FILE);
-    wroteTmp = false;
-  } finally {
-    if (wroteTmp) {
-      try {
-        rmSync(tmp, { force: true });
-      } catch {
-        /* 尽力清理 */
-      }
-    }
-  }
+  atomicWriteState(data, false);
+  return true;
 }
 
 /**
- * 摘除某插件的持久化启用态键（目录消失、注册表条目彻底摘除时调用）。
- *  - 无状态文件 / 文件损坏 / 本就无该键 ⇒ 静默返回，不抛；
- *  - 有键则原子写回（临时文件 → rename），与 persistPluginEnabled 同一套写盘纪律。
+ * 摘除某插件的持久化启用态键。读取或写入失败时保留文件并记录错误。
  */
 export function removePersistedState(id: string): void {
-  const data = readPersistedState();
-  if (!data || !Object.prototype.hasOwnProperty.call(data.plugins, id)) return;
-  delete data.plugins[id];
-  data.updatedAt = new Date().toISOString();
   try {
+    const data = readPersistedState();
+    if (!data || !Object.prototype.hasOwnProperty.call(data.plugins, id)) return;
+    delete data.plugins[id];
+    data.updatedAt = new Date().toISOString();
     atomicWriteState(data);
   } catch (err) {
     console.error(`[plugins] 摘除插件状态键 ${id} 落盘失败：${(err as Error).message || String(err)}`);
   }
 }
 
-/* ------------------------------------------------------------------ */
-/* 启用态自动补登记（§13.5：目录在、状态文件缺条目 ⇒ 按 defaultEnabled 补）  */
-/* ------------------------------------------------------------------ */
-
-/** 读取并解析 plugins.json；损坏 / 缺段 / 坏键一律返回 null，调用方按空态兜底，不崩。 */
+// 加载器允许按默认值只读展示。写入端只有文件不存在时才能创建新状态，保留全部扩展字段。
 function readPersistedState(): PersistedState | null {
   let raw: string;
   try {
     raw = readFileSync(PLUGINS_STATE_FILE, 'utf8');
-  } catch {
-    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error('plugins.json 读取失败，拒绝覆写');
   }
-  if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
   } catch {
-    return null;
+    throw new Error('plugins.json 解析失败，拒绝覆写');
   }
-  if (!isPlainObject(parsed) || !isPlainObject(parsed.plugins)) return null;
-  const plugins: PersistedState['plugins'] = {};
-  for (const [key, value] of Object.entries(parsed.plugins)) {
-    if (!isPlainObject(value) || typeof value.enabled !== 'boolean') continue;
-    plugins[key] = {
-      enabled: value.enabled,
-      updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : null,
-    };
+  if (!isPlainObject(parsed) || !isPlainObject(parsed.plugins) ||
+      Object.values(parsed.plugins).some(v => !isPlainObject(v) || typeof v.enabled !== 'boolean')) {
+    throw new Error('plugins.json 结构非法，拒绝覆写');
   }
-  return {
-    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
-    plugins,
-  };
+  return parsed as PersistedState;
 }
 
-/**
- * 原子写 plugins.json：临时文件 → 写盘 → fsync → rename 覆盖；绝不就地截断重写，
- * 面板不会读到半截 JSON。临时文件在任何失败路径上尽力清理。
- */
-function atomicWriteState(data: PersistedState): void {
+// 手动切换和 ZIP 导入沿用同步写入并读回，自动登记和摘除还要求 fsync。
+function atomicWriteState(data: PersistedState, flush = true): void {
   mkdirSync(RUNTIME_DIR, { recursive: true });
   const body = JSON.stringify(data, null, 2);
-  JSON.parse(body); // 写前序列化产物可解析
+  JSON.parse(body);
   const tmp = join(RUNTIME_DIR, `.plugins.json.tmp-${process.pid}-${randomBytes(4).toString('hex')}`);
-  let fd: number | null = null;
-  let wroteTmp = false;
+  const fd = openSync(tmp, 'wx');
+  let published = false;
   try {
-    fd = openSync(tmp, 'w');
-    writeSync(fd, body, 0, 'utf8');
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = null;
-    wroteTmp = true;
+    try {
+      if (writeSync(fd, body, 0, 'utf8') !== Buffer.byteLength(body)) throw Error('plugins.json 写入不完整');
+      if (flush) fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    if (readFileSync(tmp, 'utf8') !== body) throw Error('plugins.json 暂存校验失败');
     renameSync(tmp, PLUGINS_STATE_FILE);
-    wroteTmp = false;
-    // 覆盖后回解析校验；损坏仅记日志（旧文件已被 rename 替换，无法静默回滚）
-    JSON.parse(readFileSync(PLUGINS_STATE_FILE, 'utf8'));
+    published = true;
+    if (flush && readFileSync(PLUGINS_STATE_FILE, 'utf8') !== body) throw Error('plugins.json 替换后内容已变化');
   } finally {
-    if (fd !== null) {
-      try {
-        closeSync(fd);
-      } catch {
-        /* 尽力关闭 */
+    if (!published) {
+      try { unlinkSync(tmp); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error('[plugins] 状态暂存清理失败', error);
       }
     }
-    if (wroteTmp) rmSync(tmp, { force: true });
   }
 }
 
@@ -1596,8 +1530,13 @@ export type AutoRegisterReport = { added: { id: string; enabled: boolean }[] };
  */
 export function ensureRegisteredState(records: PluginRecord[]): AutoRegisterReport {
   const report: AutoRegisterReport = { added: [] };
-  let data = readPersistedState();
-  if (!data) data = { updatedAt: new Date().toISOString(), plugins: {} };
+  let data: PersistedState;
+  try {
+    data = readPersistedState() ?? { updatedAt: new Date().toISOString(), plugins: {} };
+  } catch (err) {
+    console.error('[plugins] 跳过自动补登记', (err as Error).message);
+    return report;
+  }
   const pluginsObj = data.plugins;
   let changed = false;
 
@@ -1619,7 +1558,7 @@ export function ensureRegisteredState(records: PluginRecord[]): AutoRegisterRepo
     atomicWriteState(data);
   } catch (err) {
     console.error(`[plugins] 自动补登记落盘失败：${(err as Error).message || String(err)}`);
-    return report;
+    return { added: [] };
   }
 
   // 审计痕迹：runtime/logs/auto-register.log 追加一行（不记 token / 敏感值）
@@ -1877,8 +1816,13 @@ export async function importPluginZip(
     if (live?.idle && !await waitForRelease(live.idle)) return importFail(409, 'busy');
     if (live?.cleaning || epoch !== shutdownEpoch || live !== entries.get(id)) return importFail(409, 'busy');
 
+    let persisted: boolean | undefined;
+    try {
+      persisted = readPersistedState()?.plugins[id]?.enabled;
+    } catch {
+      return importFail(500, 'persist_failed', { reason: '无法核对 plugins.json，请先检查启用态' });
+    }
     if (existed && force) {
-      const persisted = readPersistedState()?.plugins[id]?.enabled;
       preservedEnabled = typeof persisted === 'boolean' ? persisted : Boolean(existingRec?.enabled);
       mkdirSync(BACKUP_DIR, { recursive: true });
       const stamp = backupStamp(new Date()) + '-' + randomBytes(5).toString('hex');
@@ -1952,7 +1896,9 @@ export async function importPluginZip(
     }
     // 状态文件落盘至路由切换之间没有异步间隙。旧版直到这一刻仍可匹配。
     try {
-      persistPluginEnabledSync(id, enabled);
+      if (!persistPluginEnabledSync(id, enabled, { enabled: persisted })) {
+        return await rollback(409, 'busy', { reason: '注册期间启用态已改变，请重新核对' });
+      }
     } catch (error) {
       console.error('[import] 启用态落盘失败', error);
       return await rollback(500, 'persist_failed', { reason: '启用态落盘失败' });
