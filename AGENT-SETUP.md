@@ -35,7 +35,7 @@
 
 5. 检查联网更新并汇报：
    - 运行 `node .\scripts\updater.mjs check --repo TonyVictor88/TARS-CONNECT-OSS --current 0.2.0`。
-   - 告诉我怎么用 `start.bat` 启动控制台、访问地址是什么、以及以后如何通过 `updater.mjs` 升级（升级绝不会覆盖我的 `config.json` 和 `user-data/`）。
+   - 告诉我怎么用 `start.bat` 启动控制台、访问地址是什么、以及以后如何通过 `updater.mjs` 升级（先审阅预览，包内数据不会替换 `user-data/` 和现有配置，迁移会备份并补齐缺失的配置键）。
 
 安全红线：
 - 严禁把我的 API Key、QQ 号或个人隐私提交到 Git 仓库。

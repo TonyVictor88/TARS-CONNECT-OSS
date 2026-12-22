@@ -22,7 +22,7 @@
 ## 项目目标与愿景
 
 1. **人人可部署的本地机器人底座**：普通用户下载后不需要懂一堆散落的脚本，既可以 3 步手动启动，也可以直接把 [AGENT-SETUP.md](./AGENT-SETUP.md) 交给自己的 AI Agent（Antigravity / Codex / Claude Code / Cursor 等）全自动完成环境检查、配置与人设导入。
-2. **代码与数据彻底分离、按更新包无痛升级**：所有版本均以 **GitHub Release 更新包（`.zip` + `manifest.json` + `SHA-256`）** 发布；更新器永远跳过用户数据、记忆、人设与配置，支持一键 `--dry-run` 预览与 `.rollback/` 秒级回滚。
+2. **代码与数据彻底分离、按更新包无痛升级**：所有版本均以 **GitHub Release 更新包（`.zip` + `manifest.json` + `SHA-256`）** 发布；更新包跳过用户数据、记忆和人设，现有配置只补缺省键。可用 `--dry-run` 预览变更，按 `.rollback/` 中的备份回滚。
 3. **默认安全、边界清晰**：电脑键鼠、手机控制、语音外呼等高权限动作默认全部关闭，须在控制台手动放行；群聊天然隔离危险操作，零隐式越权。
 4. **完全解耦的开放生态**：不强制绑定任何单一模型或主脑——可接本地 `llama.cpp` / `Ollama` / `ninfer-all` / 任意 OpenAI 兼容 API，也可独立挂载 `DSH` 主脑，方便社区按契约扩展自己的插件。
 
@@ -95,10 +95,14 @@ node .\scripts\doctor.mjs
 
 ## 联网更新（按更新包部署，代码/数据严格分离，一键回滚）
 
-本仓库通过 **GitHub Releases 更新包** 分发（每次发行包含 `tars-connect-oss-v<version>.zip` 与校验清单 `manifest.json`）。更新器**只覆盖代码文件**，永不碰：
+本仓库通过 **GitHub Releases 更新包** 分发（每次发行包含 `tars-connect-oss-v<version>.zip` 与校验清单 `manifest.json`）。以下路径不会从更新包直接覆盖或删除。
 `qq-bridge/config.json`、`qq-bridge/state/`、`user-data/`、`state/`、`logs/`、`archives/`、`persona/`、`runtime/`、`.env`、`dsh/`、`SnowLuma/`、`tools/`。
 
-### 方式一：一键拉取并部署最新更新包（推荐）
+应用前请停用写入服务并核对预览中的 `created`、`replaced` 和 `migrateConfig`。配置迁移会单独备份原文件并补齐缺失字段，已有字段值保留。请保护含原始配置的本地备份。应用出错时更新器尝试撤回本次写入，若进程中断，请使用对应的 `backupDir` 手动回滚。新格式备份只删除本次新增且内容未变化的文件，遇到 `conflicts` 请保留现场、逐项核对。旧格式备份缺少哈希和新增清单，只能覆盖恢复已有副本。
+
+发行维护者请在独立 Git 仓库中执行 `node scripts/pack-release.mjs`，它只打包已提交的 HEAD。增加内置插件、资源或运行时组件时同步核对发行清单及安装验收。
+
+### 方式一：拉取并部署最新更新包
 
 ```powershell
 # 1. 检查 GitHub Releases 是否有新版本更新包
@@ -107,7 +111,7 @@ node .\scripts\updater.mjs check --repo TonyVictor88/TARS-CONNECT-OSS --target .
 # 2. 预览将更新的更新包内容（不实际写入磁盘）
 node .\scripts\updater.mjs upgrade --repo TonyVictor88/TARS-CONNECT-OSS --target . --dry-run
 
-# 3. 自动下载 manifest.json + .zip 更新包 → 校验大小与 SHA-256 → 备份到 .rollback/<时间戳>/ → 应用更新并幂等迁移配置
+# 3. 自动下载 manifest.json + .zip 更新包 → 校验大小与 SHA-256 → 备份到 .rollback/txn-*/ → 应用更新并幂等迁移配置
 node .\scripts\updater.mjs upgrade --repo TonyVictor88/TARS-CONNECT-OSS --target .
 ```
 
@@ -124,7 +128,7 @@ node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.2.2.zip --sha256 <h
 node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.2.2.zip --sha256 <hex> --target .
 
 # 4. 如需一键回滚到更新前状态
-node .\scripts\updater.mjs rollback --backup .\.rollback\<时间戳> --target .
+node .\scripts\updater.mjs rollback --backup .\.rollback\<实际备份目录名> --target .
 ```
 
 ---

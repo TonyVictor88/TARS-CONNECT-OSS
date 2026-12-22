@@ -33,7 +33,8 @@ export const PROTECTED_PATHS = Object.freeze([
 
 export function isProtectedRelPath(relPath) {
   const norm = String(relPath ?? '').replace(/\\/g, '/').replace(/^\/+/, '');
-  return PROTECTED_PATHS.some((p) => norm === p || norm.startsWith(p + '/'));
+  const key = norm.toLowerCase();
+  return PROTECTED_PATHS.some(p => key === p.toLowerCase() || key.startsWith(p.toLowerCase() + '/'));
 }
 
 export function compareSemver(a, b) {
@@ -190,62 +191,144 @@ function listFilesRecursive(dir, base = dir, acc = []) {
   return acc;
 }
 
-/** 从已解压的目录安全应用更新（纯目录拷贝，便于单测），跳过一切受保护路径并留存回滚备份 */
+const CONFIG = 'qq-bridge/config.json';
+const DEFAULTS = 'qq-bridge/config.example.json';
+const JOURNAL = 'transaction.json';
+const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const digest = file => fs.existsSync(file) ? sha256File(file) : null;
+
+function checkedPath(root, rel) {
+  let p = root;
+  for (const part of rel.split('/')) {
+    if (!part || part === '.' || part === '..' || /[:\\\0]/.test(part)) throw new Error('无效更新路径');
+    p = path.join(p, part);
+    if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('更新路径含链接：' + rel);
+  }
+  return p;
+}
+
+function readObject(file) {
+  const obj = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('配置必须为 JSON 对象');
+  return obj;
+}
+
+// 同目录替换，保留既有文件的权限。内容未落盘或目标已变化时不覆盖。
+function replaceFile(dst, bytes, expected, mode) {
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  const tmp = dst + '.tmp-' + crypto.randomUUID();
+  try {
+    fs.writeFileSync(tmp, bytes, { flag: 'wx', mode, flush: true });
+    if (digest(dst) !== expected) throw new Error('目标已变化：' + path.basename(dst));
+    fs.renameSync(tmp, dst);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+/** 先完成预检和全量原件备份，再替换文件。配置只做既有的补缺迁移。 */
 export function applyExtractedDir({ extractedDir, targetDir, dryRun = false, backupRoot = null } = {}) {
   if (!extractedDir || !fs.existsSync(extractedDir)) return { ok: false, error: 'extractedDir 不存在' };
   if (!targetDir || !fs.existsSync(targetDir)) return { ok: false, error: 'targetDir 不存在' };
-  const relFiles = listFilesRecursive(extractedDir);
-  const willUpdate = [];
-  const skippedProtected = [];
-  for (const rel of relFiles) {
-    if (isProtectedRelPath(rel)) skippedProtected.push(rel);
-    else willUpdate.push(rel);
-  }
-  if (dryRun) {
-    return { ok: true, dryRun: true, updatedCount: willUpdate.length, skippedProtected };
-  }
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupDir = path.join(backupRoot || path.join(targetDir, '.rollback'), stamp);
-  fs.mkdirSync(backupDir, { recursive: true });
-  for (const rel of willUpdate) {
-    const dst = path.join(targetDir, rel);
-    const src = path.join(extractedDir, rel);
-    if (fs.existsSync(dst)) {
-      const bak = path.join(backupDir, rel);
-      fs.mkdirSync(path.dirname(bak), { recursive: true });
-      fs.copyFileSync(dst, bak);
+  let backupDir;
+  let prepared = false;
+  try {
+    const files = listFilesRecursive(extractedDir);
+    const skippedProtected = files.filter(isProtectedRelPath);
+    const update = files.filter(rel => !isProtectedRelPath(rel));
+    const plan = update.map(rel => {
+      const dst = checkedPath(targetDir, rel);
+      const src = checkedPath(extractedDir, rel);
+      return { rel, before: digest(dst), after: sha256File(src), mode: fs.statSync(fs.existsSync(dst) ? dst : src).mode & 0o777 };
+    });
+    const cfg = checkedPath(targetDir, CONFIG);
+    const ex = checkedPath(update.includes(DEFAULTS) ? extractedDir : targetDir, DEFAULTS);
+    let migration;
+    if (fs.existsSync(ex) && fs.existsSync(cfg)) {
+      const before = digest(cfg);
+      const current = readObject(cfg);
+      const merged = migrateConfigDefaults(current, readObject(ex));
+      if (JSON.stringify(merged) !== JSON.stringify(current)) {
+        migration = Buffer.from(JSON.stringify(merged, null, 2) + '\n');
+        plan.push({ rel: CONFIG, before, after: hash(migration), mode: fs.statSync(cfg).mode & 0o777 });
+      }
     }
-    fs.mkdirSync(path.dirname(dst), { recursive: true });
-    fs.copyFileSync(src, dst);
+    const summary = {
+      ok: true, dryRun, updatedCount: update.length, skippedProtected,
+      created: plan.filter(f => f.before === null).map(f => f.rel),
+      replaced: plan.filter(f => f.before !== null && f.rel !== CONFIG).map(f => f.rel),
+      migrateConfig: !!migration,
+    };
+    if (dryRun) return summary;
+
+    const base = backupRoot || checkedPath(targetDir, '.rollback');
+    fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+    backupDir = fs.mkdtempSync(path.join(base, 'txn-' + new Date().toISOString().replace(/[:.]/g, '-') + '-'));
+    for (const { rel, before } of plan) {
+      if (before === null) continue;
+      const bak = path.join(backupDir, 'original', rel);
+      fs.mkdirSync(path.dirname(bak), { recursive: true });
+      fs.copyFileSync(checkedPath(targetDir, rel), bak);
+      if (digest(bak) !== before) throw new Error('备份校验失败：' + rel);
+    }
+    fs.writeFileSync(path.join(backupDir, JOURNAL), JSON.stringify({ version: 1, plan }), { flush: true, mode: 0o600 });
+    prepared = true;
+    for (const { rel, before, after, mode } of plan) {
+      if (before === after) continue;
+      const bytes = rel === CONFIG ? migration : fs.readFileSync(checkedPath(extractedDir, rel));
+      if (hash(bytes) !== after) throw new Error('更新源已变化：' + rel);
+      replaceFile(checkedPath(targetDir, rel), bytes, before, mode);
+    }
+    return { ...summary, backupDir };
+  } catch (err) {
+    const rollback = prepared ? rollbackFromBackup({ backupDir, targetDir }) : undefined;
+    return { ok: false, error: '升级失败：' + (err.code || err.name), backupDir, rollback };
   }
-  // 幂等补齐配置默认值（不覆盖用户已有值）
-  const exCfg = path.join(targetDir, 'qq-bridge', 'config.example.json');
-  const curCfg = path.join(targetDir, 'qq-bridge', 'config.json');
-  if (fs.existsSync(exCfg) && fs.existsSync(curCfg)) {
-    try {
-      const defaults = JSON.parse(fs.readFileSync(exCfg, 'utf8'));
-      const current = JSON.parse(fs.readFileSync(curCfg, 'utf8'));
-      const merged = migrateConfigDefaults(current, defaults);
-      fs.writeFileSync(curCfg, JSON.stringify(merged, null, 2) + '\n', 'utf8');
-    } catch { /* 保留原配置不破坏 */ }
-  }
-  return { ok: true, dryRun: false, updatedCount: willUpdate.length, skippedProtected, backupDir };
 }
 
 export function rollbackFromBackup({ backupDir, targetDir } = {}) {
   if (!backupDir || !fs.existsSync(backupDir)) return { ok: false, error: 'backupDir 不存在' };
   if (!targetDir || !fs.existsSync(targetDir)) return { ok: false, error: 'targetDir 不存在' };
-  const files = listFilesRecursive(backupDir);
-  let restored = 0;
-  for (const rel of files) {
-    if (isProtectedRelPath(rel)) continue;
-    const src = path.join(backupDir, rel);
-    const dst = path.join(targetDir, rel);
-    fs.mkdirSync(path.dirname(dst), { recursive: true });
-    fs.copyFileSync(src, dst);
-    restored += 1;
+  const conflicts = [];
+  let restoredCount = 0;
+  try {
+    if (!path.basename(backupDir).startsWith('txn-') && !fs.existsSync(path.join(backupDir, JOURNAL))) {
+      // 兼容旧备份。旧版没有新增清单，不能推断哪些文件可删。
+      for (const rel of listFilesRecursive(backupDir)) {
+        if (isProtectedRelPath(rel)) continue;
+        const dst = checkedPath(targetDir, rel);
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(checkedPath(backupDir, rel), dst);
+        restoredCount++;
+      }
+      return { ok: true, restoredCount, legacy: true };
+    }
+    const { version, plan } = readObject(checkedPath(backupDir, JOURNAL));
+    if (version !== 1 || !Array.isArray(plan)) throw new Error('无法识别更新日志');
+    for (const { rel, before, after, mode } of plan.reverse()) {
+      if (rel !== CONFIG && isProtectedRelPath(rel)) throw new Error('非法备份路径');
+      const dst = checkedPath(targetDir, rel);
+      if (before === after) continue;
+      try {
+        const current = digest(dst);
+        if (current === before) continue; // 尚未应用，或已经恢复。
+        if (current !== after) { conflicts.push(rel); continue; }
+        if (before === null && rel !== CONFIG) {
+          fs.unlinkSync(dst);
+        } else {
+          const bytes = fs.readFileSync(checkedPath(backupDir, 'original/' + rel));
+          if (hash(bytes) !== before) { conflicts.push(rel); continue; }
+          replaceFile(dst, bytes, after, mode);
+        }
+        restoredCount++;
+      } catch {
+        conflicts.push(rel);
+      }
+    }
+    return { ok: !conflicts.length, restoredCount, conflicts };
+  } catch (err) {
+    return { ok: false, error: '回滚失败：' + (err.code || err.name), restoredCount, conflicts };
   }
-  return { ok: true, restoredCount: restored };
 }
 
 function extractZip(zipPath, destDir) {
