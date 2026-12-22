@@ -196,6 +196,14 @@ await testAsync('hardenArchiveAcl 不抛错且返回结构化结果', async () =
   const r = await T.hardenArchiveAcl(dir);
   assert(typeof r.ok === 'boolean', 'ok 不是布尔');
   assert(typeof r.detail === 'string', 'detail 不是字符串');
+  assert(fs.readdirSync(dir).length === 0, '调用者无法列目录或检查文件遗留');
+  if (r.ok) {
+    const file = path.join(dir, 'readback.txt');
+    fs.writeFileSync(file, 'probe');
+    assert(fs.readFileSync(file, 'utf8') === 'probe', '创建者未保留读写权限');
+  } else {
+    assert(r.detail.length > 0, '加固失败缺少说明');
+  }
   console.log('   [acl] ok=' + r.ok + ' detail=' + r.detail.slice(0, 120));
 });
 

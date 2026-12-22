@@ -25,7 +25,6 @@ import {
 } from 'node:fs/promises';
 import { openSync, fsyncSync, closeSync, writeSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import os from 'node:os';
 import {
   LAUNCHER_CONFIG,
   BRIDGE_DIR,
@@ -993,13 +992,18 @@ export async function createArchive(): Promise<OpsResult> {
 
   createBusy = true;
   const id = nextId('persona');
-  const tmpDir = path.join(OPS_ARCHIVE_DIR, `.tmp-${id}-${process.pid}`);
+  const tmpDir = path.join(OPS_ARCHIVE_DIR, `.tmp-${id}-${process.pid}-${randomHex(8)}`);
   const redacted = { total: 0, byFile: {} as Record<string, number>, paths: [] as string[] };
   const files: ManifestEntry[] = [];
 
   try {
-    await rm(tmpDir, { recursive: true, force: true });
-    await mkdir(tmpDir, { recursive: true });
+    await mkdir(OPS_ARCHIVE_DIR, { recursive: true });
+    await mkdir(tmpDir, { mode: 0o700 });
+    const acl = await hardenArchiveAcl(tmpDir);
+    if (!acl.ok) {
+      await rm(tmpDir, { recursive: true, force: true });
+      return { ok: false, status: 500, error: 'acl_harden_failed', detail: acl.detail };
+    }
 
     for (const e of entries) {
       const dest = safeJoinInside(tmpDir, e.name);
@@ -1077,9 +1081,6 @@ export async function createArchive(): Promise<OpsResult> {
     inFlight.add(id);
     await rename(tmpDir, path.join(OPS_ARCHIVE_DIR, id));
 
-    const finalDir = path.join(OPS_ARCHIVE_DIR, id);
-    const acl = await hardenArchiveAcl(finalDir);
-    if (!acl.ok) skipped.push({ name: '.acl', reason: 'acl_harden_failed: ' + acl.detail });
     const pruned = pruneOldArchives();
 
     const items = files
@@ -1099,7 +1100,7 @@ export async function createArchive(): Promise<OpsResult> {
         items,
         skipped,
         redacted: redacted.total,
-        acl: acl.ok ? 'hardened' : 'warning',
+        acl: acl.detail === 'non_windows_skip' ? 'mode_0700' : 'hardened',
         pruned: pruned.removed,
       },
     };
@@ -1130,27 +1131,43 @@ function isCredentialRel(rel: string): boolean {
   return CREDENTIAL_BASENAME_RE.test(base);
 }
 
-/** 收紧新建档目录 ACL：撤继承，仅 SYSTEM / Administrators / 当前用户。失败只记警告，不拖垮建档。 */
+/** 对全新空暂存目录操作。先显式授予本进程 SID，再移除继承，最后验证实际读写。 */
 export async function hardenArchiveAcl(dirPath: string): Promise<{ ok: boolean; detail: string }> {
   if (process.platform !== 'win32') return { ok: true, detail: 'non_windows_skip' };
-  let user = '';
-  try {
-    user = os.userInfo().username || '';
-  } catch {
-    user = '';
-  }
-  const icaclsExe = process.env.SystemRoot
-    ? path.join(process.env.SystemRoot, 'System32', 'icacls.exe')
-    : 'icacls';
-  const exe = fs.existsSync(icaclsExe) ? icaclsExe : 'icacls';
-  const args = [dirPath, '/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F'];
-  if (user) args.push(user + ':(OI)(CI)F');
-  return await new Promise((resolve) => {
-    execFile(exe, args, { windowsHide: true, timeout: 10000 }, (err, _stdout, stderr) => {
-      if (err) resolve({ ok: false, detail: String(stderr || err.message).slice(0, 300) });
-      else resolve({ ok: true, detail: 'acl_hardened' });
+  const run = (name: string, args: string[]) => new Promise<string>((resolve, reject) => {
+    const exe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', name + '.exe');
+    execFile(exe, args, { windowsHide: true, timeout: 10000, encoding: 'utf8' }, (err, stdout) => {
+      if (err) reject(err);
+      else resolve(stdout);
     });
   });
+  let changed = false;
+  try {
+    const st = fs.lstatSync(dirPath);
+    if (!st.isDirectory() || st.isSymbolicLink() || fs.readdirSync(dirPath).length) {
+      return { ok: false, detail: 'empty_staging_directory_required' };
+    }
+    const user = await run('whoami', ['/user', '/fo', 'csv', '/nh']);
+    const sid = /,"(S-1-\d+(?:-\d+)+)"\s*$/i.exec(user)?.[1];
+    if (!sid) return { ok: false, detail: 'current_sid_unavailable' };
+    changed = true;
+    await run('icacls', [dirPath, '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', '*' + sid + ':(OI)(CI)F']);
+    await run('icacls', [dirPath, '/inheritance:r']);
+    const name = '.acl-probe-' + randomHex(8);
+    const probe = path.join(dirPath, name);
+    fs.writeFileSync(probe, 'check', { flag: 'wx' });
+    try {
+      if (!fs.readdirSync(dirPath).includes(name) || fs.readFileSync(probe, 'utf8') !== 'check') throw Error('acl_readback');
+    } finally { fs.unlinkSync(probe); }
+    return { ok: true, detail: 'acl_hardened' };
+  } catch (error) {
+    let detail = String((error as Error)?.message ?? error).slice(0, 240);
+    if (changed) {
+      try { await run('icacls', [dirPath, '/reset']); }
+      catch { detail += ' (acl_reset_failed)'; }
+    }
+    return { ok: false, detail };
+  }
 }
 
 /** 桥状态源目录（测试可用 TARS_BRIDGE_STATE_DIR 指向夹具；只读，不写回）。 */
@@ -1573,7 +1590,7 @@ export async function createSnapshot(): Promise<OpsResult> {
 
   createBusy = true;
   const id = nextId('snap');
-  const tmpDir = path.join(OPS_ARCHIVE_DIR, `.tmp-${id}-${process.pid}`);
+  const tmpDir = path.join(OPS_ARCHIVE_DIR, `.tmp-${id}-${process.pid}-${randomHex(8)}`);
   const files: ManifestEntry[] = [];
   const skipped = planned.skipped;
   let aborted = false;
@@ -1581,8 +1598,13 @@ export async function createSnapshot(): Promise<OpsResult> {
   let timer: NodeJS.Timeout | null = null;
 
   try {
-    await rm(tmpDir, { recursive: true, force: true });
-    await mkdir(tmpDir, { recursive: true });
+    await mkdir(OPS_ARCHIVE_DIR, { recursive: true });
+    await mkdir(tmpDir, { mode: 0o700 });
+    const acl = await hardenArchiveAcl(tmpDir);
+    if (!acl.ok) {
+      await rm(tmpDir, { recursive: true, force: true });
+      return { ok: false, status: 500, error: 'acl_harden_failed', detail: acl.detail };
+    }
 
     timer = setInterval(() => {
       const free = diskFreeBytes(VIVIAN_ROOT);
@@ -1662,9 +1684,6 @@ export async function createSnapshot(): Promise<OpsResult> {
     inFlight.add(id);
     await rename(tmpDir, path.join(OPS_ARCHIVE_DIR, id));
 
-    const finalDir = path.join(OPS_ARCHIVE_DIR, id);
-    const acl = await hardenArchiveAcl(finalDir);
-    if (!acl.ok) skipped.push({ name: '.acl', reason: 'acl_harden_failed: ' + acl.detail });
     const pruned = pruneOldArchives();
 
     const items = files
@@ -1687,7 +1706,7 @@ export async function createSnapshot(): Promise<OpsResult> {
         skipped,
         redacted,
         bridgeState: bridgeState.length,
-        acl: acl.ok ? 'hardened' : 'warning',
+        acl: acl.detail === 'non_windows_skip' ? 'mode_0700' : 'hardened',
         pruned: pruned.removed,
       },
     };
