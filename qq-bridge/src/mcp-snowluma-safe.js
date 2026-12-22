@@ -441,19 +441,22 @@ const skillSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function withSkillWriteLock(fn, timeoutMs = 3000) {
   const started = Date.now();
   fs.mkdirSync(path.dirname(SKILL_WRITE_LOCK_DIR), { recursive: true });
+  let owned;
   while (true) {
     try {
       fs.mkdirSync(SKILL_WRITE_LOCK_DIR, { recursive: false });
+      owned = fs.lstatSync(SKILL_WRITE_LOCK_DIR, { bigint: true });
       break;
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
       try {
-        const stat = fs.statSync(SKILL_WRITE_LOCK_DIR);
-        if (Date.now() - stat.mtimeMs > 15000) {
-          fs.rmSync(SKILL_WRITE_LOCK_DIR, { recursive: true, force: true });
-          continue;
+        const stat = fs.lstatSync(SKILL_WRITE_LOCK_DIR);
+        if (stat.isDirectory() && Date.now() - stat.mtimeMs > 15000) {
+          // 锁只能是空目录。删除未生效时也要经过等待与超时判定。
+          fs.rmdirSync(SKILL_WRITE_LOCK_DIR);
+          if (!fs.existsSync(SKILL_WRITE_LOCK_DIR) && Date.now() - started <= timeoutMs) continue;
         }
-      } catch {}
+      } catch { /* 其它进程正在操作，仍按原间隔退避 */ }
       if (Date.now() - started > timeoutMs) throw new Error('skill_write_lock_timeout');
       await skillSleep(25);
     }
@@ -461,7 +464,14 @@ async function withSkillWriteLock(fn, timeoutMs = 3000) {
   try {
     return await fn();
   } finally {
-    try { fs.rmSync(SKILL_WRITE_LOCK_DIR, { recursive: true, force: true }); } catch {}
+    try {
+      const current = fs.lstatSync(SKILL_WRITE_LOCK_DIR, { bigint: true });
+      if (current.dev === owned.dev && current.ino === owned.ino && current.birthtimeNs === owned.birthtimeNs) {
+        fs.rmdirSync(SKILL_WRITE_LOCK_DIR);
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') console.warn('[mcp] skill lock release failed', error?.code);
+    }
   }
 }
 
