@@ -58,3 +58,37 @@ for (const mode of ['apply', 'dry', 'extract', 'target', 'checksum', 'cleanup', 
     assert.ok(!fs.existsSync(path.join(target, 'keep')));
   });
 }
+
+for (const variant of ['missing-backup', 'empty-target', 'rollback-dry', 'typo', 'duplicate', 'legacy']) {
+  test('TARS-012 updater CLI validates write intent: ' + variant, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-cli-'));
+    t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
+    const target = path.join(dir, 'target');
+    const cwd = path.join(dir, 'cwd');
+    const legacy = path.join(dir, 'legacy');
+    for (const d of [target, cwd, legacy]) {
+      fs.mkdirSync(d);
+      fs.writeFileSync(path.join(d, 'test.txt'), path.basename(d));
+    }
+    const source = path.join(dir, 'stub.mjs');
+    fs.writeFileSync(source, stub);
+    const zip = path.join(dir, 'fixture.zip');
+    fs.writeFileSync(zip, 'mock archive');
+    const apply = ['apply', '--zip', zip, '--sha256', sha256File(zip), '--target', target];
+    const rollback = ['rollback', '--backup', legacy, '--target', target];
+    const args = {
+      'missing-backup': ['rollback', '--target', target],
+      'empty-target': ['rollback', '--backup', legacy, '--target'],
+      'rollback-dry': [...rollback, '--dry-run'],
+      typo: [...apply, '--dryrun'], duplicate: [...apply, '--target', cwd], legacy: rollback,
+    }[variant];
+    const r = spawnSync(process.execPath, ['--import', pathToFileURL(source).href, cli, ...args], {
+      cwd, encoding: 'utf8', timeout: 10000, env: { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir },
+    });
+    assert.equal(fs.readFileSync(path.join(cwd, 'test.txt'), 'utf8'), 'cwd');
+    assert.equal(fs.readFileSync(path.join(target, 'test.txt'), 'utf8'), variant === 'legacy' ? 'legacy' : 'target');
+    assert.deepEqual(fs.readdirSync(target), ['test.txt']);
+    assert.equal(r.status, variant === 'legacy' ? 0 : 1, r.stderr);
+    assert.equal(JSON.parse(r.stdout).ok, variant === 'legacy');
+  });
+}

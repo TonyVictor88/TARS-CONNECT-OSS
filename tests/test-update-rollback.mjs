@@ -180,3 +180,17 @@ test('TARS-012 old backup retains legacy semantics and skips protected files', t
   assert.equal(f.read('a.js'), 'older');
   assert.equal(f.read(config), original);
 });
+
+test('TARS-012 selecting the transaction container or raw originals cannot trigger legacy copying', t => {
+  const f = fixture(t);
+  const applied = f.apply();
+  assert.ok(applied.ok);
+  const contents = fs.readdirSync(f.targetDir);
+  for (const dir of [path.dirname(applied.backupDir), path.join(applied.backupDir, 'original'), f.targetDir]) {
+    assert.equal(f.rollback(dir).ok, false);
+    assert.deepEqual(fs.readdirSync(f.targetDir), contents);
+    assert.equal(f.read('a.js'), 'new');
+  }
+  assert.ok(f.rollback(applied.backupDir).ok);
+  f.verify();
+});

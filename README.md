@@ -99,7 +99,7 @@ node .\scripts\doctor.mjs --offline --json
 
 控制台按模块位置解析仓库根，与启动目录无关。旧批次只读目录默认在 `legacy/archives`，如需沿用其他位置请显式设置 `TARS_LEGACY_ARCHIVE_DIR`。已有 `TARS_ARCHIVE_ROOT` 只重定向 Vivian 和新归档，不能重定向桥配置。两个归档目录请保持分离。
 
-## 联网更新（按更新包部署，代码/数据严格分离，一键回滚）
+## 使用更新包与本地备份
 
 本仓库通过 **GitHub Releases 更新包** 分发（每次发行包含 `tars-connect-oss-v<version>.zip` 与校验清单 `manifest.json`）。以下路径不会从更新包直接覆盖或删除。
 `qq-bridge/config.json`、`qq-bridge/state/`、`user-data/`、`state/`、`logs/`、`archives/`、`persona/`、`runtime/`、`.env`、`dsh/`、`SnowLuma/`、`tools/`。
@@ -114,7 +114,7 @@ node .\scripts\doctor.mjs --offline --json
 # 1. 检查 GitHub Releases 是否有新版本更新包
 node .\scripts\updater.mjs check --repo TonyVictor88/TARS-CONNECT-OSS --target .
 
-# 2. 预览将更新的更新包内容（不实际写入磁盘）
+# 2. 下载到临时目录并预览，不更改目标文件
 node .\scripts\updater.mjs upgrade --repo TonyVictor88/TARS-CONNECT-OSS --target . --dry-run
 
 # 3. 自动下载 manifest.json + .zip 更新包 → 校验大小与 SHA-256 → 备份到 .rollback/txn-*/ → 应用更新并幂等迁移配置
@@ -127,13 +127,13 @@ node .\scripts\updater.mjs upgrade --repo TonyVictor88/TARS-CONNECT-OSS --target
 # 1. 校验本地下载的更新包 SHA-256
 node .\scripts\updater.mjs verify --zip .\tars-connect-oss-v0.2.2.zip --sha256 <hex>
 
-# 2. 预览更新（不写入）
+# 2. 解压到临时目录并预览，不更改目标文件
 node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.2.2.zip --sha256 <hex> --target . --dry-run
 
 # 3. 正式应用更新包
 node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.2.2.zip --sha256 <hex> --target .
 
-# 4. 如需一键回滚到更新前状态
+# 4. 停写后指定本次返回的 backupDir。rollback 会实际写入，不支持 --dry-run。
 node .\scripts\updater.mjs rollback --backup .\.rollback\<实际备份目录名> --target .
 ```
 

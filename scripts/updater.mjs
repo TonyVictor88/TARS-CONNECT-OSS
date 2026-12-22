@@ -314,7 +314,15 @@ export function rollbackFromBackup({ backupDir, targetDir } = {}) {
   const sync = {};
   let restoredCount = 0;
   try {
-    if (!path.basename(backupDir).startsWith('txn-') && !fs.existsSync(path.join(backupDir, JOURNAL))) {
+    // 选错层级时不能把工作目录、事务容器或原件目录当成无日志旧备份。
+    const backup = fs.realpathSync(backupDir);
+    const toTarget = path.relative(backup, fs.realpathSync(targetDir));
+    const containsTarget = !path.isAbsolute(toTarget) && toTarget !== '..' && !toTarget.startsWith('..' + path.sep);
+    if (containsTarget || path.basename(backup).toLowerCase() === '.rollback' ||
+        (path.basename(backup).toLowerCase() === 'original' && fs.existsSync(path.join(path.dirname(backup), JOURNAL)))) {
+      return { ok: false, error: '请指定更新结果中的单次备份目录 backupDir' };
+    }
+    if (!path.basename(backup).startsWith('txn-') && !fs.existsSync(path.join(backupDir, JOURNAL))) {
       // 兼容旧备份。旧版没有新增清单，不能推断哪些文件可删。
       for (const rel of listFilesRecursive(backupDir)) {
         if (isProtectedRelPath(rel)) continue;
@@ -388,6 +396,24 @@ function extractZip(zipPath, destDir) {
   }
 }
 
+// 写命令不能把拼错的预演、缺值或重复参数当成默认操作。未传 --target 时仍使用工作目录。
+function writeArgumentError(cmd, args) {
+  if (!['apply', 'upgrade', 'rollback'].includes(cmd)) return;
+  const required = cmd === 'rollback' ? ['--backup'] : cmd === 'apply' ? ['--zip', '--sha256'] : ['--repo'];
+  const valid = new Set([...required, '--target']);
+  if (cmd === 'upgrade') valid.add('--current');
+  if (cmd !== 'rollback') valid.add('--dry-run');
+  const seen = new Set();
+  for (let i = 1; i < args.length; i++) {
+    const key = args[i];
+    if (!valid.has(key) || seen.has(key)) return '未知或重复的更新参数，请检查命令及 --dry-run 支持范围';
+    seen.add(key);
+    if (key !== '--dry-run' && (!args[++i]?.trim() || args[i].startsWith('--'))) return key + ' 缺少值';
+  }
+  const missing = required.find(key => !seen.has(key));
+  if (missing) return '缺少更新参数 ' + missing;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
   const cmd = args[0] || 'check';
@@ -395,7 +421,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     const idx = args.indexOf(`--${name}`);
     return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback;
   };
-  if (cmd === 'check') {
+  const usageError = writeArgumentError(cmd, args);
+  if (usageError) {
+    console.log(JSON.stringify({ ok: false, error: usageError }));
+    process.exitCode = 1;
+  } else if (cmd === 'check') {
     const targetDir = path.resolve(getArg('target', process.cwd()));
     const r = await checkLatestRelease({
       repo: getArg('repo'),
