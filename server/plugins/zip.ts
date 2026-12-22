@@ -15,7 +15,8 @@
  */
 import { inflateRawSync } from 'node:zlib';
 import { join, resolve, sep, basename } from 'node:path';
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 
 /* ------------------------------------------------------------------ */
 /* 类型                                                                 */
@@ -328,12 +329,14 @@ export function materializeEntries(entries: ZipEntry[], destDir: string, limits:
   return written;
 }
 
-/** 尽力删除临时目录（失败不抛，交由上层记录）。 */
-export function cleanupDir(dir: string): void {
+/** 等待临时文件清理，避免 Windows 中文路径上的同步递归删除静默残留。 */
+export async function cleanupDir(dir: string): Promise<boolean> {
   try {
-    rmSync(dir, { recursive: true, force: true });
-  } catch {
-    /* 尽力清理 */
+    await rm(dir, { recursive: true, force: true, maxRetries: 2 });
+    return true;
+  } catch (err) {
+    console.warn('[plugins] 清理临时目录失败', basename(dir), (err as NodeJS.ErrnoException).code);
+    return false;
   }
 }
 

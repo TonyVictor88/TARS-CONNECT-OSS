@@ -67,7 +67,7 @@ try {
   if (expected.size) throw new Error('缺少发行成员：' + [...expected].join(', '));
   fs.renameSync(tmp, zipPath);
 } finally {
-  fs.rmSync(staging, { recursive: true, force: true });
+  await fs.promises.rm(staging, { recursive: true, force: true, maxRetries: 2 });
 }
 
 const sha256 = sha256File(zipPath);

@@ -48,20 +48,20 @@ function code(label, extra = '') {
 }
 
 async function fixture(t, fn) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-upgrade-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), '插件 升级-'));
   const plugins = globalThis.__fixturePluginsDir = path.join(root, 'plugins');
   const target = path.join(plugins, id);
   const index = path.join(target, 'index.ts');
   const state = path.join(root, 'runtime', 'plugins.json');
   const original = fs.renameSync;
-  t.after(() => {
+  t.after(async () => {
     fs.renameSync = original;
     syncBuiltinESMExports();
     delete globalThis.__fixtureRecords;
     delete globalThis.__fixturePluginsDir;
     delete globalThis.__ready;
     delete globalThis.__wait;
-    fs.rmSync(root, { recursive: true, force: true });
+    await fs.promises.rm(root, { recursive: true, force: true });
   });
   fs.cpSync(fileURLToPath(new URL('../server/', import.meta.url)), path.join(root, 'server'), {
     recursive: true, filter: file => fs.lstatSync(file).isDirectory() || file.endsWith('.ts')
@@ -141,6 +141,7 @@ for (const fault of ['rename', 'register', 'state']) {
       else assert.equal(once, false);
       if (fault === 'state') assert.equal(res.detail.reason, '启用态落盘失败');
       assert.equal(res.detail.rollback, 'complete');
+      assert.deepEqual(fs.readdirSync(path.join(path.dirname(target), '.incoming')), []);
     }));
 }
 test('TARS-052 failed rollback names a complete recovery copy', t =>
@@ -215,4 +216,5 @@ test('TARS-052 isolated candidate, single publication, distinct backups', t =>
     assert.ok((await install('third')).ok);
     assert.ok(route('third') && !route('candidate'));
     assert.equal(fs.readdirSync(path.join(root, 'runtime', 'backup')).length, 2);
+    assert.deepEqual(fs.readdirSync(path.join(root, 'plugins', '.incoming')), []);
   }));

@@ -11,7 +11,7 @@ const sample = JSON.parse(fs.readFileSync(new URL('../qq-bridge/config.example.j
 const check = (r, id) => r.checks.find(c => c.id === id);
 function fixture(t, config = sample) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), '中文 项目-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'qq-bridge'));
   fs.mkdirSync(path.join(root, 'user-data/persona'), { recursive: true });
   fs.writeFileSync(path.join(root, 'user-data/persona/instructions.md'), '合成人设'.repeat(40));

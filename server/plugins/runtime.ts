@@ -28,8 +28,8 @@ import {
   writeSync,
   fsyncSync,
   closeSync,
-  cpSync,
 } from 'node:fs';
+import { cp } from 'node:fs/promises';
 import { join, extname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
@@ -1684,14 +1684,14 @@ function stripInternalPaths(msg: string): string {
 }
 
 /** 把未通过校验的包移入隔离区；移动失败则尽力删除，绝不在 plugins/ 留半个坏插件。 */
-function quarantinePlugin(id: string, targetDir: string): void {
+async function quarantinePlugin(id: string, targetDir: string): Promise<void> {
   try {
     mkdirSync(QUARANTINE_DIR, { recursive: true });
     const qDir = join(QUARANTINE_DIR, id);
-    cleanupDir(qDir);
+    await cleanupDir(qDir);
     renameSync(targetDir, qDir);
   } catch {
-    cleanupDir(targetDir);
+    if (!await cleanupDir(targetDir)) throw new Error('隔离和清理插件均失败');
   }
 }
 
@@ -1740,10 +1740,10 @@ export async function importPluginZip(
     try {
       if (installed) {
         if (parked) renameSync(targetDir, incomingSub + '.rejected');
-        else quarantinePlugin(id, targetDir);
+        else await quarantinePlugin(id, targetDir);
       }
       if (parked) renameSync(parkedDir, targetDir);
-      cleanupDir(incomingSub + '.rejected');
+      if (!await cleanupDir(incomingSub + '.rejected')) detail = { ...detail, cleanupPending: true };
       return importFail(status, error, { ...detail, rollback: 'complete', backup: backupRel });
     } catch (err) {
       console.error('[import] 回滚未完成', err);
@@ -1850,7 +1850,11 @@ export async function importPluginZip(
       const stamp = backupStamp(new Date()) + '-' + randomBytes(5).toString('hex');
       backupDir = join(BACKUP_DIR, `${id}-${stamp}`);
       try {
-        cpSync(existingDir, backupDir, { recursive: true });
+        const version = live?.generation;
+        await cp(existingDir, backupDir, { recursive: true, force: false, errorOnExist: true });
+        if (epoch !== shutdownEpoch || live !== entries.get(id) || live?.generation !== version) {
+          return importFail(409, 'busy');
+        }
       } catch (err) {
         console.error(`[import] 备份旧插件 ${id} 失败: ${(err as Error).message || String(err)}`);
         return importFail(500, 'backup_failed', { reason: '旧版本备份失败，已中止，原插件未改动' });
@@ -1864,7 +1868,6 @@ export async function importPluginZip(
     try {
       materializeEntries(zipEntries, incomingSub, ZIP_LIMITS);
     } catch (err) {
-      cleanupDir(incomingSub);
       if (err instanceof ZipError) {
         const status = err.code === 'too_large' ? 413 : 400;
         return importFail(status, err.code, { reason: err.message });
@@ -1874,7 +1877,6 @@ export async function importPluginZip(
 
     const stagedDir = flat ? incomingSub : join(incomingSub, prefix.slice(0, -1));
     if (!existsSync(join(stagedDir, 'manifest.json'))) {
-      cleanupDir(incomingSub);
       return importFail(400, 'manifest_invalid', { reason: '临时目录内未找到 manifest.json' });
     }
 
@@ -1928,12 +1930,13 @@ export async function importPluginZip(
     } else {
       entries.delete(id);
     }
-    if (parked) cleanupDir(parkedDir);
+    const cleanupParked = parked;
     parked = installed = false;
     candidate = null;
     await previous?.idle;
 
     const warnings: string[] = [];
+    if (cleanupParked && !await cleanupDir(parkedDir)) warnings.push('已保留备份，临时目录尚未清理');
     if (previous?.cleaning) warnings.push('旧版资源仍在清理，请检查插件日志');
     if (backupDir && backupRel) {
       warnings.push(`已覆盖同名插件，旧版本备份在 ${backupRel}`);
@@ -1952,12 +1955,11 @@ export async function importPluginZip(
     return { ok: true, id, registered: enabled, warnings };
   } catch (err) {
     console.error(`[import] 未预期异常: ${(err as Error).message || String(err)}`);
-    cleanupDir(incomingSub);
     return await rollback(500, 'persist_failed', { reason: '导入过程发生内部错误' });
   } finally {
+    // 只清理本次解包目录，不动恢复备份或回滚未完成的 .previous。
+    await cleanupDir(incomingSub);
     importingId = '';
     importBusy = false;
-    // 兜底清理：成功路径 incomingSub 已被 rename 移走，此处无副作用；失败路径确保不留临时目录
-    cleanupDir(incomingSub);
   }
 }

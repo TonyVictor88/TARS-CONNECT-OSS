@@ -22,7 +22,7 @@ const privateFiles = [
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'TARS 发行-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   const put = (name, data) => {
     const dst = path.join(dir, name);
     fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -39,6 +39,7 @@ function fixture(t) {
     const manifest = JSON.parse(output);
     const zip = path.join(dir, 'release', manifest.file);
     assert.equal(manifest.sha256, sha256File(zip));
+    assert.ok(!fs.readdirSync(path.dirname(zip)).some(f => f.startsWith('pack-')));
     const entries = readZipEntries(fs.readFileSync(zip), { maxBytes: 8e6, maxEntries: 200, maxUnzipped: 12e6 });
     const members = entries.filter(e => !e.isDirectory);
     assert.deepEqual(members.map(e => e.name).sort(), [...files].sort());
