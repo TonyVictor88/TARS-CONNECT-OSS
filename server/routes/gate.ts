@@ -168,15 +168,16 @@ function readConsoleToken(obj: Record<string, unknown>): string {
 /* ------------------------------------------------------------------ */
 
 /**
- * 桥在线则 POST /api/socialV2/config {actionGate} 热同步；
+ * 桥在线则 POST /api/socialV2/config 从当前文件重读，禁止重放已过期的高权限快照。
  * 离线 / 超时 / 非 2xx / 桥报 ok:false 一律返回 false，不抛错、不假装成功。
  */
 async function syncToBridge(nextGate: GateMap, obj: Record<string, unknown>): Promise<boolean> {
+  if (Number(obj.consolePort ?? BRIDGE_PORT) !== BRIDGE_PORT) return false;
   const probe = await probeTcp(BRIDGE_HOST, BRIDGE_PORT, 800);
   if (!probe.up) return false;
 
   const token = readConsoleToken(obj);
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'x-tars-gate-sync': 'reload' };
   if (token) headers['x-console-token'] = token;
 
   let res: Response;
@@ -184,7 +185,8 @@ async function syncToBridge(nextGate: GateMap, obj: Record<string, unknown>): Pr
     res = await fetch(`http://${BRIDGE_HOST}:${BRIDGE_PORT}${BRIDGE_SYNC_PATH}`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ actionGate: nextGate }),
+      body: '{}',
+      redirect: 'error',
       signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
     });
   } catch {
@@ -198,7 +200,7 @@ async function syncToBridge(nextGate: GateMap, obj: Record<string, unknown>): Pr
   } catch {
     return false;
   }
-  if (!isPlainObject(data) || data.ok !== true || !isPlainObject(data.config)) return false;
+  if (!isPlainObject(data) || data.ok !== true || data.gateReloaded !== true || !isPlainObject(data.config)) return false;
   const live = readbackGate({ socialV2: data.config });
   return live !== null && GATE_KEYS.every(key => live[key] === nextGate[key]);
 }

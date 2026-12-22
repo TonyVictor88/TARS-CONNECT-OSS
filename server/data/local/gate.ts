@@ -67,9 +67,11 @@ export async function getGate(): Promise<Record<string, unknown>> {
       const r = (await bridgeApi('/api/socialV2/config')) as Record<string, unknown>;
       const cfg = r && r.config && typeof r.config === 'object' ? (r.config as Record<string, unknown>) : {};
       const rawLiveGate = cfg.actionGate;
-      live = normalizeGate(rawLiveGate);
+      if (r?.ok === true && rawLiveGate && typeof rawLiveGate === 'object' && !Array.isArray(rawLiveGate)) {
+        live = normalizeGate(rawLiveGate);
+      }
       liveHasVoice = !!(rawLiveGate && typeof rawLiveGate === 'object' && typeof (rawLiveGate as Record<string, unknown>).allowVoice === 'boolean');
-      supported = r && r.gateSupported === true;
+      supported = r?.ok === true && r.gateSupported === true;
     } catch (e) {
       liveError = String((e as Error).message || e);
     }

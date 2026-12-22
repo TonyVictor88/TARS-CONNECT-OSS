@@ -17874,7 +17874,7 @@ async function main() {
   // 「断手不断脑」：闸只掐**动作**（发送 / 写文件 / 写记忆），读取面永不经过这里。
   // cfg.socialV2.actionGate 是唯一判据，判定本身在 action-gate.js 里（纯函数，可单测）：
   //   · 整段缺失 / enabled 非 true ⇒ 全放行（默认必须不改变现状）
-  //   · 细分开关只有**显式 false** 才算关（缺字段按 true，不因漏写而误封）
+  //   · 启用后高权限须显式 true，其余细分项保留历史缺省语义。
   // 返回 null 表示放行；返回字符串表示拒绝原因（直接回给模型看）。
   // key 只用于日志（二期时间线按 key 把这条拒绝精确挂到那一轮；不带 key 只能按时间就近猜）。
 
@@ -22479,6 +22479,19 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const body = await readBody();
           const configFile = path.join(ROOT, 'config.json');
           const file = readConfigObject(configFile);
+          // 外部控制台已完成落盘。热同步只装载当前闸值，避免延迟的写请求撤销中途发生的急停。
+          if (req.headers['x-tars-gate-sync'] === 'reload') {
+            const gate = file.socialV2?.actionGate;
+            const keys = ['enabled', 'lockAll', ...Object.values(GATE_KINDS)];
+            if (Object.keys(body).length || !gate || keys.some(k => typeof gate[k] !== 'boolean')) {
+              sendJson({ ok: false, error: 'invalid_gate_snapshot' }, 409);
+              return;
+            }
+            cfg.socialV2 = { ...(cfg.socialV2 ?? {}), actionGate: gate };
+            if (_desktopCtrl && !gateCheck('desktop', gate).allowed) _desktopCtrl.cancelPending();
+            sendJson({ ok: true, gateReloaded: true, config: { actionGate: gate } });
+            return;
+          }
           // current 必须是「当前**生效**的 socialV2」，而不是文件里恰好写着的那一份。
           //
           // config.json 里没有 socialV2 段（或该段不是普通对象）时，旧写法 current={} 会让下面所有
