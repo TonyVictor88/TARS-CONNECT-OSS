@@ -57,6 +57,9 @@ jobs:
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing test $file" }
           }
           node --test --test-concurrency=3 @tests
+      - name: Check offline setup in a literal Windows path
+        shell: pwsh
+        run: ./tests/test-setup-path.ps1
       - name: Run sidecar tests with synthetic device drivers
         shell: pwsh
         run: |

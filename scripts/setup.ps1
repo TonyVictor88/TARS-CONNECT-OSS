@@ -22,8 +22,8 @@ Write-Host "[OK] Node.js $nodeVerRaw" -ForegroundColor Green
 # 2. 创建用户数据隔离目录（更新器永不覆盖）
 foreach ($dir in @("user-data", "user-data\persona", "user-data\memory", "qq-bridge\state", "logs", ".rollback")) {
   $p = Join-Path $root $dir
-  if (-not (Test-Path $p)) {
-    New-Item -ItemType Directory -Path $p -Force | Out-Null
+  if (-not (Test-Path -LiteralPath $p -PathType Container)) {
+    [void][System.IO.Directory]::CreateDirectory($p)
     Write-Host "[OK] Created $dir"
   }
 }
@@ -31,8 +31,8 @@ foreach ($dir in @("user-data", "user-data\persona", "user-data\memory", "qq-bri
 # 3. 安全初始化 config.json（仅不存在时复制）
 $cfgPath = Join-Path $root "qq-bridge\config.json"
 $examplePath = Join-Path $root "qq-bridge\config.example.json"
-if (-not (Test-Path $cfgPath)) {
-  Copy-Item $examplePath $cfgPath
+if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
+  [System.IO.File]::Copy($examplePath, $cfgPath, $false)
   Write-Host "[OK] Initialized qq-bridge\config.json from template (safe defaults: desktop/phone/voice OFF)." -ForegroundColor Yellow
 } else {
   Write-Host "[OK] Existing qq-bridge\config.json preserved." -ForegroundColor Green
@@ -41,9 +41,9 @@ if (-not (Test-Path $cfgPath)) {
 # 4. 安全初始化通用人设模板（仅不存在时复制）
 $personaPath = Join-Path $root "user-data\persona\instructions.md"
 $personaExample = Join-Path $root "user-data\persona\instructions.example.md"
-if (-not (Test-Path -LiteralPath $personaPath)) {
+if (-not (Test-Path -LiteralPath $personaPath -PathType Leaf)) {
   if (-not (Test-Path -LiteralPath $personaExample -PathType Leaf)) { throw "Missing persona template" }
-  Copy-Item $personaExample $personaPath
+  [System.IO.File]::Copy($personaExample, $personaPath, $false)
   Write-Host "[OK] Initialized user-data\persona\instructions.md from template." -ForegroundColor Yellow
 } else {
   Write-Host "[OK] Existing persona preserved." -ForegroundColor Green
