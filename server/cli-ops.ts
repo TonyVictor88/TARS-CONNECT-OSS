@@ -36,6 +36,8 @@ interface TargetSpec {
   readonly restartPath: string;
   readonly restartBody: Record<string, unknown>;
   readonly probePath: string;
+  readonly restartTimeoutMs: number;
+  readonly readyTimeoutMs: number;
 }
 
 const TARGET_SPECS: Readonly<Record<Exclude<RestartTarget, 'all'>, TargetSpec>> = {
@@ -45,6 +47,8 @@ const TARGET_SPECS: Readonly<Record<Exclude<RestartTarget, 'all'>, TargetSpec>> 
     restartPath: '/api/bridge/service',
     restartBody: { action: 'restart' },
     probePath: '/api/overview',
+    restartTimeoutMs: 20_000,
+    readyTimeoutMs: 20_000,
   },
   vivian: {
     pluginId: 'vivian',
@@ -52,13 +56,17 @@ const TARGET_SPECS: Readonly<Record<Exclude<RestartTarget, 'all'>, TargetSpec>> 
     restartPath: '/api/vivian/restart',
     restartBody: {},
     probePath: '/api/overview',
+    restartTimeoutMs: 45_000,
+    readyTimeoutMs: 45_000,
   },
   tars: {
     pluginId: 'system',
-    tokenAction: 'service',
+    tokenAction: 'system',
     restartPath: '/api/system/restart',
     restartBody: { action: 'restart' },
     probePath: '/api/overview',
+    restartTimeoutMs: 15_000,
+    readyTimeoutMs: 15_000,
   },
 };
 
@@ -140,8 +148,8 @@ async function restartOne(
   const fetchImpl = opts.fetchImpl || fetch;
   const sleepImpl = opts.sleepImpl || defaultSleep;
   const pollIntervalMs = Math.max(10, opts.pollIntervalMs ?? 500);
-  const readyTimeoutMs = Math.max(50, opts.readyTimeoutMs ?? 15_000);
   const spec = TARGET_SPECS[target];
+  const readyTimeoutMs = Math.max(50, opts.readyTimeoutMs ?? spec.readyTimeoutMs);
 
   const minted = await mintOneTimeToken(baseUrl, spec, fetchImpl);
   if (!minted.ok) {
@@ -157,7 +165,7 @@ async function restartOne(
         'x-tars-token': minted.token,
       },
       body: JSON.stringify(spec.restartBody),
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(spec.restartTimeoutMs),
     });
     restartStatus = res.status;
     if (!res.ok) {

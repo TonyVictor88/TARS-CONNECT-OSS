@@ -31,6 +31,7 @@ import {
   BRIDGE_DIR,
   BRIDGE_CONFIG,
   readJsonSafe,
+  createHotJsonReader,
   VIVIAN_ROOT,
   NEW_ARCHIVE_DIR,
   NEW_EXPORT_DIR,
@@ -65,6 +66,45 @@ const DEV_SKIP_FILE_RE = /(?:\.log|\.tmp|\.sqlite-wal|\.sqlite-shm|\.db-wal|\.db
 
 const PERSONA_SKIP_DIRS = new Set(['_staged', 'benchmarks', '_tmp', '%SystemDrive%']);
 const PERSONA_SKIP_FILE_RE = /(?:^|\/)(?:orchestrator\.sqlite|token-ledger\.jsonl|memory-cards-archive\.jsonl|tmp_[^/]+)$|\.map$/i;
+const PERSONA_MAX_BYTES = 50 * 1024 * 1024;
+
+/** 热读 launcher-config.json 的 archive.{personaMaxBytes,personaSkipDirs,personaSkipFileRe}，按 mtime+size 缓存，坏值回退上一份好值，零重启生效。 */
+const DEFAULT_PERSONA_POLICY = {
+  maxBytes: PERSONA_MAX_BYTES,
+  skipDirs: PERSONA_SKIP_DIRS as ReadonlySet<string>,
+  skipFileRe: PERSONA_SKIP_FILE_RE,
+};
+
+const loadPersonaPolicy = createHotJsonReader(
+  LAUNCHER_CONFIG,
+  (raw) => {
+    const cfg = (raw && typeof raw === 'object') ? (raw as Record<string, unknown>) : null;
+    const archiveCfg = (cfg && typeof cfg.archive === 'object' && cfg.archive !== null)
+      ? (cfg.archive as Record<string, unknown>)
+      : null;
+    let maxBytes = DEFAULT_PERSONA_POLICY.maxBytes;
+    const rawMax = Number(archiveCfg?.personaMaxBytes);
+    if (Number.isFinite(rawMax) && rawMax >= 1024 * 1024 && rawMax <= 512 * 1024 * 1024) {
+      maxBytes = Math.floor(rawMax);
+    }
+    const skipDirs = new Set(PERSONA_SKIP_DIRS);
+    if (Array.isArray(archiveCfg?.personaSkipDirs)) {
+      for (const d of archiveCfg.personaSkipDirs) {
+        if (typeof d === 'string' && d.trim()) skipDirs.add(d.trim());
+      }
+    }
+    let skipFileRe = PERSONA_SKIP_FILE_RE;
+    if (typeof archiveCfg?.personaSkipFileRe === 'string' && archiveCfg.personaSkipFileRe.trim()) {
+      try {
+        skipFileRe = new RegExp(archiveCfg.personaSkipFileRe.trim(), 'i');
+      } catch {
+        skipFileRe = PERSONA_SKIP_FILE_RE;
+      }
+    }
+    return { maxBytes, skipDirs, skipFileRe };
+  },
+  DEFAULT_PERSONA_POLICY,
+);
 
 function walkFiles(
   root: string,
@@ -229,13 +269,16 @@ function scanArchiveRoot(dir: string, group: 'current' | 'legacy'): ArchiveItem[
   return items.sort((a, b) => (a.at && b.at ? b.at - a.at : a.id.localeCompare(b.id)));
 }
 
-/** 保留份数：读 TARS_CONNECT_ROOT/launcher-config.json 的 archives.keep，非法回兜底 20。 */
-function readArchiveKeep(): number {
-  const cfg = readJsonSafe<{ archives?: { keep?: unknown } }>(LAUNCHER_CONFIG);
-  const n = Number(cfg && cfg.archives && cfg.archives.keep);
-  if (Number.isInteger(n) && n >= 1 && n <= KEEP_MAX) return n;
-  return KEEP_FALLBACK;
-}
+/** 保留份数：热读 TARS_CONNECT_ROOT/launcher-config.json 的 archives.keep，按 mtime+size 缓存，非法回兜底 20。 */
+const readArchiveKeep = createHotJsonReader(
+  LAUNCHER_CONFIG,
+  (raw) => {
+    const cfg = (raw && typeof raw === 'object') ? (raw as { archives?: { keep?: unknown } }) : null;
+    const n = Number(cfg && cfg.archives && cfg.archives.keep);
+    return Number.isInteger(n) && n >= 1 && n <= KEEP_MAX ? n : KEEP_FALLBACK;
+  },
+  KEEP_FALLBACK,
+);
 
 /* ------------------------------------------------------------------ */
 /* W180-A：只读 scope 发现（persona / state / config，不写盘）           */
@@ -805,8 +848,6 @@ const PERSONA_FILE_SOURCES: Array<{ rel: string; redact: boolean }> = [
   { rel: 'home/profiles/vivian/package.json', redact: true },
 ];
 
-/** 人格档总字节上限 50MB。 */
-const PERSONA_MAX_BYTES = 50 * 1024 * 1024;
 /** 单次 create 文件数上限。 */
 const MAX_FILES = 20000;
 
@@ -820,6 +861,7 @@ type SkippedItem = { name: string; reason: string };
 
 /** 白名单逐个 stat：缺件记 skipped 不拖垮整包；目录源递归展开。 */
 function collectPersonaEntries(): { entries: CollectedEntry[]; skipped: SkippedItem[]; excluded: ExcludedItem[] } {
+  const policy = loadPersonaPolicy();
   const entries: CollectedEntry[] = [];
   const skipped: SkippedItem[] = [];
   const excluded: ExcludedItem[] = [];
@@ -840,8 +882,8 @@ function collectPersonaEntries(): { entries: CollectedEntry[]; skipped: SkippedI
     const excludedDirs: string[] = [];
     const excludedFiles: string[] = [];
     for (const relFile of walkFiles(dirFull, '', {
-      extraSkipDirs: PERSONA_SKIP_DIRS,
-      extraSkipFileRe: PERSONA_SKIP_FILE_RE,
+      extraSkipDirs: policy.skipDirs,
+      extraSkipFileRe: policy.skipFileRe,
       onExcludedDir: (r) => excludedDirs.push(r),
       onExcludedFile: (r) => excludedFiles.push(r),
     })) {
@@ -982,12 +1024,13 @@ export async function createArchive(): Promise<OpsResult> {
       detail: `files=${entries.length} > limit=${MAX_FILES}`,
     };
   }
-  if (totalBytes > PERSONA_MAX_BYTES) {
+  const policy = loadPersonaPolicy();
+  if (totalBytes > policy.maxBytes) {
     return {
       ok: false,
       status: 413,
       error: 'persona_too_large',
-      detail: `bytes=${totalBytes} > limit=${PERSONA_MAX_BYTES}`,
+      detail: `bytes=${totalBytes} > limit=${policy.maxBytes}`,
     };
   }
 

@@ -93,6 +93,54 @@ export function readJsonSafe<T = unknown>(file: string): T | null {
   }
 }
 
+/**
+ * 零重启热读 JSON 工厂：按 (mtimeMs, size) 缓存，文件未变不重复解析；
+ * 写入中途残缺 / 解析失败 / 文件临时消失时保留上一次合法值（last-known-good），冷启失败回退 fallback。
+ */
+export function createHotJsonReader<T>(
+  file: string,
+  normalize: (raw: unknown) => T,
+  fallback: T,
+): () => T {
+  let lastMtimeMs = -1;
+  let lastSize = -1;
+  let lastGood: T = fallback;
+  let hasLoadedGood = false;
+
+  return (): T => {
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(file);
+    } catch {
+      return hasLoadedGood ? lastGood : fallback;
+    }
+    if (st.mtimeMs === lastMtimeMs && st.size === lastSize) {
+      return lastGood;
+    }
+    let text: string;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch {
+      return hasLoadedGood ? lastGood : fallback;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text.replace(/^\uFEFF/, '').trim() || 'null');
+    } catch {
+      return hasLoadedGood ? lastGood : fallback;
+    }
+    try {
+      lastGood = normalize(parsed);
+      hasLoadedGood = true;
+      lastMtimeMs = st.mtimeMs;
+      lastSize = st.size;
+      return lastGood;
+    } catch {
+      return hasLoadedGood ? lastGood : fallback;
+    }
+  };
+}
+
 export type Ports = {
   dsh: number;
   snowluma: number;
