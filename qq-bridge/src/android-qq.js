@@ -7,7 +7,7 @@
 // 1. **不丢**：每条在队列里直到被 ack 或被判定放弃（fail 三次进 dead）。
 // 2. **重启还在**：状态落 `state/android-qq-outbox.json`，原子写（tmp + rename），
 //    进程随时被杀都不会写出半截 JSON。
-// 3. **永不把桥拖死**：任何读写/解析失败都只记日志，绝不向调用方抛错。
+// 3. **永不把桥拖死**：读写/解析失败返回明确错误，不向调用方抛错。
 //
 // W35 起本队列从「只发 QQ」升级为**通用通讯出站队列**（qq / wechat / sms / system_notif）：
 //   - 旧格式（queueId / kind / targetId / text）100% 向后兼容，读回时缺省 channel='qq'、replyMode='queue'；
@@ -112,45 +112,73 @@ export function createAndroidQq({ cfg, stateDir, log } = {}) {
   let dead = [];
   let sentCount = 0;
 
-  /** 原子写：先写唯一临时文件再 rename，中途被杀也只会留下垃圾 tmp，不会写坏正本。 */
-  function persist() {
-    if (!stateFile) return;
-    const payload = { version: 1, pending, dead, sentCount };
+  let readError = '';
+  let confirmed = [];
+  const ackPending = new Set();
+  const writeError = () => ({ ok: false, error: readError || 'outbox_persist_failed', status: 503 });
+
+  // 设备已发出的 ID 暂扣至下一次成功存盘。只在 rename 成功后公布磁盘状态。
+  function persist(next = pending, nextDead = dead) {
+    if (!stateFile || readError) return false;
+    const items = next.filter(item => !ackPending.has(item.queueId));
+    const payload = {
+      version: 1, pending: items.slice(-MAX_PENDING), dead: nextDead.slice(-MAX_DEAD),
+      sentCount: sentCount + ackPending.size,
+      confirmed: [...confirmed, ...ackPending].slice(-2 * MAX_PENDING)
+    };
     const tmp = `${stateFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     try {
       fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-      fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flush: true });
       renameWithRetry(tmp, stateFile);
+      ({ pending, dead, sentCount, confirmed } = payload);
+      ackPending.clear();
+      if (items.length > MAX_PENDING) logLine('[android-qq] 队列满，丢弃最旧一条');
+      return true;
     } catch (error) {
-      // 写失败不能打断发送链路：内存里的队列仍然有效，下一次变更会再试。
       try { fs.unlinkSync(tmp); } catch {}
       logLine(`[android-qq] 状态写入失败：${error?.message ?? error}`);
+      return false;
     }
   }
 
-  /** 启动读回。文件缺失/损坏/版本不认识都按空队列处理，只记日志。 */
+  /** 仅缺文件视作空队列。未知版本或损坏时不覆盖现场。 */
   function load() {
     if (!stateFile) return;
     let text;
     try {
       text = fs.readFileSync(stateFile, 'utf8');
     } catch (error) {
-      if (error?.code !== 'ENOENT') logLine(`[android-qq] 读取状态失败，按空队列启动：${error?.message ?? error}`);
+      if (error?.code === 'ENOENT') return;
+      readError = 'outbox_read_failed';
+      logLine(`[android-qq] 读取状态失败，暂停写入：${error?.message ?? error}`);
       return;
     }
     let raw;
     try {
       raw = JSON.parse(text);
     } catch (error) {
-      logLine(`[android-qq] 状态文件损坏，按空队列启动：${error?.message ?? error}`);
+      readError = 'outbox_invalid';
+      logLine(`[android-qq] 状态文件损坏，暂停写入：${error?.message ?? error}`);
       return;
     }
-    if (!raw || typeof raw !== 'object' || raw.version !== 1) {
-      logLine('[android-qq] 状态文件版本不认识，按空队列启动');
+    if (!raw || typeof raw !== 'object' || raw.version !== 1 || !Array.isArray(raw.pending) ||
+        (raw.dead !== undefined && !Array.isArray(raw.dead))) {
+      readError = 'outbox_invalid';
+      logLine('[android-qq] 状态文件版本不认识，暂停写入');
       return;
     }
     pending = (Array.isArray(raw.pending) ? raw.pending : []).map(normalizeItem).filter(Boolean);
     dead = (Array.isArray(raw.dead) ? raw.dead : []).map(normalizeItem).filter(Boolean);
+    if (pending.length !== raw.pending.length || dead.length !== (raw.dead?.length ?? 0)) {
+      readError = 'outbox_invalid';
+      pending = [];
+      dead = [];
+      logLine('[android-qq] 状态项损坏，暂停写入');
+      return;
+    }
+    confirmed = Array.isArray(raw.confirmed)
+      ? raw.confirmed.filter(id => typeof id === 'string').slice(-2 * MAX_PENDING) : [];
     const sent = Number(raw.sentCount);
     sentCount = Number.isInteger(sent) && sent > 0 ? sent : 0;
     // 文件可能被手工编辑过，读回时也守住上限。
@@ -225,27 +253,25 @@ export function createAndroidQq({ cfg, stateDir, log } = {}) {
         createdAt: Date.now(),
         attempts: 0
       };
-      pending.push(item);
-      if (pending.length > MAX_PENDING) {
-        pending.shift();
-        logLine('[android-qq] 队列满，丢弃最旧一条');
-      }
-      persist();
+      if (!persist([...pending, item])) return writeError();
       return { ok: true, item: cloneItem(item) };
     },
 
     /** 取待发队列（只有 pending；dead 不给 AutoX，免得它去重发已经放弃的消息）。 */
     list() {
-      return pending.map(cloneItem);
+      if (ackPending.size) persist();
+      return pending.filter(item => !ackPending.has(item.queueId)).map(cloneItem);
     },
 
     /** AutoX 成功发出后的回执。 */
     ack(queueId, info = {}) {
+      if (readError) return writeError();
+      if (typeof queueId === 'string' && confirmed.includes(queueId.trim())) return { ok: true, duplicate: true };
       const index = findPendingIndex(queueId);
       if (index < 0) return { ok: false, error: 'queueId 不存在' };
-      const [item] = pending.splice(index, 1);
-      sentCount += 1;
-      persist();
+      const item = pending[index];
+      ackPending.add(item.queueId);
+      if (!persist()) return { ...writeError(), retryAck: true };
       const messageId = info?.messageId;
       logLine(
         `[android-qq] 已发送 ${item.kind === KIND_GROUP ? '群' : '私聊'} ${item.name || item.targetId}` +
@@ -259,28 +285,29 @@ export function createAndroidQq({ cfg, stateDir, log } = {}) {
      * 到三次转 dead，不再出现在 list() 里。
      */
     fail(queueId, reason) {
+      if (readError) return writeError();
       const index = findPendingIndex(queueId);
       if (index < 0) return { ok: false, error: 'queueId 不存在' };
-      const [item] = pending.splice(index, 1);
-      item.attempts += 1;
+      if (ackPending.has(pending[index].queueId)) return { ok: false, error: 'ack_pending' };
+      const next = pending.slice();
+      const [previous] = next.splice(index, 1);
+      const item = { ...previous, attempts: previous.attempts + 1 };
       const why = typeof reason === 'string' && reason.trim() ? reason.trim() : '未给原因';
 
       if (item.attempts < MAX_ATTEMPTS) {
-        pending.push(item);
+        if (!persist([...next, item])) return writeError();
         logLine(`[android-qq] 第 ${item.attempts} 次发送失败，留在队列：${item.queueId}（${why}）`);
-        persist();
         return { ok: true, item: cloneItem(item), gaveUp: false };
       }
 
-      dead.push(item);
-      if (dead.length > MAX_DEAD) dead.shift();
+      if (!persist(next, [...dead, item])) return writeError();
       logLine(`[android-qq] 发送失败 ${MAX_ATTEMPTS} 次，转入 dead：${item.queueId}`);
-      persist();
       return { ok: true, item: cloneItem(item), gaveUp: true };
     },
 
     stats() {
-      return { pending: pending.length, sent: sentCount, dead: dead.length };
+      return { pending: pending.length, sent: sentCount, dead: dead.length,
+        ...(readError ? { error: readError } : {}), ...(ackPending.size ? { ackPending: ackPending.size } : {}) };
     }
   };
 }

@@ -21025,7 +21025,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             sendJson({ ok: false, error: 'androidQq 未启用' }, 503);
             return;
           }
-          sendJson({ ok: true, items: androidQq.list(), stats: androidQq.stats() });
+          const items = androidQq.list();
+          const stats = androidQq.stats();
+          if (stats.error) sendJson({ ok: false, error: stats.error }, 503);
+          else sendJson({ ok: true, items, stats });
           return;
         }
         // ── 盒子的 UI 撤回（2026-11-06）──────────────────────────────────────
@@ -21082,7 +21085,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           }
           const r = androidQq.ack(queueId, { messageId: body?.messageId });
           if (!r.ok) {
-            sendJson({ ok: false, error: r.error }, 400);
+            sendJson({ ok: false, error: r.error, ...(r.retryAck ? { retryAck: true } : {}) }, r.status || 400);
             return;
           }
           sendJson({ ok: true });
@@ -21109,7 +21112,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const reason = String(body?.reason ?? '').slice(0, 200);
           const r = androidQq.fail(queueId, reason);
           if (!r.ok) {
-            sendJson({ ok: false, error: r.error }, 400);
+            sendJson({ ok: false, error: r.error }, r.status || 400);
             return;
           }
           sendJson({ ok: true, gaveUp: !!r.gaveUp });
