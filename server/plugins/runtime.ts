@@ -558,8 +558,6 @@ export async function readJsonObject(req: IncomingMessage): Promise<Record<strin
 
 type InternalRuntime = PluginRuntime & {
   ctx: PluginCtx;
-  /** 冲突摘除：从内部路由表移除指定 method+path（保留存活路由的 handler/opts）。 */
-  unmountRoute(method: string, path: string): void;
   /** 摘挂：清空全部已注册路由（unmount 后 matcher 不再命中）。 */
   clearRoutes(): void;
   /** 重挂前复位：清路由 / 故障状态，供重新 register。 */
@@ -867,10 +865,6 @@ export function createRuntime(input: { record: PluginRecord; features: FeatureGe
     },
     fault,
     ctx,
-    unmountRoute(method, path) {
-      const idx = routes.findIndex((r) => r.method === method && r.path === path);
-      if (idx >= 0) routes.splice(idx, 1);
-    },
     clearRoutes() {
       routes.splice(0, routes.length);
     },
@@ -918,14 +912,24 @@ type Entry = {
   /** 上次成功 import 时 `index.ts` 的 mtimeMs；null = 尚未 import。mtime 变化即换 URL 重 import（§13.5）。 */
   importMtime: number | null;
   registerError: string | null;
+  generation?: number;
 };
 
 const entries = new Map<string, Entry>();
 const usedRoutes = new Map<string, string>();
 
-async function registerEntry(entry: Entry, features: FeatureGetter): Promise<void> {
-  const { rt, record } = entry;
-  rt.resetRuntimeState();
+async function registerEntry(entry: Entry, features: FeatureGetter): Promise<boolean> {
+  const { record } = entry;
+  const generation = (entry.generation ?? 0) + 1;
+  entry.generation = generation;
+  for (const r of entry.rt.routes) usedRoutes.delete(`${r.method} ${r.path}`);
+  entry.rt.resetRuntimeState();
+  // 注册期间只允许插件触碰暂存路由表。挂载被撤销时，迟到的 register 不能重新发布路由。
+  const rt = createRuntime({ record, features }) as InternalRuntime;
+  let meta = entry.meta;
+  let service = entry.service;
+  entry.meta = null;
+  entry.service = null;
   let registerError: string | null = null;
   try {
     // §13.5：import URL 带 index.ts 的 mtime 作 cache-bust 后缀；mtime 未变才复用已缓存模块引用，
@@ -946,24 +950,27 @@ async function registerEntry(entry: Entry, features: FeatureGetter): Promise<voi
       if (!plugin || typeof plugin.register !== 'function') {
         throw new Error('缺少默认导出 register(ctx)');
       }
+      if (entry.generation !== generation) return false;
       entry.mod = plugin;
       entry.importMtime = mtimeMs;
-      entry.meta = (mod as Record<string, unknown> | undefined)?.pageMeta ?? null;
-      entry.service = (mod as Record<string, unknown> | undefined)?.service ?? null;
+      meta = (mod as Record<string, unknown> | undefined)?.pageMeta ?? null;
+      service = (mod as Record<string, unknown> | undefined)?.service ?? null;
     }
     await plugin.register(rt.ctx);
   } catch (err) {
-    registerError = (err as Error).message || String(err);
+    registerError = (err as Error)?.message || String(err) || 'register failed';
   }
+  if (entry.generation !== generation) return false;
   entry.registerError = registerError;
-
   if (registerError) {
-    rt.errors.set(record.id, registerError);
-    rt.fault = { status: 'broken', reason: registerError };
-    return;
+    rt.clearRoutes();
+    entry.mod = null;
+    entry.rt.errors.set(record.id, registerError);
+    entry.rt.fault = { status: 'broken', reason: registerError };
+    return false;
   }
 
-  // 跨插件冲突判定：先注册者胜，后到者冲突路由摘除
+  // 首个成功注册的插件保留路由，冲突插件整组拒绝。
   const conflicting = rt.routes.filter((r) => {
     const owner = usedRoutes.get(`${r.method} ${r.path}`);
     return typeof owner === 'string' && owner !== record.id;
@@ -971,15 +978,21 @@ async function registerEntry(entry: Entry, features: FeatureGetter): Promise<voi
   if (conflicting.length > 0) {
     const owners = conflicting.map((r) => `${r.method} ${r.path}`);
     const reason = `路由冲突（先注册者胜）：${owners.join('、')}`;
-    rt.errors.set(record.id, reason);
-    rt.fault = { status: 'conflict', reason };
-    for (const r of conflicting) rt.unmountRoute(r.method, r.path);
-    return;
+    entry.rt.errors.set(record.id, reason);
+    entry.rt.fault = { status: 'conflict', reason };
+    rt.clearRoutes();
+    entry.mod = null;
+    entry.registerError = reason;
+    return false;
   }
 
   for (const r of rt.routes) {
     usedRoutes.set(`${r.method} ${r.path}`, record.id);
   }
+  entry.rt = rt;
+  entry.meta = meta;
+  entry.service = service;
+  return true;
 }
 
 /** 当前已挂载运行时（活表 getter：挂/摘后每次现取，不拍快照）。 */
@@ -1180,9 +1193,8 @@ export async function mountPlugin(id: string, features: FeatureGetter): Promise<
     entry.record = record;
   }
 
-  await registerEntry(entry, features);
-  if (entry.registerError) {
-    return { ok: false, error: 'register_failed', detail: entry.registerError };
+  if (!await registerEntry(entry, features)) {
+    return { ok: false, error: 'register_failed', detail: entry.registerError ?? 'registration superseded' };
   }
   return { ok: true, needsRestart: false, routes: entry.rt.routes };
 }
@@ -1204,20 +1216,14 @@ export async function reloadPlugin(id: string, features: FeatureGetter): Promise
     entries.set(id, entry);
   } else {
     entry.record = record;
-    // 旧路由先从全局占用表摘除，再清空本插件路由，避免冲突判定残留旧条目
-    for (const r of entry.rt.routes) {
-      usedRoutes.delete(`${r.method} ${r.path}`);
-    }
-    entry.rt.clearRoutes();
   }
   entry.mod = null;
   entry.meta = null;
   entry.service = null;
   entry.importMtime = null;
 
-  await registerEntry(entry, features);
-  if (entry.registerError) {
-    return { ok: false, error: 'register_failed', detail: entry.registerError };
+  if (!await registerEntry(entry, features)) {
+    return { ok: false, error: 'register_failed', detail: entry.registerError ?? 'registration superseded' };
   }
   return { ok: true, needsRestart: false, routes: entry.rt.routes };
 }
@@ -1231,6 +1237,7 @@ export type UnmountResult = { ok: true; alreadyUnmounted: boolean };
 export function unmountPlugin(id: string): UnmountResult {
   const entry = entries.get(id);
   if (!entry) return { ok: true, alreadyUnmounted: true };
+  entry.generation = (entry.generation ?? 0) + 1;
   for (const r of entry.rt.routes) {
     usedRoutes.delete(`${r.method} ${r.path}`);
   }
