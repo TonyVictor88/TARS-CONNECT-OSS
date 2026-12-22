@@ -16,3 +16,4 @@
 | **联网更新与回滚 CLI** | [scripts/updater.mjs](../scripts/updater.mjs) | GitHub Releases 检查、SHA-256 校验、代码/数据隔离应用与回滚 |
 | **电脑操控总索引** | [docs/desktop-control-and-lumine2-index.md](./desktop-control-and-lumine2-index.md) | 本机通用键鼠 `desktop_control` 与预留 `Lumine 2` 游戏小脑说明 |
 | **斜杠快捷指令契约** | [docs/slash-commands.md](./slash-commands.md) | `/model global|se`、`/route`、`/reset`、`/compact`、`/rotate`、`/groups`、`/silent` 全量说明与回归红线 |
+| **`dsh-superagent` 设置导引** | [docs/superagent-setup-guide.md](./superagent-setup-guide.md) | 独立 DSH 接入、`cordis.patch.yml` 最小片段、单房间模型隔离、误归档自愈与热更新实践 |
