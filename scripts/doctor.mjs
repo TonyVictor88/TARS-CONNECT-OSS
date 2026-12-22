@@ -1,5 +1,5 @@
 // TARS-CONNECT-OSS 全链路体检 CLI（供用户与用户自己的 AI Agent 调用）
-// 用法：node scripts/doctor.mjs [--json] [--source|--init|--live] [--offline] [--bridge|--qq|--android]
+// 用法：node scripts/doctor.mjs [--json] [--handoff] [--source|--init|--live] [--offline] [--bridge|--qq|--android]
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -270,20 +270,45 @@ export async function runDoctor({
   };
 }
 
+// 交接只包含本次检查的范围与证据。禁止复制检查详情、路径、插件名、外部响应及用户输入。
+function handoff(report, options) {
+  const allowed = new Set([
+    'node_version', 'package', 'console_files', 'plugin_rules', 'plugin_scan', 'plugin_verifier',
+    'bridge_files', 'android_files', 'bridge_scripts', 'bridge_dependencies', 'config_json',
+    'safety_defaults', 'bridge_fields', 'chat_path', 'persona', 'persona_runtime', 'subtitle_ocr',
+    'image_ocr', 'tool_ffmpeg', 'tool_python', 'tool_git', 'options', 'console_live',
+    'plugins_live', 'bridge_live', 'llm_probe', 'arguments',
+  ]);
+  const checks = Object.fromEntries(report.checks
+    .filter(c => allowed.has(c.id) && ['ok', 'warn', 'fail'].includes(c.status))
+    .map(c => [c.id, c.status]));
+  const simpleVersion = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-(?:alpha|beta|rc)\.?\d{0,4})?$/;
+  return {
+    schema: 'tars-handoff-v1', checkedAt: new Date().toISOString(),
+    version: typeof report.version === 'string' && simpleVersion.test(report.version) ? report.version : null,
+    scope: ['source', 'offline', 'init', 'bridge', 'qq', 'android', 'live'].filter(k => options[k]),
+    ok: report.ok, runtime: report.runtime, chatVerified: false, checks,
+  };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
   const opts = Object.fromEntries(['source', 'offline', 'init', 'bridge', 'qq', 'android', 'live'].map(k => [k, args.includes('--' + k)]));
   if (args.includes('--port')) opts.port = Number(args[args.indexOf('--port') + 1]);
+  const compact = args.includes('--handoff');
+  if (compact && !opts.live) opts.offline = true;
   const report = await runDoctor(opts);
   const validArgs = args.every((v, i) => args[i - 1] === '--port' ? /^\d+$/.test(v) :
-    v === '--json' || v === '--port' || (v.startsWith('--') && Object.hasOwn(opts, v.slice(2))));
+    v === '--json' || v === '--handoff' || v === '--port' || (v.startsWith('--') && Object.hasOwn(opts, v.slice(2))));
   if (!validArgs || ('port' in opts && (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535))) {
     report.ok = false;
     report.checks.push({ id: 'arguments', required: true, status: 'fail', detail: '未知参数或错误端口', fix: '请核对 AGENT-SETUP.md' });
     report.summary.total++;
     report.summary.fail++;
   }
-  if (process.argv.includes('--json')) {
+  if (compact) {
+    console.log(JSON.stringify(handoff(report, opts), null, 2));
+  } else if (process.argv.includes('--json')) {
     console.log(JSON.stringify(report, null, 2));
   } else {
     for (const c of report.checks) {
