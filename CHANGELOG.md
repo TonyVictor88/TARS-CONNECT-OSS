@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.0 (2026-12-22)
+- 合并 **PR #1**（`nishiyigeyigeyige:fix/oss-reliability`，74 个提交）：全面强化更新器事务原子回滚、动作闸持久化、插件生命周期、日志隐私过滤、分片/投递/路由隔离回归与 `oss-ci.yml`。
+- 新增 **MIT 净室 `DocumentStore`**（`qq-bridge/src/core/document-store.mjs`）：纯 Node.js 内置模块实现按会话与 key 隔离、256 KiB 上限、SHA-256 `revision` 乐观并发、串行写锁、原子替换、拒绝符号链接与路径穿越；替换原先外部 AGPL `document-store.mjs` 引用。`whalelife-adapter.mjs` 中其余意图校验子集仍保留原 `AGPL-3.0-only` 归属声明。
+- 补齐发行必需资源：`tools/verify/plugin-rules.json` 与 `qq-bridge/scripts/patch-snowluma-sdk.mjs`，`doctor.mjs --json --source --bridge --offline` 达到 `fail: 0`（`plugin_rules: ok`、`bridge_files: ok`）。
+- 升级 **scripts/updater.mjs**：新增 `launcher-config.json`、`qq-bridge/runtime-hints.json`、`plugins/custom`、`user-data/plugins` 到 `PROTECTED_PATHS`；支持 **`user-data/update-policy.json`**（`skipComponents` / `preservePaths`）按需跳过可选组件或保留本地修改，遇越界/损坏策略在写入前 fail-closed 中止。
+- 增强热更新与备份：人格备份上限放宽至 `50 MB` 并跳过临时/大归档文件；新增 `createHotJsonReader`、`qq-bridge/src/hot-json.js` 与 `runtime-hints.json` 热读提示；`cli-ops.ts` 支持按目标超时。
+- 新增文档：[docs/superagent-setup-guide.md](./docs/superagent-setup-guide.md) 与 [docs/extension-and-update-policy.md](./docs/extension-and-update-policy.md)。
+- 明确桌面端产品边界：主运行平台聚焦 Linux / macOS / Windows，Android 仅作延伸使用，不再推进 PC/Android 主备切换。
+
 ## v0.2.2 (2026-12-22)
 - 重写 **README.md**：补充完整的**项目来源**、**项目目标与愿景**、**五大核心应用场景**、架构图与**基于更新包的联网更新部署说明**。
 - 升级 **scripts/updater.mjs**：新增 `upgrade` 命令（`upgradeFromRelease`）与 `readCurrentVersion`，自动从 GitHub Releases 读取 `manifest.json`、下载 `.zip` 更新包、校验文件大小与 `SHA-256`、保护用户数据目录、备份 `.rollback/` 并幂等迁移新配置字段。

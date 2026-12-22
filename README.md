@@ -2,7 +2,7 @@
 
 **在你的电脑上，养一个看得见屏幕、读得懂群聊、记得住人设、能安全可控操作电脑、并且支持本地备份和更新的本地 AI 机器人。**
 
-> 协议：MIT（见 [LICENSE](./LICENSE)） · 当前版本：`v0.2.2` · 更新日志：[CHANGELOG.md](./CHANGELOG.md) · 模板与契约总索引：[docs/templates-and-contracts.md](./docs/templates-and-contracts.md)
+> 协议：MIT（见 [LICENSE](./LICENSE)） · 当前版本：`v0.3.0` · 更新日志：[CHANGELOG.md](./CHANGELOG.md) · 模板与契约总索引：[docs/templates-and-contracts.md](./docs/templates-and-contracts.md)
 
 ---
 
@@ -127,13 +127,13 @@ node .\scripts\updater.mjs upgrade --repo TonyVictor88/TARS-CONNECT-OSS --target
 
 ```powershell
 # 1. 校验本地下载的更新包 SHA-256
-node .\scripts\updater.mjs verify --zip .\tars-connect-oss-v0.2.2.zip --sha256 <hex>
+node .\scripts\updater.mjs verify --zip .\tars-connect-oss-v0.3.0.zip --sha256 <hex>
 
 # 2. 解压到临时目录并预览，不更改目标文件
-node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.2.2.zip --sha256 <hex> --target . --dry-run
+node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.3.0.zip --sha256 <hex> --target . --dry-run
 
 # 3. 正式应用更新包
-node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.2.2.zip --sha256 <hex> --target .
+node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.3.0.zip --sha256 <hex> --target .
 
 # 4. 停写后指定本次返回的 backupDir。rollback 会实际写入，不支持 --dry-run。
 node .\scripts\updater.mjs rollback --backup .\.rollback\<实际备份目录名> --target .

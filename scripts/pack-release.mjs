@@ -29,7 +29,11 @@ const bundledPlugins = new Set([
   'timeline', 'tts', 'vivian', 'wd-tagger',
 ]);
 const publicRoots = new Set(['.github', 'assets', 'bin', 'docs', 'scripts', 'server', 'tests', 'ui']);
-const publicFiles = new Set([...required, '.gitignore', 'CHANGELOG.md', 'LICENSE', 'README.md', 'start.bat', 'stop.bat']);
+const publicFiles = new Set([
+  ...required, '.gitignore', 'CHANGELOG.md', 'LICENSE', 'README.md', 'start.bat', 'stop.bat',
+  'tools/verify/plugin-rules.json',
+  'qq-bridge/scripts/patch-snowluma-sdk.mjs',
+]);
 function publishable(name) {
   if (publicFiles.has(name)) return true;
   const parts = name.split('/');
