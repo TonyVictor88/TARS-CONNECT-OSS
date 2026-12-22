@@ -939,7 +939,7 @@ type Entry = {
 const entries = new Map<string, Entry>();
 const usedRoutes = new Map<string, string>();
 
-async function registerEntry(entry: Entry, features: FeatureGetter): Promise<boolean> {
+async function registerEntry(entry: Entry, features: FeatureGetter, staging = false): Promise<boolean> {
   const { record } = entry;
   const generation = (entry.generation ?? 0) + 1;
   entry.generation = generation;
@@ -962,7 +962,8 @@ async function registerEntry(entry: Entry, features: FeatureGetter): Promise<boo
     } catch {
       mtimeMs = null;
     }
-    const modUrl = `${pathToFileURL(indexPath).href}?t=${mtimeMs ?? Date.now()}`;
+    const suffix = staging ? '&install=' + randomBytes(8).toString('hex') : '';
+    const modUrl = `${pathToFileURL(indexPath).href}?t=${mtimeMs ?? Date.now()}${suffix}`;
     const cacheHit = entry.mod !== null && entry.importMtime !== null && entry.importMtime === mtimeMs;
     let plugin = entry.mod;
     if (!cacheHit) {
@@ -1007,7 +1008,7 @@ async function registerEntry(entry: Entry, features: FeatureGetter): Promise<boo
     return false;
   }
 
-  for (const r of rt.routes) {
+  if (!staging) for (const r of rt.routes) {
     usedRoutes.set(`${r.method} ${r.path}`, record.id);
   }
   entry.rt = rt;
@@ -1201,6 +1202,7 @@ export type MountResult =
  *  - record 每次从 loader 现取，保证 manifest 快照最新。
  */
 export async function mountPlugin(id: string, features: FeatureGetter): Promise<MountResult> {
+  if (id === importingId) return { ok: false, error: 'busy' };
   const result = loadPlugins();
   const record = result.items.find((r) => r.id === id);
   if (!record) return { ok: false, error: 'plugin_not_found' };
@@ -1226,6 +1228,7 @@ export async function mountPlugin(id: string, features: FeatureGetter): Promise<
  *  - 不复用 ESM 已缓存的模块命名空间；record 每次从 loader 现取，manifest 快照最新。
  */
 export async function reloadPlugin(id: string, features: FeatureGetter): Promise<MountResult> {
+  if (id === importingId) return { ok: false, error: 'busy' };
   const result = loadPlugins();
   const record = result.items.find((r) => r.id === id);
   if (!record) return { ok: false, error: 'plugin_not_found' };
@@ -1339,6 +1342,11 @@ type PersistedState = {
  *  - 临时文件在任何失败路径上尽力清理。
  */
 export async function persistPluginEnabled(id: string, enabled: boolean): Promise<void> {
+  if (id === importingId) throw Error('插件正在导入，请稍后重试');
+  persistPluginEnabledSync(id, enabled);
+}
+
+function persistPluginEnabledSync(id: string, enabled: boolean): void {
   let data: PersistedState;
   let raw = '';
   try {
@@ -1367,7 +1375,7 @@ export async function persistPluginEnabled(id: string, enabled: boolean): Promis
     data = { updatedAt: new Date().toISOString(), plugins: {} };
   }
 
-  data.plugins[id] = { enabled, updatedAt: new Date().toISOString() };
+  data.plugins[id] = { ...data.plugins[id], enabled, updatedAt: new Date().toISOString() };
   data.updatedAt = new Date().toISOString();
 
   const out = JSON.stringify(data, null, 2);
@@ -1534,6 +1542,7 @@ export function ensureRegisteredState(records: PluginRecord[]): AutoRegisterRepo
 
 let rescanBusy = false;
 let importBusy = false;
+let importingId = '';
 
 export type RescanOutcome =
   | { ok: true; added: string[]; removed: string[]; total: number }
@@ -1547,7 +1556,7 @@ export type RescanOutcome =
  * 单飞：并发第二个请求直接 {ok:false,error:'busy'}。
  */
 export async function rescanPlugins(features: FeatureGetter): Promise<RescanOutcome> {
-  if (rescanBusy) return { ok: false, error: 'busy' };
+  if (rescanBusy || importBusy) return { ok: false, error: 'busy' };
   rescanBusy = true;
   try {
     const fresh = loadPlugins();
@@ -1625,17 +1634,6 @@ function backupStamp(d: Date): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
-/** force 覆盖失败回滚：用备份目录整份还原 targetDir；无备份（非覆盖场景）不动。还原失败仅记日志。 */
-function restoreFromBackup(targetDir: string, backupDir: string | null): void {
-  if (!backupDir) return;
-  try {
-    rmSync(targetDir, { recursive: true, force: true });
-    cpSync(backupDir, targetDir, { recursive: true });
-  } catch (err) {
-    console.error(`[import] 覆盖回滚还原失败: ${(err as Error).message || String(err)}`);
-  }
-}
-
 /**
  * 导入 zip 包（裸二进制 Buffer；base64 形态由路由层解码后传入）。
  *
@@ -1651,7 +1649,7 @@ export async function importPluginZip(
   features: FeatureGetter,
   options: ImportOptions = {},
 ): Promise<ImportOutcome> {
-  if (importBusy) return importFail(409, 'busy');
+  if (importBusy || rescanBusy) return importFail(409, 'busy');
 
   const incomingSub = join(INCOMING_DIR, randomBytes(16).toString('hex'));
   importBusy = true;
@@ -1660,15 +1658,42 @@ export async function importPluginZip(
   let backupRel: string | null = null;
   let preservedEnabled = false;
   let targetDir = '';
+  const parkedDir = incomingSub + '.previous';
+  let parked = false;
+  let installed = false;
+  let candidate: Entry | null = null;
+  function rollback(status: number, error: string, detail: Record<string, unknown> = {}): ImportOutcome {
+    const id = importingId;
+    if (candidate) {
+      candidate.rt.clearRoutes();
+      const mod = candidate.mod;
+      if (mod?.onDisable) {
+        void Promise.resolve().then(() => mod.onDisable?.()).catch(err =>
+          writePluginLog(id, 'warn', '候选插件清理失败 ' + String(err)));
+      }
+    }
+    try {
+      if (installed) {
+        if (parked) renameSync(targetDir, incomingSub + '.rejected');
+        else quarantinePlugin(id, targetDir);
+      }
+      if (parked) renameSync(parkedDir, targetDir);
+      cleanupDir(incomingSub + '.rejected');
+      return importFail(status, error, { ...detail, rollback: 'complete', backup: backupRel });
+    } catch (err) {
+      console.error('[import] 回滚未完成', err);
+      return importFail(500, 'persist_failed', { ...detail, rollback: 'incomplete', backup: backupRel });
+    }
+  }
   try {
     // 闸 1：包体实读长度二次校验（Content-Length 预判在路由层）
     if (buf.length > ZIP_LIMITS.maxBytes) {
       return importFail(413, 'too_large', { reason: `包体超过 ${Math.round(ZIP_LIMITS.maxBytes / 1024 / 1024)} MB 上限` });
     }
 
-    let entries: ZipEntry[];
+    let zipEntries: ZipEntry[];
     try {
-      entries = readZipEntries(buf, ZIP_LIMITS);
+      zipEntries = readZipEntries(buf, ZIP_LIMITS);
     } catch (err) {
       if (err instanceof ZipError) {
         const status = err.code === 'too_large' ? 413 : 400;
@@ -1678,7 +1703,7 @@ export async function importPluginZip(
     }
 
     // 闸 3：布局判定（平铺 / 单层 <id>/ 包裹）
-    const files = entries.filter((e) => !e.isDirectory);
+    const files = zipEntries.filter((e) => !e.isDirectory);
     if (files.length === 0) {
       return importFail(400, 'bad_layout', { reason: '包内没有文件条目' });
     }
@@ -1735,6 +1760,8 @@ export async function importPluginZip(
 
     // 闸 4：同名已存在（loader 记录或磁盘目录）。不带 force 拒绝；带 force 先整份备份旧目录。
     const existingRec = loadPlugins().items.find((r) => r.id === id);
+    if (existingRec?.protected) return importFail(403, 'protected_plugin', { id });
+    importingId = id;
     const existingDir = join(PLUGINS_DIR, id);
     const existed = Boolean(existingRec) || existsSync(existingDir);
     const force = options.force === true;
@@ -1750,7 +1777,7 @@ export async function importPluginZip(
       const persisted = readPersistedState()?.plugins[id]?.enabled;
       preservedEnabled = typeof persisted === 'boolean' ? persisted : Boolean(existingRec?.enabled);
       mkdirSync(BACKUP_DIR, { recursive: true });
-      const stamp = backupStamp(new Date());
+      const stamp = backupStamp(new Date()) + '-' + randomBytes(5).toString('hex');
       backupDir = join(BACKUP_DIR, `${id}-${stamp}`);
       try {
         cpSync(existingDir, backupDir, { recursive: true });
@@ -1765,7 +1792,7 @@ export async function importPluginZip(
     mkdirSync(INCOMING_DIR, { recursive: true });
     mkdirSync(incomingSub, { recursive: true });
     try {
-      materializeEntries(entries, incomingSub, ZIP_LIMITS);
+      materializeEntries(zipEntries, incomingSub, ZIP_LIMITS);
     } catch (err) {
       cleanupDir(incomingSub);
       if (err instanceof ZipError) {
@@ -1783,68 +1810,56 @@ export async function importPluginZip(
 
     targetDir = join(PLUGINS_DIR, id);
     if (backupDir && existsSync(targetDir)) {
-      // 覆盖场景：备份已完成，先把旧目录移出让位；删除失败则中止，旧目录与备份均在。
-      try {
-        rmSync(targetDir, { recursive: true, force: true });
-      } catch (err) {
-        cleanupDir(incomingSub);
-        console.error(`[import] 覆盖前清理旧目录 plugins/${id} 失败: ${(err as Error).message || String(err)}`);
-        return importFail(500, 'persist_failed', { reason: '旧版本目录清理失败' });
-      }
+      // 原目录保留在同盘隐藏区，失败时用 rename 还原，独立备份不参与覆盖。
+      renameSync(targetDir, parkedDir);
+      parked = true;
     }
-    try {
-      renameSync(stagedDir, targetDir);
-    } catch (err) {
-      cleanupDir(incomingSub);
-      // 内部 fs 错误可能带绝对路径，仅落服务端日志，不回传前端。
-      console.error(`[import] rename 到 plugins/${id} 失败: ${(err as Error).message || String(err)}`);
-      return importFail(500, 'persist_failed', { reason: '目录落盘失败' });
-    }
+    renameSync(stagedDir, targetDir);
+    installed = true;
 
-    // 覆盖场景：失败先从备份整份还原；非覆盖场景照旧进隔离区。
-    const restoreOrQuarantine = (): void => {
-      if (backupDir) restoreFromBackup(targetDir, backupDir);
-      else quarantinePlugin(id, targetDir);
-    };
-
-    // 闸 6：过 loader 正式校验（schema / 依赖 / 静态路由冲突）
+    // 闸 6：实际安装路径上的 schema / 依赖 / 路由仍必须通过正式 loader。
     const fresh = loadPlugins();
     const rec = fresh.items.find((r) => r.id === id);
-    if (!rec) {
-      restoreOrQuarantine();
-      return importFail(400, 'manifest_invalid', { reason: 'loader 未收录该插件' });
-    }
-    // 路由冲突优先定性（loader 会把冲突文案也写进 problems，必须先于 schema 分支判定）
-    if (rec.status === 'conflict') {
-      restoreOrQuarantine();
-      return importFail(409, 'route_conflict', { conflict: rec.error, routes: rec.routes });
-    }
+    if (!rec) return rollback(400, 'manifest_invalid', { reason: 'loader 未收录该插件' });
+    if (rec.status === 'conflict') return rollback(409, 'route_conflict', { conflict: rec.error, routes: rec.routes });
     if (rec.problems.length > 0 || rec.status === 'broken' || rec.status === 'blocked') {
-      const issues = rec.problems.slice(0, 5);
-      restoreOrQuarantine();
-      return importFail(400, 'manifest_invalid', { issues });
+      return rollback(400, 'manifest_invalid', { issues: rec.problems.slice(0, 5) });
     }
 
-    // 启用态：覆盖场景保留原 enabled；新登记按 manifest.defaultEnabled（与 loader 现口径一致）。
-    const enabled = backupDir ? preservedEnabled : typeof m.defaultEnabled === 'boolean' ? m.defaultEnabled : false;
-    try {
-      await persistPluginEnabled(id, enabled);
-    } catch (err) {
-      console.error(`[import] 启用态落盘失败 ${id}: ${(err as Error).message || String(err)}`);
-      restoreOrQuarantine();
-      return importFail(500, 'persist_failed', { reason: '启用态落盘失败' });
-    }
-
+    const enabled = backupDir ? preservedEnabled : m.defaultEnabled === true;
+    const previous = entries.get(id);
+    const generation = previous?.generation;
     if (enabled) {
-      // 覆盖场景旧 runtime 条目已在表里，走 reload 清旧路由与模块缓存后重挂；新插件走 mount。
-      const mounted = backupDir
-        ? await reloadPlugin(id, features)
-        : await mountPlugin(id, features);
-      if (!mounted.ok) {
-        restoreOrQuarantine();
-        return importFail(400, 'manifest_invalid', { reason: '注册挂载失败', registerError: mounted.detail ? stripInternalPaths(mounted.detail) : null });
+      const rt = createRuntime({ record: rec, features }) as InternalRuntime;
+      candidate = { record: rec, rt, mod: null, meta: null, service: null, importMtime: null, registerError: null };
+      if (!await registerEntry(candidate, features, true)) {
+        return rollback(400, 'manifest_invalid', { reason: '注册挂载失败',
+          registerError: candidate.registerError ? stripInternalPaths(candidate.registerError) : null });
       }
+      if (previous !== entries.get(id) || generation !== previous?.generation) return rollback(409, 'busy');
+      const conflict = candidate.rt.routes.some(r => {
+        const owner = usedRoutes.get(r.method + ' ' + r.path);
+        return owner !== undefined && owner !== id;
+      });
+      if (conflict) return rollback(409, 'route_conflict');
     }
+    // 状态文件落盘至路由切换之间没有异步间隙。旧版直到这一刻仍可匹配。
+    try {
+      persistPluginEnabledSync(id, enabled);
+    } catch (error) {
+      console.error('[import] 启用态落盘失败', error);
+      return rollback(500, 'persist_failed', { reason: '启用态落盘失败' });
+    }
+    if (previous) unmountPlugin(id);
+    if (candidate) {
+      entries.set(id, candidate);
+      for (const r of candidate.rt.routes) usedRoutes.set(r.method + ' ' + r.path, id);
+    } else {
+      entries.delete(id);
+    }
+    if (parked) cleanupDir(parkedDir);
+    parked = installed = false;
+    candidate = null;
 
     const warnings: string[] = [];
     if (backupDir && backupRel) {
@@ -1865,9 +1880,9 @@ export async function importPluginZip(
   } catch (err) {
     console.error(`[import] 未预期异常: ${(err as Error).message || String(err)}`);
     cleanupDir(incomingSub);
-    if (backupDir) restoreFromBackup(targetDir, backupDir);
-    return importFail(500, 'persist_failed', { reason: '导入过程发生内部错误' });
+    return rollback(500, 'persist_failed', { reason: '导入过程发生内部错误' });
   } finally {
+    importingId = '';
     importBusy = false;
     // 兜底清理：成功路径 incomingSub 已被 rename 移走，此处无副作用；失败路径确保不留临时目录
     cleanupDir(incomingSub);
