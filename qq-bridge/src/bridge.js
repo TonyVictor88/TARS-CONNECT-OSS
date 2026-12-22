@@ -21963,7 +21963,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             saveSocialV2State();
           }
           // 用户消息先落库：命令的回复也要能和这条对上号。
-          appendDirectChatMessage(key, 'user', 'owner', text, { speaker: 'owner' });
+          const userMessage = appendDirectChatMessage(key, 'user', 'owner', text, { speaker: 'owner' });
+          const requestId = userMessage.id;
           if (text.startsWith('/')) {
             const slash = await runOwnerSlashCommand(key, text);
             if (slash.handled) {
@@ -21976,21 +21977,29 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           }
           if (!dshReady) {
             appendDirectChatMessage(key, 'system', 'SYS', 'DSH 未就绪，消息仅记录未投递');
-            sendJson({ ok: false, error: 'DSH 当前不可用，消息已记录但未投递', key }, 503);
+            sendJson({ ok: false, error: 'DSH 当前不可用，消息已记录但未投递', key, requestId, recorded: true, queued: false }, 503);
             return;
           }
+          let wake;
           try {
             // 喂给模型的仍是二代会话状态：snapshot / 令牌 / 情绪 / 唤醒都沿用 QQ 那条链。
             appendSocialV2Message(key, '你', text, text, false, true, null, [], null, [], null, '');
             noteMoodIncomingV2(key, { atSelf: true, directed: true, plain: text, isOwner: true });
-            scheduleWakeV2(key, 'direct_chat');
+            wake = scheduleWakeV2(key, 'direct_chat');
+            // 这是受理当时的调度回执，可按原消息 ID 查阅，不代表模型已回复。
+            userMessage.wake = wake;
+            if (!wake.queued) {
+              appendDirectChatMessage(key, 'system', 'SYS', '消息已记录，未安排唤醒。' + wake.hint);
+            } else {
+              saveDirectChatStore();
+            }
           } catch (error) {
             appendDirectChatMessage(key, 'system', 'SYS', `投递失败：${error?.message ?? error}`);
             sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
             return;
           }
           const payload = await buildDirectChatPayload(key);
-          sendJson({ ...payload, kind: 'chat', queued: true });
+          sendJson({ ...payload, kind: 'chat', requestId, recorded: true, queued: wake.queued, wake });
           return;
         }
         // ── 面板切模型 / 思考强度（不重启桥接，下一次 selectModel 生效）──────────
@@ -43347,7 +43356,7 @@ if (!lines.length) return '';
           setupSleepTimerV2(key);
         }
       };
-      if (result && result.ok === false) {
+      if (result && (result.ok === false || result.skipped)) {
         pendingWakeKeys.delete(key);
         disarmPendingWakeLease(key);
         delete st.activeSkillTrigger;
@@ -43901,11 +43910,18 @@ if (!lines.length) return '';
   }
 
   function scheduleWakeV2(key, reason, opts) {
-    if (cfg.socialV2?.enabled === false) return;
-    if (socialV2.paused) return;
+    const skipped = (reason, hint) => ({ queued: false, status: 'not_scheduled', reason, hint });
+    if (cfg.socialV2?.enabled === false) return skipped('disabled', '二代会话已关闭');
+    if (socialV2.paused) return skipped('paused', '二代会话已暂停');
+    if (reason === 'direct_chat') {
+      if (!isActiveRole()) return skipped('standby', '当前节点处于待机状态');
+      if (currentMode !== 'reserved2' && !isDshSuperagentMode(cfg)) {
+        return skipped('mode', '当前模式不支持面板唤醒，请核对 reserved2 或已配置的超级代理');
+      }
+    }
     if (!isSessionAllowedInCurrentMode(key)) {
       log(`[reserved2] 跳过计划唤醒 ${key}（${reason}）：会话已不在当前模式允许范围内`);
-      return;
+      return skipped('not_allowed', '当前会话未获授权');
     }
     // 🔴 W16（2026-11-22）：本函数对 opts 只有两种合法形态 —— **纯对象** 或 `undefined`。
     //   过去写的是 `opts || null`，8s 窗口后 `null` 被原样传给 sendWakePromptV2 →
@@ -43940,7 +43956,7 @@ if (!lines.length) return '';
         if (incomingOpts) st.pendingWakeOpts = { ...(st.pendingWakeOpts || {}), ...incomingOpts };
         log(`[reserved2] 合并窗口内升级唤醒原因 ${key}: ${cur} -> ${reason}`);
       }
-      return;
+      return { queued: true, status: 'merged', seq: st.lastUnreadSeq };
     }
     if (isConversationBusyV2(key, st, reason)) {
       if (!Array.isArray(st.pendingWakeReasons)) st.pendingWakeReasons = [];
@@ -43951,7 +43967,7 @@ if (!lines.length) return '';
         if (st.pendingWakeReasons.length > 20) st.pendingWakeReasons.splice(0, st.pendingWakeReasons.length - 20);
       }
       log(`[reserved2] 会话繁忙，暂存唤醒原因 ${key}（${reason}@seq${seq}，原因=${busyReasonV2(key, st)}）`);
-      return;
+      return { queued: true, status: 'waiting', seq };
     }
     cancelReplyCheckV2(key); // 真实唤醒已接管，取消普通回复检查，避免 30s 后再补一刀
     if (st.sleepTimer) {
@@ -43975,6 +43991,7 @@ if (!lines.length) return '';
     // 与其它 per-conversation 定时器保持一致：别让一个待唤醒定时器把进程钉住不退出。
     st.pendingWakeTimer.unref?.();
     log(`[reserved2] 计划唤醒 ${key}（${reason}），${Math.round(batchMs / 1000)}s 后发送`);
+    return { queued: true, status: 'scheduled', seq: st.lastUnreadSeq, delayMs: batchMs };
   }
 
   /**

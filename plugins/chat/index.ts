@@ -77,6 +77,7 @@ type ChatMessage = {
   role: 'user' | 'assistant' | 'system';
   speaker: 'owner' | 'vivian' | 'system-fact';
   channel: 'chat' | 'watch';
+  wake?: JsonObject;
   text: string;
   at: string | null;
 };
@@ -214,6 +215,7 @@ function normalizeMessages(raw: unknown, key: string = DEFAULT_KEY): ChatMessage
       role,
       speaker,
       channel,
+      ...(msg.wake && typeof msg.wake === 'object' ? { wake: asObject(msg.wake) } : {}),
       text,
       at: typeof msg.at === 'string' && msg.at !== '' ? msg.at : null,
     });
@@ -426,6 +428,7 @@ export default {
           ctx.json(res, sent.status >= 400 ? sent.status : 502, {
             ok: false,
             error: 'downstream_error',
+            ...(payload.recorded === true ? { recorded: true, requestId: optString(payload.requestId), queued: payload.queued === true } : {}),
             detail: typeof payload.error === 'string' ? payload.error : 'HTTP ' + String(sent.status),
             status: sent.status,
           });
@@ -437,6 +440,9 @@ export default {
           kind: typeof payload.kind === 'string' ? payload.kind : null,
           reply: typeof payload.reply === 'string' ? payload.reply : null,
           queued: payload.queued === true,
+          recorded: payload.recorded === true,
+          requestId: optString(payload.requestId) || null,
+          wake: payload.wake ? asObject(payload.wake) : null,
           sessionId: typeof payload.sessionId === 'string' && payload.sessionId !== '' ? payload.sessionId : null,
           key: chatKey,
           messages: normalizeMessages(payload.messages, chatKey),

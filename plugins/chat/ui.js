@@ -416,6 +416,7 @@ async function postChatWrite(ctx, opts) {
   return {
     ok: !!(res && res.ok),
     error: res && res.error ? res.error : null,
+    wake: data && data.wake,
     messages: data && Array.isArray(data.messages) ? data.messages : undefined,
     sessionId: data && typeof data.sessionId === 'string' ? data.sessionId : undefined,
   };
@@ -579,7 +580,7 @@ async function sendText(st, raw) {
     action: 'chat-reset',
     url: '/api/chat/send',
     body: payload,
-    buttonEl: sendBtn,
+    buttonEl: st.sendBtn,
     lockKey: 'chat:send',
     busyText: '发送中…',
   });
@@ -590,6 +591,7 @@ async function sendText(st, raw) {
       applyServerMessages(st, res.messages, res.sessionId);
     }
     await loadState(st);
+    if (res.wake && !res.wake.queued) setStatus(st, '已记录，未安排唤醒 · ' + (res.wake.hint || res.wake.reason));
     return;
   }
 
@@ -908,6 +910,7 @@ export default {
     st.watchHint = watchHint;
     st.attachBar = attachBar;
     st.input = input;
+    st.sendBtn = sendBtn;
     st.statusText = statusText;
     ensureStream(ui, st);
 
