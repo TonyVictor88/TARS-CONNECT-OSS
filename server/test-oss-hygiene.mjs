@@ -85,7 +85,7 @@ test('OSS-4: 开源与新手体验必备文件齐全', () => {
   }
 });
 
-test('OSS-5: applyExtractedDir 跳过受保护文件并支持 rollback 回滚', () => {
+test('OSS-5: applyExtractedDir 跳过受保护文件并支持 rollback 回滚', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-upd-test-'));
   const extDir = path.join(tmp, 'ext');
   const tgtDir = path.join(tmp, 'tgt');
@@ -115,7 +115,7 @@ test('OSS-5: applyExtractedDir 跳过受保护文件并支持 rollback 回滚', 
     assert.equal(rb.ok, true);
     assert.equal(fs.readFileSync(path.join(tgtDir, 'app.js'), 'utf8'), 'v1');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    await fs.promises.rm(tmp, { recursive: true, force: true });
   }
 });
 
@@ -202,6 +202,6 @@ test('OSS-9: upgradeFromRelease 按更新包清单校验大小与 SHA-256 并安
     assert.equal(okRes.toVersion, '0.2.2');
     assert.equal(fs.readFileSync(path.join(tgtDir, 'app.js'), 'utf8'), 'new-v022');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    await fs.promises.rm(tmp, { recursive: true, force: true });
   }
 });

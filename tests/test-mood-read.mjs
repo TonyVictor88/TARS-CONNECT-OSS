@@ -36,7 +36,7 @@ test.after(() => {
   if (prev === undefined) delete process.env.TARS_MEMORY_BASE_URL;
   else process.env.TARS_MEMORY_BASE_URL = prev;
   delete globalThis.__mood;
-  fs.rmSync(dir, { recursive: true, force: true });
+  return fs.promises.rm(dir, { recursive: true, force: true });
 });
 async function request(options = {}) {
   globalThis.__mood = { calls: 0, online: true, bridge, ...options };

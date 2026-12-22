@@ -9,7 +9,7 @@ import { GATE_KINDS, gateCheck, normalizeGate } from '../qq-bridge/src/action-ga
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-'));
 const config = path.join(dir, 'config.json');
-after(() => fs.rmSync(dir, { recursive: true, force: true }));
+after(() => fs.promises.rm(dir, { recursive: true, force: true }));
 // Exercise real route validation, persistence & gate decisions. The token layer is tested separately.
 const hooks = registerHooks({
   resolve(spec, ctx, next) {

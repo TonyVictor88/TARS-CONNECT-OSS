@@ -7,7 +7,7 @@ import { createSnapshotManager } from '../qq-bridge/src/memory-write-gate.mjs';
 
 test('TARS-039 rapid snapshots retain the latest two versions even with copied timestamps', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'snapshot-order-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   t.mock.timers.enable({ apis: ['Date'], now: 1700000000000 });
   const target = path.join(dir, 'active.json');
   const dest = path.join(dir, 'versions');

@@ -10,7 +10,7 @@ const now = Date.parse('2026-12-20T12:00:00Z');
 const old = '2026-01-01T12:00:00Z';
 function fixture(t, entries) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'self-compact-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   const storePath = path.join(dir, 'memory.json');
   if (entries) fs.writeFileSync(storePath, JSON.stringify({ entries }));
   return { storePath, now };

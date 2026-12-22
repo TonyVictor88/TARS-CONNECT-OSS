@@ -18,7 +18,7 @@ const { switchBrainRoute, readBrainRouteState, handleLmcFailureFallback } = api;
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-switch-'));
   globalThis.__stops = 0;
-  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); delete globalThis.__stops; });
+  t.after(() => { delete globalThis.__stops; return fs.promises.rm(dir, { recursive: true, force: true }); });
   const calls = [], handlers = {};
   const deps = {
     configFilePath: path.join(dir, 'config.json'),

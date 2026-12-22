@@ -22,7 +22,7 @@ export async function withImports(stubs, run) {
     hooks.deregister();
     if (temp) {
       delete globalThis.__fixturePluginsDir;
-      fs.rmSync(temp, { recursive: true, force: true });
+      await fs.promises.rm(temp, { recursive: true, force: true });
     }
   }
 }

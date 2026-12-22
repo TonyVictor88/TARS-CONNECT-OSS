@@ -7,7 +7,7 @@ import * as memory from '../qq-bridge/src/self-memory-store.mjs';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'self-recover-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   return path.join(dir, 'memory.json');
 }
 function write(storePath, text = 'initial preference') {

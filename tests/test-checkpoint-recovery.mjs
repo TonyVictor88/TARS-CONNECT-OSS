@@ -24,7 +24,7 @@ function fixture(t) {
     });
   const rt = build({ cfg: {}, handoffModule, checkpointModule, lanModule: { createLanWorkersCore: () => ({}) } });
   rt.checkpoint.stopIdleLoop();
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   const save = () => rt.checkpoint.runCheckpoint({ force: true, reason: 'manual' });
   const recover = () => rt.handoff.recoverManualLease({ confirm: true });
   return { ...rt, save, recover, STATE_DIR, role: () => role };

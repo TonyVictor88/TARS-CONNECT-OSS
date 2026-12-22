@@ -8,7 +8,7 @@ import { source, section, loadBlock } from './source-fixture.mjs';
 
 function prepare(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-scope-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   const storePath = path.join(dir, 'fixture.json');
   const entries = [{ scope: 'owner_private' }, { visibility: 'owner_private' }, { private: true }, { scope: 'public' }]
     .map((meta, i) => ({ ...meta, id: 'row' + i, text: 'fixture note ' + i, pinned: i !== 3 }));

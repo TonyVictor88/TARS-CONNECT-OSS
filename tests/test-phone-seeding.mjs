@@ -20,7 +20,7 @@ async function boot(lib, config = {}, ensure = ensureSeedProcedures) {
 
 test('TARS-049 seed a temporary library twice and protect edited and unreadable files', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-procedures-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   const library = createProcedureLibrary({ dir });
   assert.match(await boot(library), /新建 6/);
   assert.equal((await library.list()).length, 6);

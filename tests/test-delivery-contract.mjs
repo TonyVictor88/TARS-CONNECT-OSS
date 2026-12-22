@@ -12,7 +12,7 @@ test('TARS-009 assistant uses target version and receives no false update', asyn
   assert.doesNotMatch(doc, /--current\s+v?\d/);
   assert.match(doc, /updater\.mjs check .*--target \./);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-version-'));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
   fs.writeFileSync(path.join(tmp, 'package.json'), '{"version":"0.9.2"}');
   const result = await checkLatestRelease({
     repo: 'a/b', currentVersion: readCurrentVersion(tmp),

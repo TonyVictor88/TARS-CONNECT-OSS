@@ -8,7 +8,7 @@ import { createAndroidQq } from '../qq-bridge/src/android-qq.js';
 const input = { kind: 'private', id: 12, text: 'fixture' };
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'android-outbox-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'android-qq-outbox.json');
   const load = () => createAndroidQq({ cfg: { androidQq: { enabled: true } }, stateDir: dir });
   let offline = false;

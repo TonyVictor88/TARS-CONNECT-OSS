@@ -7,7 +7,7 @@ import { rotationFixture } from './social-state-fixture.mjs';
 
 function setup(t, count) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-rotation-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   return rotationFixture(dir, count);
 }
 

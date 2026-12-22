@@ -27,7 +27,7 @@ async function fixture(t) {
     delete globalThis.__fixturePluginsDir;
     delete globalThis.__seeCompanion;
     delete globalThis.__seeBridge;
-    fs.rmSync(dir, { recursive: true, force: true });
+    return fs.promises.rm(dir, { recursive: true, force: true });
   });
   return withImports({
     ...isolatedLoader,

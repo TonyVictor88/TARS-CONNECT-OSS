@@ -15,7 +15,7 @@ import { runDoctor } from '../scripts/doctor.mjs';
 
 test('OCR client rejects missing and disabled workers before trying to spawn', t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-'));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
   const scriptPath = path.join(tmp, 'absent.py');
   assert.equal(startSubtitleOcr({ scriptPath, enabled: false }).reason, 'disabled');
   assert.match(startSubtitleOcr({ scriptPath }).reason, /脚本不存在/);
@@ -109,7 +109,7 @@ test('TARS-010 pending frame identity, missing model, normal response and stoppe
 
 test('TARS-010 worker file presence is independent of Python and inference', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-audit-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
   const dir = path.join(root, 'qq-bridge');
   fs.mkdirSync(dir);
   const scriptPath = path.join(root, 'private-worker.py');

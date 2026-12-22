@@ -45,7 +45,7 @@ const identity = { service: 'tars-connect-rewrite', pid: 123, instanceId: 'fixtu
 async function simulate(t, reply, result = 'closed') {
   const { stopConsole } = await import('../scripts/stop-console.mjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-stop-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   const marker = path.join(dir, 'console-3211.json');
   if (reply) fs.writeFileSync(marker, JSON.stringify(identity));
   const calls = [];

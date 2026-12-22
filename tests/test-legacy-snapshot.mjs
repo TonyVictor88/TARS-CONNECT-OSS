@@ -12,7 +12,7 @@ import { source, section, loadBlock } from './source-fixture.mjs';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'legacy-snapshot-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
   const ROOT = path.join(root, 'bridge');
   const STATE_DIR = path.join(ROOT, 'state');
   const ARCHIVES_DIR = path.join(root, 'archives');

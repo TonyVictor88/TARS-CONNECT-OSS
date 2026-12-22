@@ -14,7 +14,7 @@ function setup(t, fetchImpl, local = false) {
   if (local) api.writeBrainRouteState({
     ...api.defaultBrainRouteRecord(), effective: 'local_lmc', desired: 'local_lmc', state: 'LOCAL_LMC_ACTIVE',
   }, deps);
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   const monitor = api.createBrainRouteMonitor(deps, assert.fail);
   t.after(() => monitor.dispose());
   const tick = async (ms) => { t.mock.timers.tick(ms); await drain(); };
@@ -24,7 +24,7 @@ function setup(t, fetchImpl, local = false) {
 test('TARS-033 production plugin GET returns within budget even while the first probe stalls', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-plugin-'));
   const routes = new Map();
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
   const plugin = await withImports({
     '/server/plugins/write-gate.ts': 'export const handleWrite=()=>{throw new Error("unexpected write")}',
     '/server/data/local/brain-route.ts': [

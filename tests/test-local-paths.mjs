@@ -8,7 +8,7 @@ import { registerHooks } from 'node:module';
 
 function fixture(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'TARS paths-'));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
   const root = path.join(tmp, '中文 应用');
   for (const f of ['package.json', 'server/data/local/runtime-paths.ts', 'server/data/local/paths.ts',
     'server/config.ts', 'server/routes/gate.ts', 'qq-bridge/src/action-gate.js']) {
