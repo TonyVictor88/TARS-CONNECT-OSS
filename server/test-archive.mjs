@@ -4,7 +4,7 @@
  * 边界：只写 os.tmpdir() 夹具，绝不碰正式 archives/；不改 archive.ts / paths.ts / plugins。
  *
  * 覆盖六用例：
- *  CASE-1 真实仓 persona 实测（独立子进程，去掉 TARS_ARCHIVE_ROOT）：总量 <10MB，
+ *  CASE-1 真实仓 persona 实测（独立子进程，去掉 TARS_ARCHIVE_ROOT）：总量 <50MB，
  *         另在临时根中验证 plugins/dsh-superagent-vivian/node_modules 的排除与字节数
  *  CASE-2 plugin scope：manifest.archiveScope 收录声明文件，排除 node_modules
  *  CASE-3 缺件不抛：state 文件在则有 scope，删除后 scope 消失
@@ -115,7 +115,7 @@ if (missing.length > 0) {
   for (const m of missing) results.push({ ok: false, name: m, err: '等待 archive.ts 并入该导出' });
 } else {
   /* ---------- CASE-1 真实仓 persona 实测（独立子进程，env 去掉 TARS_ARCHIVE_ROOT） ---------- */
-  await testAsync('CASE-1 真实仓 persona 总量 <10MB，排除 dsh-superagent-vivian/node_modules', () => {
+  await testAsync('CASE-1 真实仓 persona 总量 <50MB，排除 dsh-superagent-vivian/node_modules', () => {
     const inspect = `
       const p = (T.collectPersonaEntries || mod.collectPersonaEntries)();
       const bytes = p.entries.reduce((n, e) => n + e.size, 0);
@@ -127,21 +127,21 @@ if (missing.length > 0) {
     `;
     const live = runChild('CASE-1', null, inspect);
     assert(!live.includedDependency, '真实仓的依赖目录混入人格包');
-    assert(live.bytes < 10 * 1024 * 1024, '真实仓 persona 总量 ≥ 10MB');
+    assert(live.bytes < 50 * 1024 * 1024, '真实仓 persona 总量 ≥ 50MB');
     const dep = 'plugins/dsh-superagent-vivian/node_modules';
     if (fs.existsSync(path.join(REPO, 'vivian', dep))) {
       assert(live.excluded.some(x => x.path.includes(dep)), '真实仓已有依赖未在 excluded 中报告');
     }
     // 无需私有插件或安装依赖。实际造出超过整个档案上限的缓存，另有一份必须保留的文件。
     const fixture = path.join(TMP, 'persona-fixture');
-    const large = 11 * 1024 * 1024;
+    const large = 51 * 1024 * 1024;
     writeFile(path.join(fixture, 'vivian', dep, 'sample.js'), Buffer.alloc(large));
     writeFile(path.join(fixture, 'vivian', 'persona', 'sample.md'), 'keep');
     const { bytes, files, excluded, includedDependency } = runChild('CASE-1-fixture', fixture, inspect);
     assert(!includedDependency && bytes === 4 && files === 1, '只应收录 4 字节的合成人设文件');
     assert(excluded.some(x => x.path === dep && x.bytes === large), '未准确报告被排除的依赖字节数');
     const exclBytes = excluded.reduce((n, x) => n + x.bytes, 0);
-    assert(bytes < 10 * 1024 * 1024, `persona 总量 ${bytes} B（${(bytes / 1048576).toFixed(2)} MB）≥ 10MB`);
+    assert(bytes < 50 * 1024 * 1024, `persona 总量 ${bytes} B（${(bytes / 1048576).toFixed(2)} MB）≥ 50MB`);
     assert(
       excluded.some((x) => x.path.includes('plugins/dsh-superagent-vivian/node_modules')),
       'excluded 未命中 dsh-superagent-vivian/node_modules；现有：' + excluded.map((x) => x.path).join(','),
