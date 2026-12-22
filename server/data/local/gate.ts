@@ -3,6 +3,7 @@
  * 只做 GET 的数据源替换；写入仍走既有 server/routes/gate.ts，本模块只读 config.json。
  */
 import fs from 'node:fs';
+import { normalizeGate as normalizeBridgeGate } from '../../../qq-bridge/src/action-gate.js';
 import { BRIDGE_CONFIG, readPorts } from './paths.ts';
 import { bridgeApi, probePort } from './bridge-client.ts';
 
@@ -15,28 +16,20 @@ export type Gate = {
   allowExternalFile: boolean;
   allowMemoryWrite: boolean;
   allowPhone: boolean;
+  allowDesktop: boolean;
 };
 
-/** 与桥接 src/action-gate.js 口径逐字一致：enabled/lockAll 严格 true，细分项缺字段＝放行。 */
+/** GET 与执行端使用同一套缺省值，只返回配置字段。 */
 function normalizeGate(raw: unknown): Gate {
-  const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  return {
-    enabled: o.enabled === true,
-    lockAll: o.lockAll === true,
-    allowSend: o.allowSend !== false,
-    allowVoice: o.allowVoice !== false,
-    allowFileWrite: o.allowFileWrite !== false,
-    allowExternalFile: o.allowExternalFile !== false,
-    allowMemoryWrite: o.allowMemoryWrite !== false,
-    allowPhone: o.allowPhone !== false,
-  };
+  const { blocked, mode, ...gate } = normalizeBridgeGate(raw);
+  return gate;
 }
 
 /** 前端直接用这句人话，保证四种组合的说法一致。 */
 export function gateSummary(gate: Gate): string {
   if (!gate.enabled) return '闸没开：她能看、能想、能说、能写，和以前一样。';
-  if (gate.lockAll) return '完全限制中：她能看、能想、能对话，但发消息、发语音、写文件、外部文件、改记忆、动手机全部封死。';
-  if (gate.allowSend && gate.allowVoice && gate.allowFileWrite && gate.allowExternalFile && gate.allowMemoryWrite && gate.allowPhone) {
+  if (gate.lockAll) return '完全限制中：她能看、能想、能对话，但发消息、发语音、写文件、外部文件、改记忆、手机和桌面操作全部封死。';
+  if (gate.allowSend && gate.allowVoice && gate.allowFileWrite && gate.allowExternalFile && gate.allowMemoryWrite && gate.allowPhone && gate.allowDesktop) {
     return '闸开了但所有门都还开着：实际行为与关闸时一致。';
   }
   const cut: string[] = [];
@@ -46,6 +39,7 @@ export function gateSummary(gate: Gate): string {
   if (!gate.allowExternalFile) cut.push('看不了外部文件');
   if (!gate.allowMemoryWrite) cut.push('改不了记忆');
   if (!gate.allowPhone) cut.push('手机点不了、打不了字');
+  if (!gate.allowDesktop) cut.push('无法操控桌面');
   return `她还能看、能想、能对话，但${cut.join('、')}。`;
 }
 

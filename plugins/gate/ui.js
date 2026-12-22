@@ -4,7 +4,7 @@
  * 数据源：GET /api/gate（本机直读 qq-bridge/config.json 的 actionGate 为权威值，
  * 桥 3100 在线时读回在线值叠加；不再代理老面板 3110）。
  * 结构：actionGate.{enabled,lockAll,allowSend,allowVoice,allowFileWrite,
- * allowMemoryWrite,allowPhone}；bridge.{online,port,live,gateSupported}；summary 原文。
+ * allowExternalFile,allowMemoryWrite,allowPhone,allowDesktop}；bridge.{online,port,live,gateSupported}；summary 原文。
  *
  * 分组：
  *  总控  总闸 enabled / 全锁 lockAll
@@ -46,7 +46,8 @@ const ACTIONS = [
   { key: 'allowFileWrite', label: '写文件', onText: '放行', offText: '已封', isActionGate: true },
   { key: 'allowExternalFile', label: '外部文件', onText: '放行', offText: '已封', isActionGate: true },
   { key: 'allowMemoryWrite', label: '写记忆', onText: '放行', offText: '已封', isActionGate: true },
-  { key: 'allowPhone', label: '打电话', onText: '放行', offText: '已封', isActionGate: true },
+  { key: 'allowDesktop', label: '桌面操控', onText: '放行', offText: '已封', isActionGate: true },
+  { key: 'allowPhone', label: '手机操控', onText: '放行', offText: '已封', isActionGate: true },
 ];
 
 const ALL_GATES = CONTROLS.concat(ACTIONS);

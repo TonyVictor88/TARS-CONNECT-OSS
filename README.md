@@ -135,6 +135,8 @@ node .\scripts\updater.mjs rollback --backup .\.rollback\<时间戳> --target .
 - `actionGate.allowDesktop = false`（需在控制台手动放行）
 - `actionGate.allowPhone = false`
 - `actionGate.allowVoice = false`
+
+兼容提示：启用总闸时，桌面、手机、语音和外部文件只接受显式布尔值 `true` 放行。旧配置缺失这些字段时会保持关闭，请在控制台逐项核对。关闭总闸或整段配置缺失时仍沿用旧版的旁路语义，不应视作安全配置。
 - 群聊禁止调用 `desktop_control`，并默认拦截 `ctrl+alt+del`、`win+l`、`ctrl+shift+esc`。
 
 ---

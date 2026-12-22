@@ -16,16 +16,13 @@
 // 两条默认值原则：
 //   1. `enabled` 缺省/非法 ⇒ false。闸是**新增的**能力，默认必须完全不改变现状：
 //      老 config.json 里没有 actionGate 这一段的机器，行为与加闸之前一模一样。
-//   2. 细分开关缺省/非法 ⇒ 按 true（放行）。宁可不拦，也不要因为少写一个字段，
-//      把她正在做的事突然封死（缺字段误封的代价远大于多放一次）。
-// 只有**显式 false** 才算关。字符串 "false" / 0 / null 一律按「没关」处理：
-// 这个闸的价值在于「按下去就一定生效」，而不是「猜配置作者想写什么」——
-// 反过来（把 "no" 当关）会让一次手抖的配置变成静默封口，那更难排查。
+//   2. 启用时，桌面、手机、语音和外部文件仅在显式授权后放行（与公开模板一致）。
+//      发送、工作区写入与记忆写入保持旧版的缺省语义。
 //
 // 纯函数、零依赖、不碰 fs/网络：bridge.js 从执行处调用它，测试直接用 node 跑，
 // 不用起任何服务。
 
-/** 闸的六条腿：kind → 配置字段名。 */
+/** 动作映射：kind → 配置字段名。 */
 export const GATE_KINDS = Object.freeze({
   send: 'allowSend',
   voice: 'allowVoice',
@@ -53,11 +50,13 @@ const GATE_REASONS = Object.freeze({
  * 一键完全限制（lockAll=true）时的统一拒绝文案。
  * 它压过五条腿的细分开关，所以话术不能提某一个 allowXxx：五条腿一起封，原因只有一条。
  */
-const LOCK_ALL_REASON = '动作闸已完全限制（lockAll）：你现在能看能想、能对话，但所有动作都被封住（发消息、语音、写文件、外部文件、写记忆、手机）。管理员可在 TARS 面板解除。';
+const LOCK_ALL_REASON = '动作闸已完全限制（lockAll）：你现在能看能想、能对话，但所有动作都被封住（发消息、语音、写文件、外部文件、写记忆、手机、桌面）。管理员可在 TARS 面板解除。';
 
 const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
-/** 只有显式 false 才算关；其余（缺字段 / "false" / 0 / null）一律按 true 放行。 */
+export const EXPLICIT_CONSENT = Object.freeze(['allowDesktop', 'allowPhone', 'allowVoice', 'allowExternalFile']);
+
+/** 兼容旧版低风险开关。 */
 const flagOf = (v) => v !== false;
 
 /**
@@ -71,7 +70,7 @@ const flagOf = (v) => v !== false;
  * `mode` 是给面板看的归一结论（面板不该自己重算一遍五条腿，否则两边迟早对不上）：
  *   · 'off'     —— 闸没开（enabled !== true），此时 lockAll 即使为 true 也不生效；
  *   · 'all'     —— 完全限制：lockAll=true，五条腿全封；
- *   · 'partial' —— 逐项限制：至少一条腿是显式 false，其余放行；
+ *   · 'partial' —— 逐项限制：至少一项未放行，其余放行；
  *   · 'open'    —— 闸开着但一条腿都没关（等于没限制，面板可提示「闸开着但全放行」）。
  * 面板用 `mode === 'all'` 显示「完全限制」，用 `blocked`（被关掉的腿名数组）显示「逐项限制」。
  */
@@ -82,12 +81,12 @@ export function normalizeGate(raw) {
     enabled,
     lockAll: o.lockAll === true,
     allowSend: flagOf(o.allowSend),
-    allowVoice: flagOf(o.allowVoice),
+    allowVoice: o.allowVoice === true,
     allowFileWrite: flagOf(o.allowFileWrite),
-    allowExternalFile: flagOf(o.allowExternalFile),
+    allowExternalFile: o.allowExternalFile === true,
     allowMemoryWrite: flagOf(o.allowMemoryWrite),
-    allowPhone: flagOf(o.allowPhone),
-    allowDesktop: flagOf(o.allowDesktop),
+    allowPhone: o.allowPhone === true,
+    allowDesktop: o.allowDesktop === true,
   };
   // blocked 是**配置字段名**（allowSend…，与 gateCheck().flag 同一套词），不是 kind 名，
   // 面板拿它直接对着四个开关勾选，不必再做一次 kind↔flag 映射。

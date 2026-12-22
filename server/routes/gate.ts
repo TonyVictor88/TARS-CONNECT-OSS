@@ -7,8 +7,8 @@
  *  ① 同源门 → ② Content-Type: application/json → ③ 一次性绑定 token（pluginId='gate'，族 'gate'）
  *
  * 入参校验：
- *  - body 只接受 7 个布尔键：enabled / lockAll / allowSend / allowVoice /
- *    allowFileWrite / allowMemoryWrite / allowPhone；
+ *  - body 只接受 9 个布尔键：enabled / lockAll / allowSend / allowVoice /
+ *    allowFileWrite / allowExternalFile / allowMemoryWrite / allowPhone / allowDesktop；
  *  - 白名单外字段 → 400 invalid_field（响应带 field）；
  *  - 非布尔值     → 400 invalid_type（响应带 field）；
  *  - 空 body {}   → 400 bad_request。
@@ -16,7 +16,7 @@
  * 落盘顺序（安全第一，缺一步不上）：
  *  ① 严格读基线：损坏 / 缺字段 → 500 config_corrupt，绝不覆盖；
  *  ② 先备份 config.json.bak-<yyyymmdd-hhmmss>（同目录）；备份失败整个操作中止；
- *  ③ 深合并 patch 到内存对象（只动 socialV2.actionGate 的七个键）；
+ *  ③ 深合并 patch 到内存对象（只动 socialV2.actionGate 的已知键）；
  *  ④ 临时文件 config.json.tmp-<pid>-<hex> → fsync → rename 原子替换；
  *  ⑤ 重新读盘逐字段比对；不一致 → 500 readback_mismatch，并把备份恢复回去；
  *  ⑥ 桥在线且提供 REST 时 POST /api/socialV2/config 热同步；失败 / 离线一律
@@ -32,6 +32,7 @@ import { readFile, rename, copyFile, rm } from 'node:fs/promises';
 import { openSync, fsyncSync, closeSync, writeSync, readFileSync, existsSync } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { EXPLICIT_CONSENT } from '../../qq-bridge/src/action-gate.js';
 import { BRIDGE_CONFIG } from '../config.ts';
 import { probeTcp } from '../probe.ts';
 import { handleWrite } from '../plugins/write-gate.ts';
@@ -51,6 +52,7 @@ const GATE_KEYS = [
   'allowExternalFile',
   'allowMemoryWrite',
   'allowPhone',
+  'allowDesktop',
 ] as const;
 
 type GateKey = (typeof GATE_KEYS)[number];
@@ -132,8 +134,8 @@ async function readBaseline(): Promise<Baseline | null> {
   const gate = {} as GateMap;
   for (const key of GATE_KEYS) {
     const v = actionGate[key];
-    if (key === 'allowExternalFile' && v === undefined) {
-      gate[key] = true;
+    if (EXPLICIT_CONSENT.includes(key) && v === undefined) {
+      gate[key] = false;
       continue;
     }
     if (typeof v !== 'boolean') return null;
@@ -196,7 +198,9 @@ async function syncToBridge(nextGate: GateMap, obj: Record<string, unknown>): Pr
   } catch {
     return false;
   }
-  return !(isPlainObject(data) && data.ok === false);
+  if (!isPlainObject(data) || data.ok !== true || !isPlainObject(data.config)) return false;
+  const live = readbackGate({ socialV2: data.config });
+  return live !== null && GATE_KEYS.every(key => live[key] === nextGate[key]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -215,7 +219,7 @@ type PersistResult =
   | { ok: true; value: PersistOk }
   | { ok: false; status: number; error: string; field?: string };
 
-/** 从读回对象里取七个闸键；缺键 / 类型不符返回 null。 */
+/** 从读回对象里取全部闸键；缺键 / 类型不符返回 null。 */
 function readbackGate(obj: unknown): GateMap | null {
   if (!isPlainObject(obj)) return null;
   const socialV2 = obj.socialV2;
@@ -246,7 +250,7 @@ async function persistGate(patch: Partial<Record<GateKey, boolean>>): Promise<Pe
   }
 
   // ② 先备份：备份失败整个操作中止，原文件不动。
-  const backup = join(dirname(BRIDGE_CONFIG), `${basename(BRIDGE_CONFIG)}.bak-${stampLocal()}`);
+  const backup = join(dirname(BRIDGE_CONFIG), `${basename(BRIDGE_CONFIG)}.bak-${stampLocal()}-${randomBytes(4).toString('hex')}`);
   try {
     await copyFile(BRIDGE_CONFIG, backup);
   } catch {
@@ -259,7 +263,7 @@ async function persistGate(patch: Partial<Record<GateKey, boolean>>): Promise<Pe
   if (!isPlainObject(socialV2)) {
     return { ok: false, status: 500, error: 'config_corrupt' };
   }
-  socialV2.actionGate = next;
+  socialV2.actionGate = { ...(socialV2.actionGate as Record<string, unknown>), ...next };
 
   const outText = JSON.stringify(outObj, null, 2);
   JSON.parse(outText); // 序列化产物回解析校验
@@ -308,7 +312,7 @@ async function persistGate(patch: Partial<Record<GateKey, boolean>>): Promise<Pe
   }
 
   const mismatch =
-    readback === null || GATE_KEYS.some((k) => readback[k] !== next[k]);
+    readback === null || GATE_KEYS.some((k) => readback?.[k] !== next[k]);
 
   if (mismatch) {
     try {

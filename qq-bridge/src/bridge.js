@@ -126,7 +126,7 @@ import * as roleGroups from './core/role-groups.mjs';
 import * as sessionReplyRouter from './core/session-reply-router.mjs';
 import { readDocument } from './doc-reader.mjs';
 // 动作闸（TASS 三期）：断手不断脑。判定逻辑抽在纯模块里，好脱开服务单测。
-import { gateCheck, gateLogLine } from './action-gate.js';
+import { GATE_KINDS, gateCheck, gateLogLine, normalizeGate } from './action-gate.js';
 // 手机能力（MuMu/Android）：看屏 / 点按 / 打字 / 开 App。所有 adb 交互都在那个模块里，
 // 桥接只做三件事：过动作闸、扣看屏配额、把结果原样回给模型。
 import {
@@ -12407,12 +12407,13 @@ var beh = { at:0, busy:false, done:false, need:false, gerr:'', sup:false, cfg:nu
             shadow:null, gmsg:'', gbad:false, write:false,
             mood:null, mkey:'', mkeys:[], msig:'', mmsg:'', mbad:false };
 var GATE_LABELS = {
-  lockAll: '完全限制（六条腿一起封）',
+  lockAll: '完全限制（全部动作）',
   allowSend: '允许发消息',
   allowVoice: '允许发语音',
   allowFileWrite: '允许写文件',
   allowExternalFile: '允许外部文件',
   allowMemoryWrite: '允许写记忆',
+  allowDesktop: '允许操作桌面',
   allowPhone: '允许操作手机'
 };
 // 文案与颜色按字段的**极性**分开：allowXxx=true 才是「放行」，lockAll=true 反而是「全封」。
@@ -12424,6 +12425,7 @@ var GATE_UI = {
   allowFileWrite: { t: ['放行', '已封'], c: ['on', 'off'] },
   allowExternalFile: { t: ['放行', '已封'], c: ['on', 'off'] },
   allowMemoryWrite: { t: ['放行', '已封'], c: ['on', 'off'] },
+  allowDesktop: { t: ['放行', '已封'], c: ['on', 'off'] },
   allowPhone: { t: ['放行', '已封'], c: ['on', 'off'] }
 };
 
@@ -22472,18 +22474,17 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               }
             }
           }
-          // actionGate（动作闸）：只有严格布尔才算数。非法/缺失的细分项按「不封」处理
-          // （current 里显式 false 才保留 false）—— 与 action-gate.js 的运行时口径一致，
-          // 否则控制台存一次就可能把「缺字段」洗成 false，把她静默封口。
-          // lockAll（一键完全限制）同理但方向相反：只有严格 true 才算真，缺字段/字符串一律 false ——
-          // 漏写一个字段的处理「不能」是封，但 lockAll 漏写必须等于「没锁」。
+          // actionGate（动作闸）：按执行端同一套规则归一化。
+          // 高权限缺省关闭，其余开关沿用历史语义。拒绝无效值，避免误改原有授权。
           if (body.actionGate && typeof body.actionGate === 'object' && !Array.isArray(body.actionGate)) {
-            merged.actionGate = { ...(current.actionGate ?? {}), ...body.actionGate };
-            merged.actionGate.enabled = merged.actionGate.enabled === true;
-            merged.actionGate.lockAll = merged.actionGate.lockAll === true;
-            for (const k of ['allowSend', 'allowVoice', 'allowFileWrite', 'allowExternalFile', 'allowMemoryWrite', 'allowPhone', 'allowDesktop']) {
-              if (typeof merged.actionGate[k] !== 'boolean') merged.actionGate[k] = current.actionGate?.[k] !== false;
+            const keys = ['enabled', 'lockAll', ...Object.values(GATE_KINDS)];
+            if (keys.some(k => Object.hasOwn(body.actionGate, k) && typeof body.actionGate[k] !== 'boolean')) {
+              sendJson({ ok: false, error: 'invalid_action_gate' }, 400);
+              return;
             }
+            merged.actionGate = { ...(current.actionGate ?? {}), ...body.actionGate };
+            const gate = normalizeGate(merged.actionGate);
+            for (const key of keys) merged.actionGate[key] = gate[key];
           }
           // feedback：数值/布尔归一化
           if (body.feedback && typeof body.feedback === 'object') {
