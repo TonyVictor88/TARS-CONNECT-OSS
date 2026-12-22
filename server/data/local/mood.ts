@@ -514,7 +514,7 @@ export function sanitizeInnerStatePolicy(raw: unknown): InnerStatePolicy {
   };
 }
 
-/** 房间键脱敏：group:751537649 → 群 · ****7649；private:100000000 → 私聊 · ****4763。 */
+/** 房间键脱敏：group:751537649 → 群 · ****7649；private:100000000 → 私聊 · ****0000。 */
 export function maskRoomKey(key: unknown): string {
   const k = typeof key === 'string' ? key.trim() : '';
   if (!k) return '房间 · ****';
