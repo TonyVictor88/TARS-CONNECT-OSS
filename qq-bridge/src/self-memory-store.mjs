@@ -113,6 +113,14 @@ function visibilityFields(entry) {
   };
 }
 
+function scoreFields(raw) {
+  const fields = {};
+  for (const key of ['importance', 'hitCount', 'lastAccessAt', 'createdAt']) {
+    if (typeof raw[key] === 'number' || typeof raw[key] === 'string') fields[key] = raw[key];
+  }
+  return fields;
+}
+
 function ownerPrivate(entry) {
   return entry.scope === 'owner_private' || entry.visibility === 'owner_private' || entry.private === true;
 }
@@ -125,6 +133,7 @@ function normalizeEntry(raw) {
   if (!id && !text) return null;
   return {
     ...visibilityFields(raw),
+    ...scoreFields(raw),
     id: id || generateId(),
     category: String(raw.category ?? 'general'),
     text,
@@ -434,6 +443,7 @@ export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, st
     const old = store.entries[existingIdx];
     entry = {
       ...visibilityFields(old),
+      ...scoreFields(old),
       id: old.id,
       category: category ? String(category) : old.category,
       text: cleanText,
@@ -853,8 +863,18 @@ export function compactSelfMemory({
   maxActive = 80,
 } = {}) {
   const target = resolveStorePath(storePath);
-  const store = readStore(target);
+  const store = readStoreStrict(target);
+  let archiveClass;
   const res = applyMemoryDecayAndSummarize(store.entries, {
+    // 480 chars fit seven 60-char snippets plus separators. Defer the rest,
+    // including any other visibility class, to a later compaction.
+    maxChanges: Math.floor(480 / (60 + 3)),
+    canArchive(entry) {
+      if (!entry.text.trim()) return false;
+      const identity = JSON.stringify(visibilityFields(entry));
+      archiveClass ??= identity;
+      return archiveClass === identity;
+    },
     now,
     halfLifeDays,
     forgetThreshold,
@@ -862,7 +882,13 @@ export function compactSelfMemory({
     maxActive,
   });
   const nextEntries = [...res.retained];
-  if (res.summaryEntry) nextEntries.push(res.summaryEntry);
+  if (res.summaryEntry) {
+    Object.assign(res.summaryEntry, visibilityFields(res.archived[0]));
+    const base = res.summaryEntry.id;
+    const ids = new Set(store.entries.map(e => e.id));
+    for (let n = 2; ids.has(res.summaryEntry.id); n++) res.summaryEntry.id = `${base}-${n}`;
+    nextEntries.push(res.summaryEntry);
+  }
   if (!nextEntries.some((e) => e.id === SEED_ENTRY.id)) nextEntries.unshift(cloneSeed());
 
   const changed = res.archived.length > 0 || res.dropped.length > 0;

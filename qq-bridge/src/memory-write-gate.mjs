@@ -191,6 +191,8 @@ export function applyMemoryDecayAndSummarize(entries = [], {
   hardExpireDays = 45,
   maxActive = 80,
   maxSummaryChars = 480,
+  maxChanges = Infinity,
+  canArchive = () => true,
 } = {}) {
   const list = Array.isArray(entries) ? entries.filter((e) => e && typeof e === 'object') : [];
   const scored = list.map((e) => {
@@ -214,20 +216,24 @@ export function applyMemoryDecayAndSummarize(entries = [], {
 
   for (let i = 0; i < nonPinned.length; i += 1) {
     const item = nonPinned[i];
+    if (toArchive.length + dropped.length >= maxChanges) {
+      retained.push(item.entry);
+      continue;
+    }
     const importance = Number.isFinite(Number(item.entry.importance)) ? Number(item.entry.importance) : 0.5;
     const hits = Math.max(0, Number(item.entry.hitCount) || 0);
     if (item.score < forgetThreshold) {
       if (importance < 0.3 && hits === 0 && item.ageDays >= hardExpireDays) {
         dropped.push(item.entry);
       } else {
-        toArchive.push(item.entry);
+        (canArchive(item.entry) ? toArchive : retained).push(item.entry);
       }
       continue;
     }
     if (i < roomForNonPinned) {
       retained.push(item.entry);
     } else {
-      toArchive.push(item.entry);
+      (canArchive(item.entry) ? toArchive : retained).push(item.entry);
     }
   }
 

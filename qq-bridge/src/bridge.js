@@ -18187,14 +18187,18 @@ async function main() {
       let reflectText = nightReflectPromptWithHint(NIGHT_REFLECT_PROMPT);
       try {
         const healthReport = runMemoryHealthCheck({ apply: true, source: 'night-reflect', now: nowMs });
-        const compactRes = compactSelfMemory({ apply: true, now: nowMs });
-        if (compactRes?.changed) {
-          log(`[memory-decay] 流式记忆总结与遗忘已执行：保留 ${compactRes.stats.retained} / 归档 ${compactRes.stats.archived} / 淘汰 ${compactRes.stats.dropped}`);
-        }
         const appendix = formatMemoryHealthReviewAppendix(healthReport);
         if (appendix) reflectText = `${reflectText}\n\n${appendix}`;
       } catch (error) {
         log(`[memory-health] 夜间反思体检失败（不影响反思主流程）：${error?.message ?? error}`);
+      }
+      try {
+        const compactRes = compactSelfMemory({ apply: true, now: nowMs });
+        if (compactRes?.changed) {
+          log(`[memory-decay] 流式记忆总结与遗忘已执行：保留 ${compactRes.stats.retained} / 归档 ${compactRes.stats.archived} / 淘汰 ${compactRes.stats.dropped}`);
+        }
+      } catch (error) {
+        log(`[memory-decay] 整理失败，保留体检结果：${error?.message ?? error}`);
       }
       const payload = {
         seq: nightReflectSeq(date),
@@ -18838,6 +18842,7 @@ async function main() {
       try {
         selfMemory = auditAndCleanSelfMemory({ apply, ownerQQ: String(cfg.ownerQQ ?? '').trim(), now });
       } catch (error) {
+        selfMemory.ok = false;
         log(`[memory-health] 自记忆体检异常：${error?.message ?? error}`);
       }
     }
@@ -18873,6 +18878,7 @@ async function main() {
           suspicious: slangRes.suspicious
         };
       } catch (error) {
+        slang.ok = false;
         log(`[memory-health] 黑话库体检异常：${error?.message ?? error}`);
       }
     }
@@ -18898,9 +18904,12 @@ async function main() {
       digestParts.push(`待确认可疑项（展示前 ${topLines.length}/${suspiciousItems.length} 条）：\n${topLines.join('\n')}`);
     }
 
+    const incomplete = [!selfMemory.ok && 'selfMemory', !slang.ok && 'slang'].filter(Boolean);
+    if (incomplete.length) digestParts.unshift(`未完成体检：${incomplete.join('、')}`);
     const prev = readLastMemoryHealthReport();
     const report = {
-      ok: true,
+      ok: incomplete.length === 0,
+      incomplete,
       checkedAt: new Date(now).toISOString(),
       checkedAtMs: now,
       lastAutoRunAt: apply ? now : (Number(prev?.lastAutoRunAt) || 0),
@@ -18940,13 +18949,14 @@ async function main() {
     const lines = [
       `【记忆体检摘要】本次自动清理了 ${s.totalAutoCleaned} 条重复/脏数据（轻量记忆 ${s.lightweight.autoCleanedCount}、自记忆 ${s.selfMemory.autoCleanedCount}、黑话 ${s.slang.autoCleanedCount}），格式修复 ${s.totalRepaired} 条，检出 ${s.totalSuspicious} 条待确认可疑项（清理前已留底快照，未静默清空可疑项）。`
     ];
+    if (report.incomplete?.length) lines.unshift(`未完成体检：${report.incomplete.join('、')}`);
     if (Array.isArray(report.suspicious) && report.suspicious.length > 0) {
       lines.push('请顺手确认以下可疑条目，核实无误后按需调用 qq_memory_remove / qq_self_memory_remove 清理，也可调 qq_memory_audit(action="last_report") 看完整清单：');
       for (const item of report.suspicious.slice(0, 5)) {
         const loc = item.roomKey ? `${item.roomKey}${item.target ? `/${item.target}` : ''}` : (item.id || item.store);
         lines.push(`- [${item.store}:${loc}] ${(item.reasons || []).join(', ')}：${String(item.content || item.text || '').slice(0, 60)}`);
       }
-    } else {
+    } else if (!report.incomplete?.length) {
       lines.push('当前未检出串人、带偏或黑话污染可疑项；复盘摘要里提一句本次清理结果即可。');
     }
     return lines.join('\n');
