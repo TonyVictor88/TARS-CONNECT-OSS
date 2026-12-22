@@ -41159,8 +41159,9 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     return lines.join('\n');
   }
 
-  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], link = null, forwardPreview = '') {
+  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], link = null, forwardPreview = '', sourceAccountId = '') {
     const st = getSocialV2State(key);
+    if (alreadyReceivedV2(st, messageId, sourceAccountId)) return false;
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
     const unreadLimit = unreadLimitV2();
     // 存储层的归一化**不能只留 kind/file/url/faceId**：reserved2 的图片/表情工具
@@ -41240,6 +41241,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     const msg = {
       seq: (st.lastUnreadSeq || 0) + 1,
       messageId: messageId != null ? String(messageId) : null,
+      ...(sourceAccountId ? { sourceAccountId } : {}),
       sender,
       userId: userId != null ? String(userId) : null,
       text: cardLink ? cardText(textContent) : truncateText(String(textContent), 200),
@@ -41301,6 +41303,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     saveSocialV2State();
     void publishSuperagentEvent(key, msg).catch((err) =>
       console.warn('[spine] superagent publish degraded:', err?.message ?? err));
+    return true;
   }
 
   // 二代拍一拍事件写入最近/未读消息流，让 AI 能看到“谁拍了拍谁/拍了拍我”。
@@ -44111,6 +44114,45 @@ if (!lines.length) return '';
       log(`忽略未授权会话 ${key}（当前模式 ${currentMode}，来自 ${event.user_id}）`);
       return;
     }
+    if (currentMode !== 'reserved2') return processIncoming(kind, id, event, cfg, key);
+    const account = String(event.self_id ?? '');
+    const messageId = stableIncomingIdV2(event.message_id ?? event.msg_id);
+    const lane = JSON.stringify([account, key]);
+    const token = messageId && JSON.stringify([account, key, messageId]);
+    if (token && pendingIncomingV2.has(token)) return pendingIncomingV2.get(token);
+    if (alreadyReceivedV2(getSocialV2State(key), messageId, account)) return;
+
+    // 媒体解析并行，只在追加时等前一条。即使中间某条失败也不能越过更早的进线。
+    const prior = incomingTailV2.get(lane);
+    const task = Promise.resolve().then(() => processIncoming(kind, id, event, cfg, key, prior));
+    const tail = Promise.all([prior, task.catch(() => undefined)]).then(() => undefined);
+    incomingTailV2.set(lane, tail);
+    void tail.then(() => { if (incomingTailV2.get(lane) === tail) incomingTailV2.delete(lane); });
+    // 极端并发下仍由追加层按最近记录去重，不无限增长 ID 索引。
+    if (token && pendingIncomingV2.size < 4096) pendingIncomingV2.set(token, task);
+    try { return await task; }
+    finally { if (pendingIncomingV2.get(token) === task) pendingIncomingV2.delete(token); }
+  }
+
+  const incomingTailV2 = new Map();
+  const pendingIncomingV2 = new Map();
+
+  function stableIncomingIdV2(value) {
+    if (typeof value !== 'string' && typeof value !== 'number') return '';
+    const id = String(value).trim();
+    return id === '0' || id === '-1' ? '' : id;
+  }
+
+  function alreadyReceivedV2(st, rawId, account) {
+    const id = stableIncomingIdV2(rawId);
+    if (!id) return false;
+    const recent = m => !m?.isSelf && String(m?.sourceAccountId ?? '') === account &&
+      String(m?.messageId ?? '') === id && Date.now() - Number(m.time) < 10 * 60_000;
+    return st.recentMessages.some(recent) || st.unread.some(recent);
+  }
+
+  async function processIncoming(kind, id, event, cfg, key, prior) {
+    if (!isActiveRole() || !modeAllowed(key, kind, id, cfg, currentMode)) return;
     const resolveAtName = async (qq) => {
       // 只有群聊才需要把 @QQ号 解析成群名片/昵称；私聊没有群成员概念
       if (kind !== 'group') return null;
@@ -44170,7 +44212,7 @@ if (!lines.length) return '';
     // 引用对象是机器人自己时，视为直接对 AI 说（即使当前文字没有 @/关键词）。
     // 因此必须先解析 quoteTargetIsSelf 再做空文本过滤，避免“只引用不附文”被漏掉。
     const quoteTargetIsSelf = await isQuoteTargetSelf(event.message ?? [], kind, id, event.self_id);
-    if (!isSessionAllowedInCurrentMode(key)) return;
+    if (!isActiveRole() || !isSessionAllowedInCurrentMode(key)) return;
     if (!plainContent && !quoteTargetIsSelf) return;
     const isOwner = String(event.user_id) === String(cfg.ownerQQ ?? '');
     // W12（真·协作式真人打断）：真人这条消息一到，就把同会话里正在跑的低优自主轮作废。
@@ -44245,9 +44287,14 @@ if (!lines.length) return '';
         env: process.env,
         gear: currentAwarenessGear,
       });
+      if (prior) await prior;
+      if (!isActiveRole() || currentMode !== 'reserved2' || !modeAllowed(key, kind, id, cfg, currentMode)
+          || !isSessionAllowedInCurrentMode(key)) return;
       // 进线前先快照是否处于服务端收尾观察窗口（appendSocialV2Message 会清掉旧观察窗口）
       const preSleepObsActive = isInPreSleepObservationV2(getSocialV2State(key));
-      appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, extractForwardIds(event.message ?? []), linkCard, forwardPreview);
+      if (!appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner,
+        event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null,
+        extractForwardIds(event.message ?? []), linkCard, forwardPreview, String(event.self_id ?? ''))) return;
       // W96：入站判定处也留一次（与 append 内的记录幂等，只推进主人时间戳）。
       if (isPresenceBusEnabled()) recordOwnerPresence(socialV2.ownerPresence, { key, at: Date.now(), isOwner, kind: 'message' });
       // 情绪滚动条：所有会话（private:* / group:*）的互动都推动情绪。
