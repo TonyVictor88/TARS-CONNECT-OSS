@@ -271,6 +271,7 @@ function seePreviewTargetKey(effCfg, maxWidth) {
   const w = effCfg && typeof effCfg.window === 'object' && effCfg.window !== null ? effCfg.window : {};
   return [
     'local',
+    String(effCfg?.monitorIndex ?? 0),
     String(effCfg?.crop ?? ''),
     String(effCfg?.region ?? ''),
     w.enabled === true ? 'win' : 'screen',
@@ -372,6 +373,7 @@ async function grabSeePreviewShot(effCfg, maxWidth) {
     const liveHit = getLivePreviewLatestFrame({
       targetKind: effCfg?.window?.enabled === true && Number(effCfg?.window?.hwnd) > 0 ? 'window' : 'monitor',
       hwnd: effCfg?.window?.hwnd,
+      monitorIndex: effCfg?.monitorIndex,
       crop: effCfg?.crop,
       maxWidth
     }, { maxAgeMs: 1500 });
@@ -381,6 +383,7 @@ async function grabSeePreviewShot(effCfg, maxWidth) {
         buffer: liveHit.buf,
         contentType: liveHit.mime || 'image/jpeg',
         cache: 'stream-hit',
+        target: liveHit.target,
         captureMs: liveHit.ageMs
       };
     }
@@ -24593,7 +24596,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               hwnd: url.searchParams.get('hwnd')
             });
             if (!shotTarget.ok) { sendJson({ ok: false, error: shotTarget.error }, 400); return; }
-            const effShotCfg = shotTarget.cfg;
+            const effShotCfg = { ...shotTarget.cfg, monitorIndex: shotTarget.target?.monitorIndex ?? 0 };
             log(`[see/shot] 分支=live source=${src.id}（${src.kind}）· ${seeRegionText(effShotCfg)}`);
             // W222-A：只有显式 ?preview=1 才带预览参数（单飞 + 600ms 热缓存 + ≤maxWidth 缩放）。
             // 不带 preview 时必须传 null —— 老路径（原分辨率、原返回头、无缓存）一字不改。
@@ -24622,6 +24625,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               'X-Content-Type-Options': 'nosniff',
               'Cache-Control': 'no-store',
               // W222-A：仅预览响应追加诊断头（hit / coalesced / miss）；老路径 one.cache 恒为 undefined ⇒ 头一字不增。
+              ...(one.target?.key ? { 'X-See-Stream-Target': one.target.key } : {}),
               ...(one.cache ? { 'X-See-Cache': String(one.cache), 'X-See-Capture-Ms': String(one.captureMs ?? '') } : {})
             });
             res.end(one.buffer);
