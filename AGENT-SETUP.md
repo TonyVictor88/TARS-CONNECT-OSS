@@ -9,7 +9,7 @@
 - 在含 package.json 和本文件的根目录运行 node -v，要求 Node.js 24 或以上。记录 package.json 版本、工作目录和已有运行文件，只汇报文件是否存在。
 - 确认我需要控制台、普通文本聊天、QQ 还是 Android。问清机器人名称、说话习惯、主脑来源和允许范围。仅检查控制台时不要索取 QQ 账号或模型密钥。
 - 先运行 node scripts/doctor.mjs --json --source --offline。聊天加 --bridge，QQ 加 --qq，手机包加 --android。--source 只检查发行内容，不能判断用户配置和已安装依赖。
-- 缺 tools/verify/plugin-rules.json 时控制台不能加载。桥需要 qq-bridge/scripts/patch-snowluma-sdk.mjs 和 qq-bridge/src/core/document-store.mjs（已随仓内置 MIT 净室实现）。手机还需 SPEC.md 和布局核对。缺件请向维护者索取版本与来源。不要生成空规则、改保护清单、跳过 postinstall 或猜测补丁。可继续准备无关配置，受影响的能力不能报成功。
+- 控制台插件规则已内置 `server/plugins/plugin-rules.json`（若本地存在 `tools/verify/plugin-rules.json` 则优先读取它）；bridge 需要 `qq-bridge/scripts/patch-snowluma-sdk.mjs` 和 `qq-bridge/src/core/document-store.mjs`（均已随仓内置）。首次从 `v0.2.2` 升级且使用了 `user-data/update-policy.json` 时，请从另行解压并校验的新版目录运行 `scripts/updater.mjs` 并指定 `--target` 为旧目录。手机还需 `SPEC.md` 和布局核对。缺件请向维护者索取版本与来源。不要生成空规则、改保护清单、跳过 postinstall 或猜测补丁。
 
 2. 初始化与保留已有内容
 - 阅读 docs/templates-and-contracts.md。先预览将创建的文件。Windows 下执行 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1。已有配置、人设必须保留，合并前先备份并展示不含敏感值的增量。

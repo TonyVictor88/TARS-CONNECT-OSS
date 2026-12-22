@@ -148,13 +148,20 @@ export async function runDoctor({
   try { pkg = objectFile(file('package.json')); } catch { /* check below */ }
   add('package', true, !!pkg?.version, pkg?.version ? '读取到本地版本' : 'package.json 缺失或无效');
   const consolePresent = need('console_files', true, consoleFiles);
-  const rules = 'tools/verify/plugin-rules.json';
-  if (need('plugin_rules', true, [rules]) && consolePresent) {
+  const legacyRules = 'tools/verify/plugin-rules.json';
+  const builtinRules = 'server/plugins/plugin-rules.json';
+  const activeRules = isFile(file(legacyRules)) ? legacyRules : (isFile(file(builtinRules)) ? builtinRules : null);
+  const rulesOk = Boolean(activeRules);
+  add('plugin_rules', true, rulesOk,
+    rulesOk ? '文件存在（' + activeRules + '），尚未验证运行' : '缺少 ' + builtinRules + ' 与 ' + legacyRules,
+    '请向维护者索取匹配版本及来源说明，勿创建空实现或跳过安装钩子',
+    { missing: rulesOk ? [] : [builtinRules, legacyRules] });
+  if (rulesOk && consolePresent) {
     let valid = false;
     let detail = '无法验证规则，请从目标项目运行其自带 doctor';
     if (path.resolve(root) === ROOT) {
       try {
-        const table = objectFile(file(rules));
+        const table = objectFile(file(activeRules));
         if (!table.coreActionPaths?.length || !table.coreSegments?.length) throw new Error('规则为空');
         const { loadPlugins } = await import('../server/plugins/loader.ts');
         const { summary, runtimeError, items } = loadPlugins();
@@ -167,7 +174,7 @@ export async function runDoctor({
   }
   need('plugin_verifier', false, ['tools/verify/plugin-check-core.mjs']);
   need('bridge_files', wantBridge, bridgeFiles);
-  need('android_files', android, ['SPEC.md', rules, 'scripts/android/pack-tars-anywhere.mjs', 'scripts/android/start-android-connect.sh']);
+  need('android_files', android, ['SPEC.md', legacyRules, 'scripts/android/pack-tars-anywhere.mjs', 'scripts/android/start-android-connect.sh']);
   let bridgePkg;
   try { bridgePkg = objectFile(file('qq-bridge/package.json')); } catch { /* check below */ }
   const scripts = Object.values(bridgePkg?.scripts ?? {}).flatMap(cmd =>

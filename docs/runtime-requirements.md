@@ -4,7 +4,7 @@
 
 | 能力 | 最小依赖和核对方式 | 缺少时的处理 |
 |---|---|---|
-| 控制台 | `server/plugins/loader.ts` 在导入时读取 `tools/verify/plugin-rules.json`。文件定义保留路径、段名、枚举和 enableWhen 匹配方式 | 缺失或无效会阻止启动。索取正式规则和期望的插件集合。独立验证接口另需 `tools/verify/plugin-check-core.mjs` |
+| 控制台 | `server/plugins/loader.ts` 与 `plugins/contract/index.ts` 优先读取 `tools/verify/plugin-rules.json`，缺失时回退内置 `server/plugins/plugin-rules.json`（随更新包分发，旧版升级也能拿到） | 两者皆缺或存在损坏覆盖件时会阻止启动。独立验证接口另需 `tools/verify/plugin-check-core.mjs`（缺失时 `/api/plugins/verify` 返回 `mode: "runtime-fallback"`） |
 | 桥安装 | `qq-bridge/package.json` 声明依赖和 `scripts/patch-snowluma-sdk.mjs` 安装钩子，后者相对于桥目录 | 索取精确 SDK 版本、补丁和幂等性验证。体检列出的其余 scripts 路径需按实际命令补交 |
 | 桥加载 | `whalelife-adapter.mjs` 静态导入 `qq-bridge/src/core/document-store.mjs`（MIT 净室实现） | 已内置纯 Node.js 实现，提供按会话/key 隔离、SHA-256 `revision` 乐观并发校验与原子落盘；`whalelife-adapter.mjs` 中其余意图子集仍保留原来源许可说明 |
 | 普通文本聊天 | 聊天插件 → 桥 direct-chat → DSH 会话。需要已就绪的主脑和已挂载的聊天插件 | 检查聊天路径的模拟回执。独立模型端点响应不能替代此步骤 |

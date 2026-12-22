@@ -25,11 +25,14 @@ const ID_RE = PLUGIN_ID_RE;
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
 
 /* ------------------------------------------------------------------ */
-/* 共享规则真源（tools/verify/plugin-rules.json）                       */
-/* 在线 loader 与离线 plugin-check-core.mjs 读同一份；不在本文件另抄副本。 */
+/* 共享规则真源（优先 tools/verify/plugin-rules.json，回退内置副本）     */
+/* server/plugins/plugin-rules.json 随发行包更新，确保旧更新器跳过      */
+/* tools/ 时控制台仍能正常加载；若用户放置了自定义/损坏覆盖件则严格报错。*/
 /* ------------------------------------------------------------------ */
 
-const RULES_PATH = join(REPO_ROOT, 'tools', 'verify', 'plugin-rules.json');
+const LEGACY_RULES_PATH = join(REPO_ROOT, 'tools', 'verify', 'plugin-rules.json');
+const BUILTIN_RULES_PATH = join(REPO_ROOT, 'server', 'plugins', 'plugin-rules.json');
+const RULES_PATH = existsSync(LEGACY_RULES_PATH) ? LEGACY_RULES_PATH : BUILTIN_RULES_PATH;
 
 type EnableWhenParam = { prefix: string; idRe: string; suffix: string };
 type RulesShape = {

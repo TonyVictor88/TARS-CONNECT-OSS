@@ -320,16 +320,23 @@ export class WhalelifeAdapter {
   async #editInterruptions(session, work) {
     const { store, id } = this.#store(session)
     return this.#serial(session, async () => {
-      const snap = await store.read(id, 'qq-interruptions')
-      const data = snap.data && snap.data.schema === 1 && Array.isArray(snap.data.items)
-        ? snap.data
-        : { schema: 1, items: [] }
-      const out = await work(data)
-      if (out && out.changed) {
+      const maxAttempts = 6
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const snap = await store.read(id, 'qq-interruptions')
+        const data = snap.data && snap.data.schema === 1 && Array.isArray(snap.data.items)
+          ? snap.data
+          : { schema: 1, items: [] }
+        const out = await work(data)
+        if (!out || !out.changed) return out ? out.value : undefined
         if (data.items.length > 10) data.items = data.items.slice(-10)
-        await store.save(id, { key: 'qq-interruptions', revision: snap.revision, data })
+        try {
+          await store.save(id, { key: 'qq-interruptions', revision: snap.revision, data })
+          return out.value
+        } catch (err) {
+          const isConflict = err instanceof Error && err.message.includes('版本冲突')
+          if (!isConflict || attempt === maxAttempts) throw err
+        }
       }
-      return out ? out.value : undefined
     })
   }
 

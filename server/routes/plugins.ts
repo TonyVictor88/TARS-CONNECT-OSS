@@ -257,6 +257,7 @@ type VerifyCoreResult = {
  */
 export async function handlePluginVerify(): Promise<{
   ok: boolean;
+  mode: 'core' | 'runtime-fallback';
   time: string;
   runtimeError: string | null;
   counts: { pass: number; fail: number; warn: number } | null;
@@ -314,6 +315,7 @@ export async function handlePluginVerify(): Promise<{
 
   return {
     ok: items.every((x) => x.ok),
+    mode: coreMod ? 'core' : 'runtime-fallback',
     time: result.time,
     runtimeError: result.runtimeError ?? coreLoadError,
     counts,

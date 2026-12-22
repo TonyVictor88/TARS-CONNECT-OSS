@@ -50,6 +50,8 @@
 
 ## 4. 预览与执行流程
 
+> **从 `v0.2.2` 首次升级提示**：`v0.2.2` 自带的旧更新器尚未实现 `loadUpdatePolicy`。如果你已配置 `user-data/update-policy.json`，请先解压新版更新包到临时目录，再**运行新版目录里的 `scripts/updater.mjs`** 并把 `--target` 指向旧安装目录，确保跳过策略在首次升级即生效。
+
 ```powershell
 # 1. 预览本次更新（检查 created / replaced / skippedProtected / skippedPolicy / migrateConfig）
 node .\scripts\updater.mjs upgrade --repo TonyVictor88/TARS-CONNECT-OSS --target . --dry-run

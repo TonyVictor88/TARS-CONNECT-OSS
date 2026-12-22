@@ -922,7 +922,11 @@ export default {
       }
       const list = Array.isArray(resp.items) ? resp.items : [];
       const okCount = list.filter((x) => x && x.ok === true).length;
-      showResult('校验', '校验完成：' + okCount + ' 项 ok（共 ' + list.length + '）');
+      if (resp.mode === 'runtime-fallback') {
+        showResult('校验', '加载状态正常：' + okCount + ' 项 ok（共 ' + list.length + '；独立校验器未提供，仅检查加载健康度）');
+      } else {
+        showResult('校验', '校验完成：' + okCount + ' 项 ok（共 ' + list.length + '）');
+      }
     };
 
     const showManifest = async (item) => {

@@ -26,8 +26,10 @@ const SERVER_INDEX_TS = resolve(REPO_ROOT, 'server', 'index.ts');
 const APP_JS = resolve(REPO_ROOT, 'ui', 'app.js');
 const DOC_MD = resolve(REPO_ROOT, 'docs', 'plugin-contract.md');
 const PLUGINS_DIR = resolve(REPO_ROOT, 'plugins');
-/** 共享规则真源：枚举 / 核心端点白名单 / 核心保留段（与 loader.ts、core.mjs 同一份，不在此另抄副本）。 */
-const RULES_JSON = resolve(REPO_ROOT, 'tools', 'verify', 'plugin-rules.json');
+/** 共享规则真源：优先 tools/verify/plugin-rules.json，回退内置 server/plugins/plugin-rules.json。 */
+const LEGACY_RULES_JSON = resolve(REPO_ROOT, 'tools', 'verify', 'plugin-rules.json');
+const BUILTIN_RULES_JSON = resolve(REPO_ROOT, 'server', 'plugins', 'plugin-rules.json');
+const RULES_JSON = existsSync(LEGACY_RULES_JSON) ? LEGACY_RULES_JSON : BUILTIN_RULES_JSON;
 
 /** 规则表形状（仅本派生段需要的字段；结构与 plugin-rules.json 对齐）。 */
 type RulesShape = {

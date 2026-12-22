@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Clean-room MIT implementation of a revision-checked per-session JSON DocumentStore.
-// Written from scratch for TARS-CONNECT-OSS using only Node.js built-ins.
+// Clean-room MIT implementation of a revision-checked per-session JSON DocumentStore
+// with cross-process exclusive file locking. Written from scratch using Node.js built-ins.
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -9,9 +9,26 @@ import { createHash, randomUUID } from 'node:crypto';
 const SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const DOC_KEY_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 const DEFAULT_MAX_BYTES = 256 * 1024;
+const DEFAULT_LOCK_TIMEOUT_MS = 5000;
+const DEFAULT_STALE_LOCK_MS = 15000;
 
 function sha256Hex(input) {
   return createHash('sha256').update(input).digest('hex');
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isPidDead(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    // EPERM means the process exists under another user/privilege; only ESRCH means gone.
+    return Boolean(err && err.code === 'ESRCH');
+  }
 }
 
 function assertValidSessionId(sessionId) {
@@ -35,6 +52,20 @@ function assertInsideRoot(rootDir, targetPath) {
   }
 }
 
+async function renameWithRetry(src, dst) {
+  const maxAttempts = 12;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await fs.rename(src, dst);
+      return;
+    } catch (err) {
+      const transient = err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES');
+      if (!transient || attempt === maxAttempts) throw err;
+      await sleep(5 + attempt * 5);
+    }
+  }
+}
+
 async function assertNotSymlink(filePath) {
   try {
     const st = await fs.lstat(filePath);
@@ -47,11 +78,33 @@ async function assertNotSymlink(filePath) {
   }
 }
 
+async function readLockMeta(lockPath) {
+  try {
+    const [st, raw] = await Promise.all([
+      fs.lstat(lockPath),
+      fs.readFile(lockPath, 'utf8'),
+    ]);
+    if (st.isSymbolicLink()) {
+      throw new Error('拒绝使用符号链接锁文件');
+    }
+    let meta = null;
+    try {
+      meta = JSON.parse(raw);
+    } catch {
+      meta = null;
+    }
+    return { mtimeMs: st.mtimeMs, raw, meta };
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
 export class DocumentStore {
   /**
    * @param {string} rootDir Base directory for persisted session documents.
    * @param {string} owner Namespace identifier isolating extensions.
-   * @param {{ maxBytes?: number }} [options]
+   * @param {{ maxBytes?: number, lockTimeoutMs?: number, staleLockMs?: number }} [options]
    */
   constructor(rootDir, owner, options = {}) {
     if (typeof rootDir !== 'string' || !rootDir.trim()) {
@@ -61,12 +114,22 @@ export class DocumentStore {
       throw new Error('DocumentStore 需要非空 owner');
     }
     const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+    const lockTimeoutMs = options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+    const staleLockMs = options.staleLockMs ?? DEFAULT_STALE_LOCK_MS;
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
       throw new Error('DocumentStore maxBytes 必须为正整数');
+    }
+    if (!Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs < 1) {
+      throw new Error('DocumentStore lockTimeoutMs 必须为正整数');
+    }
+    if (!Number.isSafeInteger(staleLockMs) || staleLockMs < 1) {
+      throw new Error('DocumentStore staleLockMs 必须为正整数');
     }
     this.rootDir = path.resolve(rootDir);
     this.ownerDir = sha256Hex(owner).slice(0, 20);
     this.maxBytes = maxBytes;
+    this.lockTimeoutMs = lockTimeoutMs;
+    this.staleLockMs = staleLockMs;
     this.queues = new Map();
   }
 
@@ -96,13 +159,80 @@ export class DocumentStore {
     return next;
   }
 
+  async #withFileLock(docPath, work) {
+    await fs.mkdir(path.dirname(docPath), { recursive: true });
+    const lockPath = `${docPath}.lock`;
+    const token = randomUUID();
+    const lockBody = JSON.stringify({
+      pid: process.pid,
+      token,
+      createdAt: Date.now(),
+    });
+    const deadline = Date.now() + this.lockTimeoutMs;
+
+    while (true) {
+      let handle;
+      try {
+        handle = await fs.open(lockPath, 'wx', 0o600);
+      } catch (err) {
+        if (!err || (err.code !== 'EEXIST' && err.code !== 'EPERM' && err.code !== 'EACCES')) {
+          throw err;
+        }
+        // Only treat EPERM/EACCES as contention on Windows when the lock file exists.
+        if (err.code !== 'EEXIST') {
+          const exists = await fs.lstat(lockPath).then(() => true, () => false);
+          if (!exists) throw err;
+        }
+        const info = await readLockMeta(lockPath);
+        if (info) {
+          const ageMs = Date.now() - info.mtimeMs;
+          const dead = info.meta && isPidDead(info.meta.pid);
+          const stale = ageMs > this.staleLockMs;
+          if (dead || stale) {
+            // Re-verify exact raw token content right before reclaiming to avoid removing a fresh lock.
+            const latest = await readLockMeta(lockPath);
+            if (latest && latest.raw === info.raw && info.meta?.token) {
+              await fs.unlink(lockPath).catch(() => {});
+              continue;
+            }
+          }
+        }
+        if (Date.now() >= deadline) {
+          throw new Error('文档写入锁超时，请稍后重试');
+        }
+        await sleep(5 + Math.floor(Math.random() * 20));
+        continue;
+      }
+
+      try {
+        await handle.writeFile(lockBody, 'utf8');
+      } finally {
+        await handle.close();
+      }
+
+      try {
+        return await work();
+      } finally {
+        const info = await readLockMeta(lockPath).catch(() => null);
+        if (info?.meta?.token === token) {
+          await fs.unlink(lockPath).catch(() => {});
+        }
+      }
+    }
+  }
+
   async #readRaw(docPath) {
     await assertNotSymlink(docPath);
-    try {
-      return await fs.readFile(docPath);
-    } catch (err) {
-      if (err && err.code === 'ENOENT') return null;
-      throw err;
+    const maxAttempts = 8;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await fs.readFile(docPath);
+      } catch (err) {
+        if (err && err.code === 'ENOENT') return null;
+        const transient = err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES');
+        if (!transient || attempt === maxAttempts) throw err;
+        await sleep(5 + attempt * 5);
+      }
     }
   }
 
@@ -131,7 +261,7 @@ export class DocumentStore {
     }
     const nextRevision = sha256Hex(payload);
 
-    return this.#enqueue(docPath, async () => {
+    return this.#enqueue(docPath, () => this.#withFileLock(docPath, async () => {
       const currentRaw = await this.#readRaw(docPath);
       const currentRevision = currentRaw === null ? null : sha256Hex(currentRaw);
       if (currentRevision !== revision) {
@@ -147,12 +277,12 @@ export class DocumentStore {
         } finally {
           await handle.close();
         }
-        await fs.rename(tmpPath, docPath);
+        await renameWithRetry(tmpPath, docPath);
       } catch (err) {
         await fs.unlink(tmpPath).catch(() => {});
         throw err;
       }
       return { revision: nextRevision, data: JSON.parse(serialized) };
-    });
+    }));
   }
 }
