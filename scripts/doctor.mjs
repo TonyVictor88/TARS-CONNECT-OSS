@@ -72,7 +72,7 @@ function cmdExists(name) {
 }
 
 const consoleFiles = [
-  'server/index.ts', 'server/config.ts', 'server/plugins/loader.ts', 'server/plugins/runtime.ts',
+  'server/index.ts', 'server/config.ts', 'server/instance.ts', 'scripts/stop-console.mjs', 'server/plugins/loader.ts', 'server/plugins/runtime.ts',
   'plugins/gate/manifest.json', 'qq-bridge/src/action-gate.js', 'ui/index.html',
   'qq-bridge/config.example.json', 'user-data/persona/instructions.example.md',
 ];

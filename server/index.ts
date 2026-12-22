@@ -18,6 +18,7 @@ import { platformOverview } from './probe.ts';
 import { PLUGINS_DIR, loadPlugins, setRuntimeStatusProvider } from './plugins/loader.ts';
 import { mountAllPlugins, getMountedRuntimes } from './plugins/runtime.ts';
 import type { FeatureGetter } from './plugins/runtime.ts';
+import { instanceId, recordInstance } from './instance.ts';
 import { handleHealth } from './routes/health.ts';
 import { handleStatus } from './routes/status.ts';
 import { handleOverview } from './routes/overview.ts';
@@ -490,7 +491,7 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
 
     if (pathname === '/api/health') {
       const mountedPlugins = getMountedRuntimes().filter(rt => rt.routes.length > 0 && !rt.errors.size).length;
-      sendJson(res, 200, { ...handleHealth(), mountedPlugins });
+      sendJson(res, 200, { ...handleHealth(), instanceId, mountedPlugins });
       return;
     }
 
@@ -1114,6 +1115,7 @@ async function boot(): Promise<void> {
     console.error('[tars-connect] 插件运行时装载失败（降级为空运行时）：', err);
   }
   server.listen(SELF_PORT, HOST, () => {
+    recordInstance(server, SELF_PORT);
     console.log(`TARS-CONNECT(rewrite) listening on http://${HOST}:${SELF_PORT}`);
     console.log(`[tars-connect] ui dir: ${UI_DIR}`);
   });
