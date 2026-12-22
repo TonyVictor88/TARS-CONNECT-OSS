@@ -212,12 +212,32 @@ function readObject(file) {
   return obj;
 }
 
-// 同目录替换，保留既有文件的权限。内容未落盘或目标已变化时不覆盖。
-function replaceFile(dst, bytes, expected, mode) {
+// 备份、日志和替换文件都先独占创建，关闭后逐字节复核。
+// Node 24 权限模式允许限定目录读写，但禁用 fsync。仅此情形报告降级，其他 I/O 错误中止。
+function writeVerified(file, bytes, mode, sync) {
+  const fd = fs.openSync(file, 'wx', mode);
+  try {
+    fs.writeFileSync(fd, bytes);
+    try {
+      fs.fsyncSync(fd);
+      sync.fileSync ??= 'fsync';
+    } catch (err) {
+      if (!process.permission || err.code !== 'ERR_ACCESS_DENIED') throw err;
+      sync.fileSync = 'verified-readback';
+      sync.syncWarning = 'Node 权限模式禁用 fsync，已回读校验。断电时不保证写入持久化。';
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (!fs.readFileSync(file).equals(bytes)) throw new Error('写入后校验失败');
+}
+
+// 同目录替换，保留既有文件的权限。目标已变化时不覆盖。
+function replaceFile(dst, bytes, expected, mode, sync) {
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   const tmp = dst + '.tmp-' + crypto.randomUUID();
   try {
-    fs.writeFileSync(tmp, bytes, { flag: 'wx', mode, flush: true });
+    writeVerified(tmp, bytes, mode, sync);
     if (digest(dst) !== expected) throw new Error('目标已变化：' + path.basename(dst));
     fs.renameSync(tmp, dst);
   } finally {
@@ -260,6 +280,7 @@ export function applyExtractedDir({ extractedDir, targetDir, dryRun = false, bac
     };
     if (dryRun) return summary;
 
+    const sync = {};
     const base = backupRoot || checkedPath(targetDir, '.rollback');
     fs.mkdirSync(base, { recursive: true, mode: 0o700 });
     backupDir = fs.mkdtempSync(path.join(base, 'txn-' + new Date().toISOString().replace(/[:.]/g, '-') + '-'));
@@ -267,18 +288,19 @@ export function applyExtractedDir({ extractedDir, targetDir, dryRun = false, bac
       if (before === null) continue;
       const bak = path.join(backupDir, 'original', rel);
       fs.mkdirSync(path.dirname(bak), { recursive: true });
-      fs.copyFileSync(checkedPath(targetDir, rel), bak);
-      if (digest(bak) !== before) throw new Error('备份校验失败：' + rel);
+      const bytes = fs.readFileSync(checkedPath(targetDir, rel));
+      if (hash(bytes) !== before) throw new Error('备份源已变化：' + rel);
+      writeVerified(bak, bytes, 0o600, sync);
     }
-    fs.writeFileSync(path.join(backupDir, JOURNAL), JSON.stringify({ version: 1, plan }), { flush: true, mode: 0o600 });
+    writeVerified(path.join(backupDir, JOURNAL), Buffer.from(JSON.stringify({ version: 1, plan })), 0o600, sync);
     prepared = true;
     for (const { rel, before, after, mode } of plan) {
       if (before === after) continue;
       const bytes = rel === CONFIG ? migration : fs.readFileSync(checkedPath(extractedDir, rel));
       if (hash(bytes) !== after) throw new Error('更新源已变化：' + rel);
-      replaceFile(checkedPath(targetDir, rel), bytes, before, mode);
+      replaceFile(checkedPath(targetDir, rel), bytes, before, mode, sync);
     }
-    return { ...summary, backupDir };
+    return { ...summary, backupDir, ...sync };
   } catch (err) {
     const rollback = prepared ? rollbackFromBackup({ backupDir, targetDir }) : undefined;
     return { ok: false, error: '升级失败：' + (err.code || err.name), backupDir, rollback };
@@ -289,6 +311,7 @@ export function rollbackFromBackup({ backupDir, targetDir } = {}) {
   if (!backupDir || !fs.existsSync(backupDir)) return { ok: false, error: 'backupDir 不存在' };
   if (!targetDir || !fs.existsSync(targetDir)) return { ok: false, error: 'targetDir 不存在' };
   const conflicts = [];
+  const sync = {};
   let restoredCount = 0;
   try {
     if (!path.basename(backupDir).startsWith('txn-') && !fs.existsSync(path.join(backupDir, JOURNAL))) {
@@ -317,14 +340,14 @@ export function rollbackFromBackup({ backupDir, targetDir } = {}) {
         } else {
           const bytes = fs.readFileSync(checkedPath(backupDir, 'original/' + rel));
           if (hash(bytes) !== before) { conflicts.push(rel); continue; }
-          replaceFile(dst, bytes, after, mode);
+          replaceFile(dst, bytes, after, mode, sync);
         }
         restoredCount++;
       } catch {
         conflicts.push(rel);
       }
     }
-    return { ok: !conflicts.length, restoredCount, conflicts };
+    return { ok: !conflicts.length, restoredCount, conflicts, ...sync };
   } catch (err) {
     return { ok: false, error: '回滚失败：' + (err.code || err.name), restoredCount, conflicts };
   }

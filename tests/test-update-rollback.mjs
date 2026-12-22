@@ -88,6 +88,61 @@ test('TARS-012 preserve edits made after upgrade, report conflicts by name only'
   assert.deepEqual(result.conflicts.sort(), ['a.js', 'b.js', config]);
 });
 
+test('TARS-012 reports the restricted API and verifies bytes before commit', t => {
+  const f = fixture(t);
+  const result = f.apply();
+  assert.ok(result.ok, result.error);
+  const rollback = f.rollback(result.backupDir);
+  assert.ok(rollback.ok);
+  f.verify();
+  for (const action of [result, rollback]) {
+    assert.equal(action.fileSync, process.permission ? 'verified-readback' : 'fsync');
+    if (process.permission) assert.match(action.syncWarning, /fsync/);
+  }
+});
+
+test('TARS-012 real sync errors abort before replacing the target', t => {
+  const f = fixture(t);
+  const badSync = t.mock.method(fs, 'fsyncSync', () => {
+    throw Object.assign(Error('storage failure'), { code: 'EIO' });
+  });
+  const result = f.apply();
+  assert.equal(result.ok, false);
+  assert.match(result.error, /EIO/);
+  assert.equal(badSync.mock.callCount(), 1);
+  f.verify();
+});
+
+for (const phase of ['backup', 'journal', 'replacement']) {
+  test('TARS-012 a silent short write cannot be committed during ' + phase, t => {
+    const f = fixture(t);
+    const write = fs.writeFileSync, open = fs.openSync;
+    let shortenFd, shortened = false;
+    t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+      const fd = open(file, flags, ...args);
+      if (!shortened && flags === 'wx') {
+        const name = String(file);
+        const current = name.endsWith('transaction.json') ? 'journal'
+          : name.includes('.tmp-') ? 'replacement' : 'backup';
+        if (current === phase) shortenFd = fd;
+      }
+      return fd;
+    });
+    t.mock.method(fs, 'writeFileSync', (file, bytes, opts) => {
+      if (!shortened && file === shortenFd) {
+        shortened = true;
+        return write(file, Buffer.from(bytes).subarray(0, 2), opts);
+      }
+      return write(file, bytes, opts);
+    });
+    const result = f.apply();
+    assert.equal(shortened, true);
+    assert.equal(result.ok, false);
+    if (phase === 'replacement') assert.equal(result.rollback.ok, true);
+    f.verify();
+  });
+}
+
 test('TARS-012 a bad configuration blocks migration before writes', t => {
   const f = fixture(t);
   f.put(config, '{');
