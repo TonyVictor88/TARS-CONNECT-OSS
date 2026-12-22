@@ -10,7 +10,11 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const args = process.argv.slice(2);
 const vIdx = args.indexOf('--version');
 const git = (...args) => execFileSync('git', ['--literal-pathspecs', ...args], { cwd: ROOT, encoding: 'utf8' });
-if (fs.realpathSync(git('rev-parse', '--show-toplevel').trim()) !== fs.realpathSync(ROOT)) {
+const realpath = (p) => {
+  const resolved = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(p) : fs.realpathSync(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+};
+if (realpath(git('rev-parse', '--show-toplevel').trim()) !== realpath(ROOT)) {
   throw new Error('请在独立的 TARS Git 仓库中打包');
 }
 const commit = git('rev-parse', '--verify', 'HEAD').trim();
