@@ -408,7 +408,8 @@ export async function handlePluginAction(
         // 重新 register；manifest 快照由 reloadPlugin 内部 loadPlugins() 现取，这里再补一次现扫回显。
         const reloaded = await reloadPlugin(id, features);
         if (!reloaded.ok) {
-          sendJson(res, 500, { ok: false, error: 'reload_failed', id, detail: reloaded.detail ?? null });
+          sendJson(res, 500, { ok: false, error: 'reload_failed', id, detail: reloaded.detail ?? null,
+            restoredPrevious: reloaded.restoredPrevious === true });
           return;
         }
         const fresh = loadPlugins().items.find((r) => r.id === id);

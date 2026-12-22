@@ -100,6 +100,96 @@ test('a stalled cleanup cannot hang the disable request or allow overlapping rem
     assert.equal(f.peak, 1);
   }));
 
+function replaceEntry(code, overrides = {}) {
+  const [record] = globalThis.__fixtureRecords;
+  globalThis.__fixtureRecords[0] = { ...record, ...overrides };
+  const file = path.join(record.dir, 'index.ts');
+  fs.writeFileSync(file, code);
+  const changed = new Date(Date.now() + 5000);
+  fs.utimesSync(file, changed, changed);
+}
+
+const failing = 'export default { register(ctx) { ctx.addRoute("GET","/api/partial",()=>{}, {readOnly:true}); throw Error("bad candidate"); } };';
+
+for (const candidate of ['export default {', failing]) {
+  test('TARS-050 failed hot reload restores prior healthy routes without overlapping resources: ' +
+    (candidate === failing ? 'register' : 'import'), t => check(t, async (rt, f, add) => {
+    assert.ok((await add('prior', counting + '\nexport const pageMeta = { title: "prior" };')).ok);
+    replaceEntry(candidate);
+    const result = await rt.reloadPlugin('prior', yes);
+    assert.equal(result.ok, false);
+    assert.equal(result.error, 'register_failed');
+    assert.deepEqual(rt.getDoctorInfo('prior').routes.map(r => r.path), ['/api/counting']);
+    assert.equal(result.restoredPrevious, true);
+    assert.equal(rt.getPluginPageMetaMap().get('prior').title, 'prior');
+    assert.deepEqual([f.live, f.peak, f.cleaned], [1, 1, 1]);
+    assert.ok(!rt.getMountedRuntimes().some(r => r.match('GET', '/api/partial')));
+    assert.ok(rt.getMountedRuntimes().some(r => r.match('GET', '/api/counting')));
+    await rt.unmountPluginAndWait('prior');
+    assert.equal(f.live, 0);
+  }));
+}
+
+test('TARS-050 never restore an old grant after manifest permissions changed', t =>
+  check(t, async (rt, f, add) => {
+    assert.ok((await add('prior', counting)).ok);
+    replaceEntry(failing, { permissions: [] });
+    const result = await rt.reloadPlugin('prior', yes);
+    assert.equal(result.ok, false);
+    assert.notEqual(result.restoredPrevious, true);
+    assert.equal(rt.getDoctorInfo('prior').routes.length, 0);
+    assert.equal(f.live, 0);
+  }));
+
+test('TARS-050 manual reload cannot publish a disabled or blocked record', t =>
+  check(t, async (rt, f, add) => {
+    assert.ok((await add('prior', counting)).ok);
+    for (const status of ['disabled', 'broken', 'blocked', 'conflict']) {
+      const record = globalThis.__fixtureRecords[0];
+      globalThis.__fixtureRecords[0] = { ...record, enabled: status !== 'disabled', status };
+      const reload = await rt.reloadPlugin('prior', yes);
+      assert.equal(reload.ok, false);
+      assert.equal((await rt.mountPlugin('prior', yes)).ok, false);
+      assert.equal(rt.getDoctorInfo('prior').routes.length, 0);
+      assert.equal(f.live, 0);
+    }
+  }));
+
+test('TARS-050 cancellation during a failed reload cannot bring back the old module', t =>
+  check(t, async (rt, f, add) => {
+    assert.ok((await add('prior', counting)).ok);
+    f.enter = Promise.withResolvers();
+    f.resume = Promise.withResolvers();
+    replaceEntry('export default { async register(){ const f=globalThis.__life; f.enter.resolve(); await f.resume.promise; throw Error("late"); } };');
+    const reloading = rt.reloadPlugin('prior', yes);
+    await f.enter.promise;
+    rt.unmountPlugin('prior');
+    f.resume.resolve();
+    assert.equal((await reloading).ok, false);
+    assert.equal(rt.getDoctorInfo('prior').routes.length, 0);
+    assert.equal(f.live, 0);
+  }));
+
+test('TARS-050 service-only metadata follows publication, including unmount and remount', t =>
+  check(t, async (rt, f, add) => {
+    const plugin = 'export const service = {root:"fixture", entry:"unused"};'
+      + ' export const pageMeta = { title:"original" }; export default { register(){} };';
+    assert.ok((await add('service-only', plugin)).ok);
+    const ids = () => rt.collectPluginServiceDecls().map(s => s.pluginId);
+    assert.deepEqual(ids(), ['service-only']);
+    rt.unmountPlugin('service-only');
+    assert.deepEqual(ids(), []);
+    assert.equal(rt.getPluginPageMetaMap().get('service-only'), null);
+    assert.ok((await rt.mountPlugin('service-only', yes)).ok);
+    assert.deepEqual(ids(), ['service-only']);
+    replaceEntry(failing);
+    const reload = await rt.reloadPlugin('service-only', yes);
+    assert.equal(reload.ok, false);
+    assert.equal(reload.restoredPrevious, true);
+    assert.deepEqual(ids(), ['service-only']);
+    assert.equal(rt.getPluginPageMetaMap().get('service-only').title, 'original');
+  }));
+
 test('concurrent reloads cannot clean up the winning registration', t =>
   check(t, async (rt, f, add) => {
     assert.ok((await add('race', counting)).ok);

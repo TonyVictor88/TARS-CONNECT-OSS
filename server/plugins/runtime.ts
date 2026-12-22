@@ -956,6 +956,7 @@ type Entry = {
   importMtime: number | null;
   registerError: string | null;
   generation?: number;
+  published?: boolean;
   namedDisable?: () => unknown;
   dispose?: () => Promise<void>;
   idle?: Promise<void>;
@@ -992,9 +993,12 @@ function releaseEntry(entry: Entry): Promise<void> {
   return entry.idle ?? Promise.resolve();
 }
 
-function registerEntry(entry: Entry, features: FeatureGetter, staging = false): Promise<boolean> {
+type RegistrationMode = 'normal' | 'staging' | 'restore';
+
+function registerEntry(entry: Entry, features: FeatureGetter, mode: RegistrationMode = 'normal'): Promise<boolean> {
   const generation = (entry.generation ?? 0) + 1;
   entry.generation = generation;
+  entry.published = false;
   for (const r of entry.rt.routes) usedRoutes.delete(`${r.method} ${r.path}`);
   entry.rt.resetRuntimeState();
   const previous = releaseEntry(entry);
@@ -1004,14 +1008,14 @@ function registerEntry(entry: Entry, features: FeatureGetter, staging = false): 
       entry.registerError = '旧注册仍在清理，请稍后重试';
       return false;
     }
-    return activate(entry, features, staging, generation);
+    return activate(entry, features, mode, generation);
   });
   // 迟到的注册要自行回收，下一轮必须等它结束才可复用模块级资源。
   entry.idle = task.then(() => {}, err => writePluginLog(entry.record.id, 'warn', '注册异常 ' + String(err)));
   return task;
 }
 
-async function activate(entry: Entry, features: FeatureGetter, staging: boolean, generation: number): Promise<boolean> {
+async function activate(entry: Entry, features: FeatureGetter, mode: RegistrationMode, generation: number): Promise<boolean> {
   const { record } = entry;
   const rt = createRuntime({ record, features }) as InternalRuntime;
   let meta = entry.meta;
@@ -1035,8 +1039,8 @@ async function activate(entry: Entry, features: FeatureGetter, staging: boolean,
     const indexPath = join(record.dir, 'index.ts');
     let mtimeMs: number | null = null;
     try { mtimeMs = statSync(indexPath).mtimeMs; } catch { mtimeMs = null; }
-    if (!plugin || entry.importMtime === null || entry.importMtime !== mtimeMs) {
-      const suffix = staging ? '&install=' + randomBytes(8).toString('hex') : '';
+    if (!plugin || (mode !== 'restore' && (entry.importMtime === null || entry.importMtime !== mtimeMs))) {
+      const suffix = mode === 'staging' ? '&install=' + randomBytes(8).toString('hex') : '';
       const mod = await import(`${pathToFileURL(indexPath).href}?t=${mtimeMs ?? Date.now()}${suffix}`);
       if (entry.generation !== generation) return false;
       plugin = mod?.default;
@@ -1085,7 +1089,7 @@ async function activate(entry: Entry, features: FeatureGetter, staging: boolean,
     return false;
   }
 
-  if (!staging) for (const r of rt.routes) {
+  if (mode !== 'staging') for (const r of rt.routes) {
     usedRoutes.set(`${r.method} ${r.path}`, record.id);
   }
   entry.rt = rt;
@@ -1094,6 +1098,7 @@ async function activate(entry: Entry, features: FeatureGetter, staging: boolean,
   entry.dispose = cleanup || onDisable ? dispose : undefined;
   entry.meta = meta;
   entry.service = service;
+  entry.published = true;
   return true;
 }
 
@@ -1104,7 +1109,7 @@ export function getMountedRuntimes(): PluginRuntime[] {
 
 /** §13.2：已挂载插件的 `pageMeta` 原始值映射（id → 模块命名空间 pageMeta；未导出/未挂载为 null）。 */
 export function getPluginPageMetaMap(): ReadonlyMap<string, unknown> {
-  return new Map(Array.from(entries.entries()).map(([id, e]) => [id, e.meta ?? null]));
+  return new Map(Array.from(entries.entries()).map(([id, e]) => [id, e.published ? e.meta ?? null : null]));
 }
 
 /** 插件自声明的本机服务（契约 §12 插件化）：由插件模块命名空间导出 `service`，运行时收集。 */
@@ -1225,6 +1230,7 @@ export function collectPluginServiceDecls(): PluginServiceDecl[] {
   const decls: PluginServiceDecl[] = [];
   for (const [id, e] of entries) {
     try {
+      if (!e.published) continue;
       const decl = buildServiceDecl(id, e.service);
       if (decl) decls.push(decl);
     } catch {
@@ -1276,7 +1282,15 @@ export async function mountAllPlugins(
 
 export type MountResult =
   | { ok: true; needsRestart: false; routes: MountedRoute[] }
-  | { ok: false; error: string; detail?: string };
+  | { ok: false; error: string; detail?: string; restoredPrevious?: boolean };
+
+/** 仅当清单的权限、路由和依赖边界仍然相同，才允许重用先前的模块。 */
+function sameRegistrationScope(a: PluginRecord, b: PluginRecord): boolean {
+  const scope = (r: PluginRecord) => [
+    r.id, r.dir, r.permissions, r.routes, r.protected, r.actions, r.deps, r.featureIds, r.platforms, r.compatibleOnHost,
+  ];
+  return JSON.stringify(scope(a)) === JSON.stringify(scope(b));
+}
 
 /**
  * 挂载插件：
@@ -1288,7 +1302,10 @@ export async function mountPlugin(id: string, features: FeatureGetter): Promise<
   if (id === importingId) return { ok: false, error: 'busy' };
   const result = loadPlugins();
   const record = result.items.find((r) => r.id === id);
-  if (!record) return { ok: false, error: 'plugin_not_found' };
+  if (!record || !record.enabled || record.status !== 'ok') {
+    await unmountPluginAndWait(id);
+    return { ok: false, error: record ? 'plugin_unavailable' : 'plugin_not_found', detail: record?.status };
+  }
 
   let entry = entries.get(id);
   if (!entry) {
@@ -1307,30 +1324,46 @@ export async function mountPlugin(id: string, features: FeatureGetter): Promise<
 
 /**
  * reload 插件（§13.5：reload 必须真生效）：
- *  - 丢弃已缓存模块引用与旧路由，按 index.ts mtime 换新 URL 重新 import；
- *  - 不复用 ESM 已缓存的模块命名空间；record 每次从 loader 现取，manifest 快照最新。
+ *  - 重新扫描清单，按 index.ts mtime 选取模块并重新注册。
+ *  - 失败时只有相同授权的健康旧模块可以尝试重新注册，仍向请求方报告失败。
  */
 export async function reloadPlugin(id: string, features: FeatureGetter): Promise<MountResult> {
   if (id === importingId) return { ok: false, error: 'busy' };
   const result = loadPlugins();
   const record = result.items.find((r) => r.id === id);
-  if (!record) return { ok: false, error: 'plugin_not_found' };
+  if (!record || !record.enabled || record.status !== 'ok') {
+    await unmountPluginAndWait(id);
+    return { ok: false, error: record ? 'plugin_unavailable' : 'plugin_not_found', detail: record?.status };
+  }
 
   let entry = entries.get(id);
   if (!entry) {
     const rt = createRuntime({ record, features }) as InternalRuntime;
     entry = { record, rt, mod: null, meta: null, service: null, importMtime: null, registerError: null };
     entries.set(id, entry);
-  } else {
-    entry.record = record;
   }
+  const prior = entry.mod && !entry.registerError && entry.published && sameRegistrationScope(entry.record, record)
+    ? { mod: entry.mod, meta: entry.meta, service: entry.service, importMtime: entry.importMtime, namedDisable: entry.namedDisable }
+    : null;
+  const generation = (entry.generation ?? 0) + 1;
+  entry.record = record;
   entry.mod = null;
   entry.meta = null;
   entry.service = null;
   entry.importMtime = null;
 
   if (!await registerEntry(entry, features)) {
-    return { ok: false, error: 'register_failed', detail: entry.registerError ?? 'registration superseded' };
+    const detail = entry.registerError ?? 'registration superseded';
+    let restoredPrevious = false;
+    // 新注册已清理，旧钩子也已释放。用上一次成功的模块重新注册，不复用已失效的路由闭包。
+    if (prior && entry.generation === generation && entries.get(id) === entry && !entry.cleaning && id !== importingId) {
+      const current = loadPlugins().items.find(r => r.id === id);
+      if (current?.enabled && current.status === 'ok' && sameRegistrationScope(record, current)) {
+        Object.assign(entry, prior, { record: current });
+        restoredPrevious = await registerEntry(entry, features, 'restore');
+      }
+    }
+    return { ok: false, error: 'register_failed', detail, restoredPrevious };
   }
   return { ok: true, needsRestart: false, routes: entry.rt.routes };
 }
@@ -1345,6 +1378,7 @@ export function unmountPlugin(id: string): UnmountResult {
   const entry = entries.get(id);
   if (!entry) return { ok: true, alreadyUnmounted: true };
   entry.generation = (entry.generation ?? 0) + 1;
+  entry.published = false;
   for (const r of entry.rt.routes) {
     usedRoutes.delete(`${r.method} ${r.path}`);
   }
@@ -1905,7 +1939,7 @@ export async function importPluginZip(
     if (enabled) {
       const rt = createRuntime({ record: rec, features }) as InternalRuntime;
       candidate = { record: rec, rt, mod: null, meta: null, service: null, importMtime: null, registerError: null };
-      if (!await registerEntry(candidate, features, true)) {
+      if (!await registerEntry(candidate, features, 'staging')) {
         return await rollback(400, 'manifest_invalid', { reason: '注册挂载失败',
           registerError: candidate.registerError ? stripInternalPaths(candidate.registerError) : null });
       }
