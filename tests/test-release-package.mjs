@@ -12,7 +12,7 @@ const files = [
   'package.json', 'scripts/pack-release.mjs', 'scripts/updater.mjs', 'scripts/doctor.mjs',
   'scripts/setup.ps1', 'server/plugins/zip.ts', 'server/index.ts', 'qq-bridge/src/bridge.js',
   'qq-bridge/config.example.json', 'qq-bridge/package.json', 'user-data/persona/instructions.example.md',
-  'AGENT-SETUP.md', 'plugins/gate/index.ts',
+  'AGENT-SETUP.md', 'plugins/gate/index.ts', 'plugins/see/sidecar/companion_sidecar.py',
 ];
 const privateFiles = [
   '.env', 'archives/audit.json', 'plugins/custom-fixture/index.ts', 'qq-bridge/config.json',
@@ -60,7 +60,9 @@ test('TARS-011 ZIP uses only committed public files, including templates', (t) =
 
 test('TARS-011 even tracked state, keys and non-bundled plugins stay out', (t) => {
   const { pack, put, commit } = fixture(t);
-  for (const f of [...privateFiles, 'plugins/gate/.env.local', 'server/secret.pem', 'qq-bridge/config.json.bak-123']) {
+  for (const f of [...privateFiles, 'plugins/gate/.env.local', 'server/secret.pem', 'qq-bridge/config.json.bak-123',
+    'plugins/see/sidecar/__pycache__/local.cpython-314.pyc', 'plugins/wd-tagger/__pycache__/local.meta',
+    'plugins/see/sidecar/worker.pyc', 'qq-bridge/src/local.pyo']) {
     put(f, 'PRIVATE_FIXTURE');
   }
   commit();

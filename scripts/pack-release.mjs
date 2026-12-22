@@ -33,8 +33,8 @@ const publicFiles = new Set([...required, '.gitignore', 'CHANGELOG.md', 'LICENSE
 function publishable(name) {
   if (publicFiles.has(name)) return true;
   const parts = name.split('/');
-  if (parts.some(p => /^(?:\.git|\.rollback|\.env(?:\..*)?|node_modules|state|logs|archives|runtime|user-data|persona|config\.json|dsh|snowluma|release|tools)$/i.test(p))) return false;
-  if (/\.(?:key|pem|token|credentials.*|bak.*|log|tmp|gguf|onnx|safetensors|bin)$/i.test(name)) return false;
+  if (parts.some(p => /^(?:__pycache__|\.git|\.rollback|\.env(?:\..*)?|node_modules|state|logs|archives|runtime|user-data|persona|config\.json|dsh|snowluma|release|tools)$/i.test(p))) return false;
+  if (/\.(?:py[co]|key|pem|token|credentials.*|bak.*|log|tmp|gguf|onnx|safetensors|bin)$/i.test(name)) return false;
   return publicRoots.has(parts[0]) || (parts[0] === 'plugins' && bundledPlugins.has(parts[1]))
     || name.startsWith('qq-bridge/src/');
 }
