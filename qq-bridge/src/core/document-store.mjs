@@ -20,6 +20,10 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isTransientAccessError(err) {
+  return Boolean(err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES'));
+}
+
 function isPidDead(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
@@ -59,8 +63,7 @@ async function renameWithRetry(src, dst) {
       await fs.rename(src, dst);
       return;
     } catch (err) {
-      const transient = err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES');
-      if (!transient || attempt === maxAttempts) throw err;
+      if (!isTransientAccessError(err) || attempt === maxAttempts) throw err;
       await sleep(5 + attempt * 5);
     }
   }
@@ -80,16 +83,17 @@ async function assertNotSymlink(filePath) {
 
 async function readLockMeta(lockPath) {
   try {
-    const [st, raw] = await Promise.all([
-      fs.lstat(lockPath),
-      fs.readFile(lockPath, 'utf8'),
-    ]);
+    const st = await fs.lstat(lockPath);
     if (st.isSymbolicLink()) {
       throw new Error('拒绝使用符号链接锁文件');
     }
+    const raw = await fs.readFile(lockPath, 'utf8');
     let meta = null;
     try {
-      meta = JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        meta = parsed;
+      }
     } catch {
       meta = null;
     }
@@ -97,6 +101,17 @@ async function readLockMeta(lockPath) {
   } catch (err) {
     if (err && err.code === 'ENOENT') return null;
     throw err;
+  }
+}
+
+async function readLockMetaWithRetry(lockPath, maxAttempts = 8) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await readLockMeta(lockPath);
+    } catch (err) {
+      if (!isTransientAccessError(err) || attempt === maxAttempts) throw err;
+      await sleep(5 + attempt * 5);
+    }
   }
 }
 
@@ -175,28 +190,59 @@ export class DocumentStore {
       try {
         handle = await fs.open(lockPath, 'wx', 0o600);
       } catch (err) {
-        if (!err || (err.code !== 'EEXIST' && err.code !== 'EPERM' && err.code !== 'EACCES')) {
+        if (!err || (err.code !== 'EEXIST' && !isTransientAccessError(err))) {
           throw err;
         }
-        // Only treat EPERM/EACCES as contention on Windows when the lock file exists.
         if (err.code !== 'EEXIST') {
           const exists = await fs.lstat(lockPath).then(() => true, () => false);
-          if (!exists) throw err;
+          if (!exists) {
+            if (Date.now() >= deadline) throw err;
+            await sleep(5 + Math.floor(Math.random() * 20));
+            continue;
+          }
         }
-        const info = await readLockMeta(lockPath);
+
+        let info;
+        try {
+          info = await readLockMeta(lockPath);
+        } catch (metaErr) {
+          if (isTransientAccessError(metaErr)) {
+            if (Date.now() >= deadline) throw metaErr;
+            await sleep(5 + Math.floor(Math.random() * 20));
+            continue;
+          }
+          throw metaErr;
+        }
+
         if (info) {
           const ageMs = Date.now() - info.mtimeMs;
-          const dead = info.meta && isPidDead(info.meta.pid);
-          const stale = ageMs > this.staleLockMs;
-          if (dead || stale) {
-            // Re-verify exact raw token content right before reclaiming to avoid removing a fresh lock.
-            const latest = await readLockMeta(lockPath);
-            if (latest && latest.raw === info.raw && info.meta?.token) {
-              await fs.unlink(lockPath).catch(() => {});
-              continue;
+          const hasValidPid = info.meta && Number.isSafeInteger(info.meta.pid) && info.meta.pid > 0 && typeof info.meta.token === 'string';
+          // V031-01: Never steal a lock owned by a live or unknown-status PID based on age alone.
+          const reclaimDeadOwner = hasValidPid && isPidDead(info.meta.pid);
+          // V031-02: Only reclaim empty/unparseable locks (e.g., hard crash mid-init) after staleLockMs.
+          const reclaimAbandonedInit = !hasValidPid && ageMs > this.staleLockMs;
+
+          if (reclaimDeadOwner || reclaimAbandonedInit) {
+            try {
+              const latest = await readLockMeta(lockPath);
+              const latestAgeMs = latest ? Date.now() - latest.mtimeMs : 0;
+              const stillMatches = latest && latest.raw === info.raw
+                && (reclaimDeadOwner || latestAgeMs > this.staleLockMs);
+              if (stillMatches) {
+                await fs.unlink(lockPath).catch(() => {});
+                continue;
+              }
+            } catch (reclaimErr) {
+              if (isTransientAccessError(reclaimErr)) {
+                if (Date.now() >= deadline) throw reclaimErr;
+                await sleep(5 + Math.floor(Math.random() * 20));
+                continue;
+              }
+              throw reclaimErr;
             }
           }
         }
+
         if (Date.now() >= deadline) {
           throw new Error('文档写入锁超时，请稍后重试');
         }
@@ -204,16 +250,20 @@ export class DocumentStore {
         continue;
       }
 
+      // V031-02: Guarantee cleanup if writing lock metadata fails after exclusive creation.
       try {
         await handle.writeFile(lockBody, 'utf8');
-      } finally {
-        await handle.close();
+      } catch (initErr) {
+        await handle.close().catch(() => {});
+        await fs.unlink(lockPath).catch(() => {});
+        throw initErr;
       }
+      await handle.close();
 
       try {
-        return await work();
+        return await work(lockPath, token);
       } finally {
-        const info = await readLockMeta(lockPath).catch(() => null);
+        const info = await readLockMetaWithRetry(lockPath).catch(() => null);
         if (info?.meta?.token === token) {
           await fs.unlink(lockPath).catch(() => {});
         }
@@ -229,8 +279,7 @@ export class DocumentStore {
         return await fs.readFile(docPath);
       } catch (err) {
         if (err && err.code === 'ENOENT') return null;
-        const transient = err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES');
-        if (!transient || attempt === maxAttempts) throw err;
+        if (!isTransientAccessError(err) || attempt === maxAttempts) throw err;
         await sleep(5 + attempt * 5);
       }
     }
@@ -261,7 +310,7 @@ export class DocumentStore {
     }
     const nextRevision = sha256Hex(payload);
 
-    return this.#enqueue(docPath, () => this.#withFileLock(docPath, async () => {
+    return this.#enqueue(docPath, () => this.#withFileLock(docPath, async (lockPath, token) => {
       const currentRaw = await this.#readRaw(docPath);
       const currentRevision = currentRaw === null ? null : sha256Hex(currentRaw);
       if (currentRevision !== revision) {
@@ -276,6 +325,11 @@ export class DocumentStore {
           await handle.sync();
         } finally {
           await handle.close();
+        }
+        // V031-01: Verify we still own the lock immediately before committing the rename.
+        const ownerInfo = await readLockMetaWithRetry(lockPath);
+        if (ownerInfo?.meta?.token !== token) {
+          throw new Error('文档写入锁已丢失，请重新读取后再保存');
         }
         await renameWithRetry(tmpPath, docPath);
       } catch (err) {

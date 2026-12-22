@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -190,4 +191,130 @@ test('WhalelifeAdapter: cross-process interruption append and check never lose r
     const texts = JSON.parse(ver.stdout);
     assert.ok(texts.includes('first') && texts.includes('second'), `round ${round} lost record: ${ver.stdout}`);
   }
+});
+
+test('V031-01: never steals a lock owned by a live PID even after staleLockMs', async t => {
+  const { root, store } = makeStore(t, { lockTimeoutMs: 120, staleLockMs: 20 });
+  const snap = await store.save('s_live_lock', { key: 'notes', revision: null, data: { v: 1 } });
+  const extDir = path.join(root, 'sessions', 's_live_lock', 'extensions');
+  const owner = fs.readdirSync(extDir)[0];
+  const lockPath = path.join(extDir, owner, 'documents', 'notes.json.lock');
+
+  // Place a lock belonging to the current (definitely alive) PID and backdate its mtime past staleLockMs.
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'live-owner', createdAt: Date.now() - 60000 }));
+  const oldTime = new Date(Date.now() - 60000);
+  fs.utimesSync(lockPath, oldTime, oldTime);
+
+  await assert.rejects(
+    () => store.save('s_live_lock', { key: 'notes', revision: snap.revision, data: { v: 2 } }),
+    /文档写入锁超时/,
+  );
+  // Original lock and document remain untouched.
+  assert.equal(fs.existsSync(lockPath), true);
+  assert.deepEqual((await store.read('s_live_lock', 'notes')).data, { v: 1 });
+  // Different document in the same session stays writable in parallel.
+  const other = await store.save('s_live_lock', { key: 'other', revision: null, data: { ok: true } });
+  assert.deepEqual(other.data, { ok: true });
+});
+
+test('V031-01: aborts commit if lock ownership is lost before rename', async t => {
+  const { root, store } = makeStore(t, { lockTimeoutMs: 500, staleLockMs: 5000 });
+  const origRename = fsp.rename;
+  const origReadFile = fsp.readFile;
+  let tampered = false;
+  t.mock.method(fsp, 'readFile', async (p, ...args) => {
+    const res = await origReadFile(p, ...args);
+    if (!tampered && String(p).endsWith('lost.json.lock')) {
+      tampered = true;
+      return JSON.stringify({ pid: process.pid, token: 'someone-else', createdAt: Date.now() });
+    }
+    return res;
+  });
+  let renameCalled = false;
+  t.mock.method(fsp, 'rename', async (...args) => {
+    renameCalled = true;
+    return origRename(...args);
+  });
+
+  await assert.rejects(
+    () => store.save('s_lost', { key: 'lost', revision: null, data: { bad: true } }),
+    /文档写入锁已丢失/,
+  );
+  assert.equal(renameCalled, false);
+  assert.deepEqual(await store.read('s_lost', 'lost'), { revision: null, data: null });
+});
+
+test('V031-02: cleans up lock file on ENOSPC during lock init and reclaims abandoned 0-byte lock', async t => {
+  const { root, store } = makeStore(t, { lockTimeoutMs: 300, staleLockMs: 50 });
+  const origOpen = fsp.open;
+  let failedOnce = false;
+  t.mock.method(fsp, 'open', async (file, flags, mode) => {
+    const handle = await origOpen(file, flags, mode);
+    if (!failedOnce && String(file).endsWith('initfail.json.lock') && flags === 'wx') {
+      failedOnce = true;
+      const origWrite = handle.writeFile.bind(handle);
+      handle.writeFile = async () => {
+        throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+      };
+      void origWrite;
+    }
+    return handle;
+  });
+
+  await assert.rejects(
+    () => store.save('s_init', { key: 'initfail', revision: null, data: { v: 1 } }),
+    /no space left/,
+  );
+  // Immediately retries cleanly without waiting for staleLockMs.
+  const saved = await store.save('s_init', { key: 'initfail', revision: null, data: { v: 1 } });
+  assert.deepEqual(saved.data, { v: 1 });
+
+  // Simulate a crashed process leaving a 0-byte lock older than staleLockMs.
+  const extDir = path.join(root, 'sessions', 's_init', 'extensions');
+  const owner = fs.readdirSync(extDir)[0];
+  const lockPath = path.join(extDir, owner, 'documents', 'initfail.json.lock');
+  fs.writeFileSync(lockPath, '');
+  const oldTime = new Date(Date.now() - 500);
+  fs.utimesSync(lockPath, oldTime, oldTime);
+
+  const recovered = await store.save('s_init', { key: 'initfail', revision: saved.revision, data: { v: 2 } });
+  assert.deepEqual(recovered.data, { v: 2 });
+  assert.equal(fs.existsSync(lockPath), false);
+});
+
+test('V031-03: retries transient EPERM on lock metadata read and surfaces persistent EPERM', async t => {
+  const { root, store } = makeStore(t, { lockTimeoutMs: 180, staleLockMs: 5000 });
+  const extDir = path.join(root, 'sessions', 's_eperm', 'extensions');
+  const saved = await store.save('s_eperm', { key: 'notes', revision: null, data: { v: 1 } });
+  const owner = fs.readdirSync(extDir)[0];
+  const lockPath = path.join(extDir, owner, 'documents', 'notes.json.lock');
+
+  // Case 1: single transient EPERM on dead-PID lock read -> retries and succeeds.
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: 99999999, token: 'dead', createdAt: Date.now() }));
+  const origReadFile = fsp.readFile;
+  let injected = 0;
+  const mock1 = t.mock.method(fsp, 'readFile', async (p, ...args) => {
+    if (String(p).endsWith('notes.json.lock') && injected < 1) {
+      injected += 1;
+      throw Object.assign(new Error('transient eperm'), { code: 'EPERM' });
+    }
+    return origReadFile(p, ...args);
+  });
+  const updated = await store.save('s_eperm', { key: 'notes', revision: saved.revision, data: { v: 2 } });
+  assert.deepEqual(updated.data, { v: 2 });
+  assert.equal(injected, 1);
+  mock1.mock.restore();
+
+  // Case 2: persistent EPERM -> surfaces original EPERM once lockTimeoutMs elapses.
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'blocked', createdAt: Date.now() }));
+  t.mock.method(fsp, 'readFile', async (p, ...args) => {
+    if (String(p).endsWith('notes.json.lock')) {
+      throw Object.assign(new Error('persistent eperm'), { code: 'EPERM' });
+    }
+    return origReadFile(p, ...args);
+  });
+  await assert.rejects(
+    () => store.save('s_eperm', { key: 'notes', revision: updated.revision, data: { v: 3 } }),
+    err => err && err.code === 'EPERM',
+  );
 });
