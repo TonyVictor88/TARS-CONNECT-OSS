@@ -1,7 +1,8 @@
-// TARS-CONNECT-OSS 联网更新器（GitHub Releases + SHA-256 校验 + 代码/数据严格分离 + 自动备份/回滚）
+// TARS-CONNECT-OSS 联网更新器（GitHub Releases 更新包 + manifest.json + SHA-256 校验 + 代码/数据严格分离 + 自动备份/回滚）
 //
 // 用法：
-//   node scripts/updater.mjs check    --repo <owner/repo> [--current 0.2.0]
+//   node scripts/updater.mjs check    --repo <owner/repo> [--current 0.2.2]
+//   node scripts/updater.mjs upgrade  --repo <owner/repo> [--current 0.2.2] [--target <dir>] [--dry-run]
 //   node scripts/updater.mjs verify   --zip <path> --sha256 <hex>
 //   node scripts/updater.mjs apply    --zip <path> --sha256 <hex> --target <dir> [--dry-run]
 //   node scripts/updater.mjs rollback --backup <dir> --target <dir>
@@ -102,6 +103,83 @@ export function verifyArchiveChecksum(zipPath, expectedSha256) {
   return { ok: true, sha256: actual };
 }
 
+/** 读取本机当前版本号（优先 package.json） */
+export function readCurrentVersion(targetDir = process.cwd(), fallback = '0.2.2') {
+  try {
+    const pkgPath = path.join(targetDir, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (pkg?.version) return String(pkg.version).replace(/^v/, '');
+    }
+  } catch { /* ignore */ }
+  return String(fallback).replace(/^v/, '');
+}
+
+/** 按更新包清单（manifest.json）校验并拉取远程更新包，再安全应用 */
+export async function upgradeFromRelease({
+  repo,
+  currentVersion = null,
+  targetDir = process.cwd(),
+  dryRun = false,
+  backupRoot = null,
+  fetchImpl = fetch,
+  extractImpl = extractZip,
+} = {}) {
+  const curVer = currentVersion ? String(currentVersion).replace(/^v/, '') : readCurrentVersion(targetDir);
+  const info = await checkLatestRelease({ repo, currentVersion: curVer, fetchImpl });
+  if (!info.ok) return info;
+  if (!info.hasUpdate) {
+    return { ok: true, upToDate: true, currentVersion: curVer, latestVersion: info.latestVersion, releaseUrl: info.releaseUrl };
+  }
+  if (!info.manifestUrl || !info.zipUrl) {
+    return {
+      ok: false,
+      error: '最新 Release 缺少 manifest.json 或 .zip 更新包附件',
+      latestVersion: info.latestVersion,
+      releaseUrl: info.releaseUrl,
+    };
+  }
+  const mRes = await fetchImpl(info.manifestUrl, {
+    headers: { Accept: 'application/json', 'User-Agent': 'tars-connect-oss-updater' },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!mRes.ok) return { ok: false, error: `下载 manifest.json 失败：HTTP ${mRes.status}` };
+  const manifest = await mRes.json();
+  if (!manifest?.sha256) return { ok: false, error: 'manifest.json 缺少 sha256 字段' };
+
+  const tmpDir = path.join(os.tmpdir(), `tars-oss-pkg-${Date.now()}`);
+  const zipName = path.basename(String(manifest.file || `tars-connect-oss-v${info.latestVersion}.zip`));
+  const zipPath = path.join(tmpDir, zipName);
+  const extDir = path.join(tmpDir, 'extracted');
+  fs.mkdirSync(tmpDir, { recursive: true });
+  try {
+    const zRes = await fetchImpl(info.zipUrl, {
+      headers: { 'User-Agent': 'tars-connect-oss-updater' },
+      signal: AbortSignal.timeout(180000),
+    });
+    if (!zRes.ok) return { ok: false, error: `下载更新包失败：HTTP ${zRes.status}` };
+    const buf = Buffer.from(await zRes.arrayBuffer());
+    if (Number.isFinite(Number(manifest.sizeBytes)) && Number(manifest.sizeBytes) > 0 && buf.length !== Number(manifest.sizeBytes)) {
+      return { ok: false, error: `更新包大小不一致（期望 ${manifest.sizeBytes} 字节，实收 ${buf.length} 字节）` };
+    }
+    fs.writeFileSync(zipPath, buf);
+    const chk = verifyArchiveChecksum(zipPath, manifest.sha256);
+    if (!chk.ok) return chk;
+    extractImpl(zipPath, extDir);
+    const applied = applyExtractedDir({ extractedDir: extDir, targetDir, dryRun, backupRoot });
+    return {
+      ...applied,
+      fromVersion: curVer,
+      toVersion: info.latestVersion,
+      packageFile: zipName,
+      sha256: chk.sha256,
+      releaseUrl: info.releaseUrl,
+    };
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
 function listFilesRecursive(dir, base = dir, acc = []) {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, ent.name);
@@ -189,7 +267,21 @@ if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) {
     return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback;
   };
   if (cmd === 'check') {
-    const r = await checkLatestRelease({ repo: getArg('repo'), currentVersion: getArg('current', '0.2.0') });
+    const targetDir = path.resolve(getArg('target', process.cwd()));
+    const r = await checkLatestRelease({
+      repo: getArg('repo'),
+      currentVersion: getArg('current', readCurrentVersion(targetDir)),
+    });
+    console.log(JSON.stringify(r, null, 2));
+    process.exit(r.ok ? 0 : 1);
+  } else if (cmd === 'upgrade') {
+    const targetDir = path.resolve(getArg('target', process.cwd()));
+    const r = await upgradeFromRelease({
+      repo: getArg('repo'),
+      currentVersion: getArg('current', '') || null,
+      targetDir,
+      dryRun: args.includes('--dry-run'),
+    });
     console.log(JSON.stringify(r, null, 2));
     process.exit(r.ok ? 0 : 1);
   } else if (cmd === 'verify') {

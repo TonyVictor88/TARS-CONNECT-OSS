@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.2.2 (2026-12-22)
+- 重写 **README.md**：补充完整的**项目来源**、**项目目标与愿景**、**五大核心应用场景**、架构图与**基于更新包的联网更新部署说明**。
+- 升级 **scripts/updater.mjs**：新增 `upgrade` 命令（`upgradeFromRelease`）与 `readCurrentVersion`，自动从 GitHub Releases 读取 `manifest.json`、下载 `.zip` 更新包、校验文件大小与 `SHA-256`、保护用户数据目录、备份 `.rollback/` 并幂等迁移新配置字段。
+- 同步 `package.json` 版本号至 `0.2.2`，补充 `OSS-9` 更新包全链路单测。
+
 ## v0.2.1 (2026-12-21)
 - 补齐 `assets/`（应用图标、favicon、`.ico`、`DIN` / `MiSans` 字体），修复开源包静态资源 404。
 - 新增 **docs/persona-conversion-guide.md**：给用户自己的 AI Agent 使用的角色卡（SillyTavern V2/V3 JSON、PNG `chara`、纯文本）无损转换与防乱说话清洗规范。

@@ -9,6 +9,7 @@ import {
   migrateConfigDefaults,
   applyExtractedDir,
   rollbackFromBackup,
+  upgradeFromRelease,
 } from '../scripts/updater.mjs';
 import { checkNodeVersion, validatePersonaText } from '../scripts/doctor.mjs';
 
@@ -143,5 +144,64 @@ test('OSS-8: 静态图标、角色卡转换规范与契约总索引齐全', () =
     'plugins/contract/manifest.json',
   ]) {
     assert.equal(fs.existsSync(path.join(ROOT, rel)), true, `缺少 ${rel}`);
+  }
+});
+
+test('OSS-9: upgradeFromRelease 按更新包清单校验大小与 SHA-256 并安全应用', async () => {
+  const crypto = await import('node:crypto');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-pkg-upd-'));
+  const tgtDir = path.join(tmp, 'tgt');
+  fs.mkdirSync(tgtDir, { recursive: true });
+  fs.writeFileSync(path.join(tgtDir, 'package.json'), JSON.stringify({ version: '0.2.1' }));
+  fs.writeFileSync(path.join(tgtDir, 'app.js'), 'old');
+  const fakeZip = Buffer.from('FAKE_ZIP_CONTENT_V022');
+  const goodSha = crypto.createHash('sha256').update(fakeZip).digest('hex');
+
+  const makeFetch = (manifestObj, zipBytes) => async (url) => {
+    if (url.includes('/releases/latest')) {
+      return {
+        ok: true,
+        json: async () => ({
+          tag_name: 'v0.2.2',
+          html_url: 'https://github.com/example/repo/releases/tag/v0.2.2',
+          assets: [
+            { name: 'manifest.json', browser_download_url: 'https://example.test/manifest.json' },
+            { name: 'tars-connect-oss-v0.2.2.zip', browser_download_url: 'https://example.test/pkg.zip' },
+          ],
+        }),
+      };
+    }
+    if (url.endsWith('/manifest.json')) {
+      return { ok: true, json: async () => manifestObj };
+    }
+    return { ok: true, arrayBuffer: async () => zipBytes.buffer.slice(zipBytes.byteOffset, zipBytes.byteOffset + zipBytes.byteLength) };
+  };
+
+  try {
+    // 1. 错误 SHA-256 必须拦截
+    const badRes = await upgradeFromRelease({
+      repo: 'example/repo',
+      targetDir: tgtDir,
+      fetchImpl: makeFetch({ version: '0.2.2', file: 'tars-connect-oss-v0.2.2.zip', sizeBytes: fakeZip.length, sha256: '0'.repeat(64) }, fakeZip),
+    });
+    assert.equal(badRes.ok, false);
+    assert.equal(fs.readFileSync(path.join(tgtDir, 'app.js'), 'utf8'), 'old');
+
+    // 2. 正确清单 + mock 解压器应成功应用
+    const okRes = await upgradeFromRelease({
+      repo: 'example/repo',
+      targetDir: tgtDir,
+      fetchImpl: makeFetch({ version: '0.2.2', file: 'tars-connect-oss-v0.2.2.zip', sizeBytes: fakeZip.length, sha256: goodSha }, fakeZip),
+      extractImpl: (_zipPath, destDir) => {
+        fs.mkdirSync(destDir, { recursive: true });
+        fs.writeFileSync(path.join(destDir, 'app.js'), 'new-v022');
+      },
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.fromVersion, '0.2.1');
+    assert.equal(okRes.toVersion, '0.2.2');
+    assert.equal(fs.readFileSync(path.join(tgtDir, 'app.js'), 'utf8'), 'new-v022');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
