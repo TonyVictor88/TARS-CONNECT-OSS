@@ -17442,6 +17442,7 @@ async function main() {
     forgetConversationCaches(key);
     if (!sessionId) { saveState(); saveSocialV2State(); return; }
     collectors.delete(sessionId);
+    forgetSessionTurns(sessionId);
     activeSessionEntryKey.delete(sessionId);
     abortedLowPrioritySessions.delete(sessionId);
     sessionModels.delete(sessionId);
@@ -29327,6 +29328,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           delete state.sessionPolicies[key];
           removeReverse(oldSessionId, key);
           collectors.delete(oldSessionId);
+          forgetSessionTurns(oldSessionId);
           sendToolSucceededSessions.delete(oldSessionId);
           pendingSendToolCalls.delete(oldSessionId);
           v2TurnStartAt.delete(oldSessionId);
@@ -29430,6 +29432,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           state.sessionPolicies = {};
           reverse.clear();
           collectors.clear();
+          turnRequestQueue.clear();
+          turnContextByTurnId.clear();
+          activeTurnContextBySid.clear();
+          persistActiveTurnContextSnapshot();
           sendToolSucceededSessions.clear();
           pendingSendToolCalls.clear();
           v2TurnStartAt.clear();
@@ -36440,6 +36446,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       delete state.sessionPolicies[key];
       removeReverse(old, key);
       collectors.delete(old);
+      forgetSessionTurns(old);
       sendToolSucceededSessions.delete(old);
       pendingSendToolCalls.delete(old);
       v2TurnStartAt.delete(old);
@@ -39874,7 +39881,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       if (ctx.requestId === requestId) turnContextByTurnId.delete(turnKey);
     }
   }
-  function bindTurnContextById(sessionId, turnId, req) {
+  function bindTurnContextById(sessionId, turnId, req, started = false) {
     if (turnId == null) return;
     const queue = turnRequestQueue.get(sessionId);
     if (queue) {
@@ -39891,34 +39898,65 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       finishedRooms: new Set(),
       spawnedSubagents: []
     };
+    ctx.muxStarted = started;
     turnContextByTurnId.set(`${sessionId}:${turnId}`, ctx);
-    activeTurnContextBySid.set(sessionId, ctx);
-    persistActiveTurnContextSnapshot();
+    // RPC 受理不等于已开始。后续排队回合必须等自己的 start 才能替换活动指针。
+    if (started || !activeTurnContextBySid.has(sessionId)) {
+      activeTurnContextBySid.set(sessionId, ctx);
+      persistActiveTurnContextSnapshot();
+    }
     return ctx;
   }
   function bindTurnContextOnStart(sessionId, turnId) {
     if (turnId == null) return;
     const existing = turnContextByTurnId.get(`${sessionId}:${turnId}`);
-    if (existing) return existing;
+    if (existing) {
+      if (!existing.muxStarted || !activeTurnContextBySid.has(sessionId)) {
+        existing.muxStarted = true;
+        activeTurnContextBySid.set(sessionId, existing);
+        persistActiveTurnContextSnapshot();
+      }
+      return existing;
+    }
     const queue = turnRequestQueue.get(sessionId);
     const req = queue && queue.length ? queue.shift() : null;
     if (!req) return null;
     if (queue && queue.length === 0) turnRequestQueue.delete(sessionId);
-    const ctx = bindTurnContextById(sessionId, turnId, req);
+    const ctx = bindTurnContextById(sessionId, turnId, req, true);
     log(`[turn-routing] ${sessionId} turn ${turnId} ← ${req.kind} ${req.originKey}（${req.requestId}）`);
     return ctx;
   }
   function resolveActiveTurnContext(sessionId, turnId) {
-    if (turnId != null) {
-      const exact = turnContextByTurnId.get(`${sessionId}:${turnId}`);
-      if (exact) return exact;
-    }
+    if (turnId != null) return turnContextByTurnId.get(`${sessionId}:${turnId}`) || null;
     return activeTurnContextBySid.get(sessionId) || null;
   }
   function clearTurnContext(sessionId, turnId) {
-    if (turnId != null) turnContextByTurnId.delete(`${sessionId}:${turnId}`);
-    activeTurnContextBySid.delete(sessionId);
-    persistActiveTurnContextSnapshot();
+    if (turnId == null) return;
+    const exact = resolveActiveTurnContext(sessionId, turnId);
+    turnContextByTurnId.delete(`${sessionId}:${turnId}`);
+    const calls = toolCallNames.get(sessionId);
+    for (const [id, call] of calls ?? []) {
+      if (call.turnId != null && String(call.turnId) === String(turnId)) calls.delete(id);
+    }
+    if (calls && !calls.size) toolCallNames.delete(sessionId);
+    if (exact && activeTurnContextBySid.get(sessionId) === exact) {
+      activeTurnContextBySid.delete(sessionId);
+      persistActiveTurnContextSnapshot();
+    }
+  }
+  function forgetSessionTurns(sessionId) {
+    turnRequestQueue.delete(sessionId);
+    for (const [key, ctx] of turnContextByTurnId) {
+      if (ctx.sessionId === sessionId) turnContextByTurnId.delete(key);
+    }
+    if (activeTurnContextBySid.delete(sessionId)) persistActiveTurnContextSnapshot();
+  }
+  function clearTurnMarkers(sessionId) {
+    v2TurnStartAt.delete(sessionId);
+    turnLeaseNoted.delete(sessionId);
+    sendToolSucceededSessions.delete(sessionId);
+    pendingSendToolCalls.delete(sessionId);
+    if (!collectors.has(sessionId)) toolCallNames.delete(sessionId);
   }
   function isCurrentRoutedSession(key, sessionId) {
     if (isCurrentSession(key, sessionId)) return true;
@@ -40338,7 +40376,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     }
     if (accepted.result.value?.turn != null) {
       const turnKey = `${sessionId}:${accepted.result.value.turn}`;
-      if (!turnContextByTurnId.has(turnKey)) bindTurnContextById(sessionId, accepted.result.value.turn, turnReq);
+      // RPC 回包可能比 start/end 对更晚，已消费的登记不能再被旧回包复活。
+      if (!turnContextByTurnId.has(turnKey) && turnRequestQueue.get(sessionId)?.includes(turnReq)) {
+        bindTurnContextById(sessionId, accepted.result.value.turn, turnReq);
+      }
     }
     if (wakeSnapshot && isCurrentSession(routedKey, sessionId)
         && socialV2.conversations.get(canonicalV2Key(stateKey)) === wakeState
@@ -43841,6 +43882,7 @@ if (!lines.length) return '';
       modelAppliedSessions.delete(old);
       sessionModelOverrides.delete(old);
       collectors.delete(old);
+      forgetSessionTurns(old);
       sendToolSucceededSessions.delete(old);
       pendingSendToolCalls.delete(old);
       v2TurnStartAt.delete(old);
@@ -44799,9 +44841,8 @@ if (!lines.length) return '';
     }
     const ended = collector ? collector.push(event) : null;
     if (ended) {
-      // 回合正常收尾：collector 立刻释放。v2TurnStartAt 留给调用方（无行动判定要用它），
-      // 调用方在 `if (ended)` 分支里用完再删。
-      collectors.delete(sessionId);
+      // 一个 SID 的 collector 可以同时持有多个未结束回合。
+      if (collector.size() === 0) collectors.delete(sessionId);
     } else if (event?.type === 'turn/end' && (!collector || collector.size?.() === 0)) {
       collectors.delete(sessionId);
       v2TurnStartAt.delete(sessionId);
@@ -44838,6 +44879,7 @@ if (!lines.length) return '';
             // W96 回归锚：const key = activeConsoleMember || resolveReverseKey(frame.sessionId)
             let key = activeConsoleMember || resolveReverseKey(frame.sessionId);
             if (frame.event.type === 'turn/start' && frame.sessionId) {
+              if (collectors.get(frame.sessionId)?.has(frame.event.data?.turn)) continue;
               const ctx = bindTurnContextOnStart(frame.sessionId, frame.event.data?.turn);
               if (ctx && ctx.stateKey && !activeConsoleMember) {
                 key = ctx.stateKey;
@@ -44878,10 +44920,17 @@ if (!lines.length) return '';
                   if (frame.sessionId !== slangLearnerSessionId) learnerSessions.delete(frame.sessionId);
                 }
               }
+              if (frame.event.type === 'turn/end') clearTurnContext(frame.sessionId, frame.event.data?.turn);
               continue;
             }
             // 追踪当前 turn 是否成功调用过 MCP 发送类工具：
-            if (!isCurrentRoutedSession(key, frame.sessionId)) continue;
+            if (!isCurrentRoutedSession(key, frame.sessionId)) {
+              if (frame.event.type === 'turn/end') {
+                trackTurnEvent(frame.sessionId, frame.event);
+                clearTurnContext(frame.sessionId, frame.event.data?.turn);
+              }
+              continue;
+            }
             // 只有“发送成功”才跳过自动转发；如果工具调用失败，仍允许 AI 的文本正常发出。
             if (frame.event.type === 'turn/start') {
               sendToolSucceededSessions.delete(frame.sessionId);
@@ -44921,17 +44970,28 @@ if (!lines.length) return '';
                   nameMap = new Map();
                   toolCallNames.set(frame.sessionId, nameMap);
                 }
-                nameMap.set(String(callId), toolName);
+                const owner = resolveActiveTurnContext(frame.sessionId, frame.event.data?.turn);
+                nameMap.set(String(callId), { name: toolName,
+                  turnId: frame.event.data?.turn ?? owner?.turnId, requestId: owner?.requestId });
               }
             }
             if (frame.event.type === 'tool/result') {
               const callId = frame.event.data?.message?.source?.callId;
-              const toolName = callId != null ? (toolCallNames.get(frame.sessionId)?.get(String(callId)) ?? '') : '';
+              const call = callId != null ? toolCallNames.get(frame.sessionId)?.get(String(callId)) : null;
+              const toolName = call?.name ?? '';
+              const turnId = frame.event.data?.turn ?? frame.event.data?.message?.source?.turn ?? call?.turnId;
+              if (call?.turnId != null && String(turnId) !== String(call.turnId)) {
+                log('[turn-routing] 忽略不匹配的工具结果 ' + frame.sessionId);
+                continue;
+              }
               const resultBlock = frame.event.data?.message?.content?.[0];
               const resultError = frame.event.data?.message?.isError === true || resultBlock?.isError === true;
               const errorText = resultError ? String(resultBlock?.text ?? resultBlock?.error ?? frame.event.data?.message?.error ?? '') : '';
               // W97：自动捕获子代理返回，落绑定并同步角色组模型。
-              const turnCtxForTool = resolveActiveTurnContext(frame.sessionId, null);
+              const turnCtxForTool = resolveActiveTurnContext(frame.sessionId, turnId);
+              const active = activeTurnContextBySid.get(frame.sessionId);
+              if (call?.requestId && call.requestId !== turnCtxForTool?.requestId) continue;
+              if (turnCtxForTool?.stateKey) key = turnCtxForTool.stateKey;
               if (!resultError && turnCtxForTool && /delegate/i.test(toolName)) {
                 const parsed = parseSubagentActivationResult(resultBlock?.text ?? resultBlock?.content ?? '');
                 if (parsed?.subagentId) {
@@ -44960,6 +45020,7 @@ if (!lines.length) return '';
               });
               if (callId != null) {
                 toolCallNames.get(frame.sessionId)?.delete(String(callId));
+                if (active && active !== turnCtxForTool) continue;
                 const pending = pendingSendToolCalls.get(frame.sessionId);
                 if (pending?.has(callId)) {
                   pending.delete(callId);
@@ -44976,12 +45037,16 @@ if (!lines.length) return '';
             }
             // collector 生命周期见 trackTurnEvent()：只为 turn/start 建、空壳 turn/end 即清。
             const { ended } = trackTurnEvent(frame.sessionId, frame.event);
+            if (!ended && frame.event.type === 'turn/end') clearTurnContext(frame.sessionId, frame.event.data?.turn);
             if (ended) {
               const turnCtx = resolveActiveTurnContext(frame.sessionId, ended.turn);
+              const active = activeTurnContextBySid.get(frame.sessionId);
+              const late = active && active !== turnCtx;
               const relayTurn = Boolean(turnCtx && isRelayKindV2(turnCtx.kind));
+              clearTurnContext(frame.sessionId, ended.turn);
               // W12：回合真的结束了 ⇒ 在途低优登记清掉（打断标记保留到 TTL，用来继续拦发送）。
-              markAutonomousTurnEndV2(key, frame.sessionId);
-              if (activeSessionEntryKey.get(frame.sessionId) === 'console:watch') activeSessionEntryKey.delete(frame.sessionId);
+              if (!late) markAutonomousTurnEndV2(key, frame.sessionId);
+              if (!late && activeSessionEntryKey.get(frame.sessionId) === 'console:watch') activeSessionEntryKey.delete(frame.sessionId);
               // ── console 直通：这一轮是面板发起的，文本只回 HTTP，永不进下面任何发送分支 ──
               // 认领判据：点名叫 waiter.turn；QQ 回合的 turn id 永远对不上（见 consoleTurns 注释）。
               // 这个 continue 落在 silentQueue 与动作闸之前 ⇒ 结构上不可能发到 QQ。
@@ -44995,6 +45060,7 @@ if (!lines.length) return '';
                 );
                 if (claimed) {
                   consoleTurns.delete(key);
+                  if (!late) clearTurnMarkers(frame.sessionId);
                   if (ended.reason.kind === 'completed') {
                     const t = String(ended.text ?? '');
                     cw.resolve({ text: t, plain: mdToPlain(t), empty: !t.trim() });
@@ -45009,6 +45075,11 @@ if (!lines.length) return '';
                   log(`[console] ${key} turn ${ended.turn} ${ended.reason.kind}，文本 ${String(ended.text ?? '').length} 字，未发 QQ`);
                   continue;
                 }
+              }
+              // 旧结束帧不能消费新回合的发送标记、静默队列或当前房间的回复目标。
+              if (late) {
+                log('[turn-routing] 忽略非活动回合的自动回发 ' + frame.sessionId + ' turn ' + ended.turn);
+                continue;
               }
               // 回合正常完成 = 本地模型活着（纯工具调用回合也算）：清零该 key 的连续失败计数。
               // 刻意不清 usingFallback：兜底后要一直留在云端，直到管理员显式 /model local，
@@ -45043,16 +45114,10 @@ if (!lines.length) return '';
                   log(`[reserved2] ${key} 回合结束但缺少 turn/start（重连补发），跳过无行动计数`);
                 }
               }
-              v2TurnStartAt.delete(frame.sessionId);
-              collectors.delete(frame.sessionId);
-              clearTurnContext(frame.sessionId, ended.turn);
-              turnLeaseNoted.delete(frame.sessionId);
               const sendToolSucceeded = sendToolSucceededSessions.has(frame.sessionId);
               // 发送工具调了但结果还没回来：兜底必须让路，否则可能出现「工具发一条 + 兜底再发一条」。
               const sendToolPending = (pendingSendToolCalls.get(frame.sessionId)?.size ?? 0) > 0;
-              sendToolSucceededSessions.delete(frame.sessionId);
-              pendingSendToolCalls.delete(frame.sessionId);
-              toolCallNames.delete(frame.sessionId);
+              clearTurnMarkers(frame.sessionId);
               // 标记本次 turn 是否为“活跃超时退场”发言（用于准确回到观望，避免把旧回复误判为退场）
               const isFarewell = social.exitingSessions.has(frame.sessionId);
               if (isFarewell) social.exitingSessions.delete(frame.sessionId);
@@ -45145,7 +45210,6 @@ if (!lines.length) return '';
                 // W97：外部 relay 回合的默认文本绝不自动外发；必须由子代理显式调用发送工具。
                 if (relayTurn) {
                   log(`[turn-routing] relay 回合不自动外发 (${key})`);
-                  clearTurnContext(frame.sessionId, ended.turn);
                   continue;
                 }
                 // 本回合已经通过 MCP 发送工具成功发出消息：跳过自动转发，避免重复发送。
