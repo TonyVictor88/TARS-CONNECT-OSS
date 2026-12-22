@@ -17153,6 +17153,10 @@ async function main() {
   let dshMissCount = 0;
   const DSH_MISS_THRESHOLD = 2;
   let dshCheckStarted = false;
+  let dshCheckInFlight = null;
+  let dshCheckAfter = 0;
+  let dshCheckFailures = 0;
+  let modeRevision = 0;
   let snowlumaWatchStarted = false; // SnowLuma 上游健康探测只启动一次（见 startSnowlumaWatch）
   let currentMode = 'chat'; // chat | closed-agent | reserved（仿真模式，由 DSH settings / state/mode.json 驱动）
   let lastMode = currentMode;
@@ -17207,9 +17211,8 @@ async function main() {
   };
 
   // 从 DSH settings 读取桥接模式；命名空间未注册时回退本地 state/mode.json
-  async function refreshMode() {
+  function refreshMode(s) {
     try {
-      const s = unwrap(await api.settings.describe({}), 'settings.describe');
       // DSH 的默认 preset（`agent-presets` 命名空间的 default）——closed-agent 的兜底值来源
       const presetNs = s.namespaces.find((n) => n.ns === 'agent-presets');
       const defaultPreset = settingFromDshNamespace(presetNs, 'default');
@@ -17261,7 +17264,7 @@ async function main() {
   /** 拉取 DSH 当前可用的 agent preset 清单（供控制台下拉与 closed-agent 兜底使用）。 */
   async function refreshPresetList() {
     try {
-      const { presets: list } = unwrap(await api.agentPresets.list({}), 'agentPresets.list');
+      const { presets: list } = unwrap(await api.agentPresets.list({}, AbortSignal.timeout(10_000)), 'agentPresets.list');
       dshPresetIds = list.map((p) => String(p.id));
       if (!dshDefaultPreset) {
         const marked = list.find((p) => p.isDefault === true);
@@ -17565,15 +17568,39 @@ async function main() {
       flushQueueAgain = false;
     }
   };
-  const checkDsh = async () => {
-    let ok = false;
+  const checkDsh = () => {
+    if (dshCheckInFlight) return dshCheckInFlight;
+    dshCheckInFlight = runDshCheck().finally(() => { dshCheckInFlight = null; });
+    return dshCheckInFlight;
+  };
+  async function runDshCheck() {
+    const revision = modeRevision;
+    const startedAt = Date.now();
+    let settings;
     try {
-      await api.settings.describe({});
-      ok = true;
-    } catch {}
-    if (ok) {
-      dshMissCount = 0;   // 探测成功 ⇒ 清零（恢复立即生效，不等阈值）
-      await refreshMode();
+      settings = unwrap(await api.settings.describe({}, AbortSignal.timeout(10_000)), 'settings.describe');
+    } catch {
+      // 业务拒绝与传输失败都计入连续失败。前两次仍按 5 秒节拍，随后最多 30 秒。
+      dshCheckFailures++;
+      const delay = Math.min(30_000, 5000 * 2 ** Math.min(3, dshCheckFailures - 1));
+      dshCheckAfter = startedAt + delay;
+      if (dshReady) {
+        dshMissCount += 1;
+        if (dshMissCount >= DSH_MISS_THRESHOLD) {
+          dshReady = false;
+          dshMissCount = 0;
+          log(`⚠️ DSH 不可用（连续 ${DSH_MISS_THRESHOLD} 次探测失败，重启中？），QQ 消息将入队等待`);
+        } else {
+          log(`（DSH 探测第 ${dshMissCount} 次失败，未达阈值 ${DSH_MISS_THRESHOLD}，不判掉线）`);
+        }
+      }
+      return;
+    }
+    dshCheckFailures = 0;
+    dshCheckAfter = 0;
+    dshMissCount = 0;
+    if (revision === modeRevision) {
+      refreshMode(settings);
       // DSH 起来后拉一次 preset 清单；DSH 重启（dshReady 由 false 变 true）时再拉一次。
       if (!dshReady || dshPresetIds.length === 0) {
         try { await refreshPresetList(); } catch {}
@@ -17592,7 +17619,7 @@ async function main() {
           }
           log('桥接模式已确定为 reserved2，恢复有限睡眠定时器');
         }
-        try { await flushQueue(); } catch (error) { log('补投队列异常:', error?.message ?? error); }
+        void flushQueue().catch((error) => log('补投队列异常:', error?.message ?? error));
         // DSH 恢复后，把离线期间攒下的黑话学习窗口补触发，并归档历史黑话学习会话
         for (const key of [...slangWindows.keys()]) maybeQueueSlangExtraction(key);
         void archiveStaleSlangSessionsOnce().catch(() => {});
@@ -17618,23 +17645,17 @@ async function main() {
       }
       // 待机队列不启快速重试，下一次活动端就绪检查时再尝试。
       if (queued.size && isActiveRole() && !flushingQueue) scheduleQueueFlush(0);
-    } else if (dshReady) {
-      // 连续失败才判掉线（见 dshMissCount 注释）。抖动只计数不动作。
-      dshMissCount += 1;
-      if (dshMissCount >= DSH_MISS_THRESHOLD) {
-        dshReady = false;
-        dshMissCount = 0;
-        log(`⚠️ DSH 不可用（连续 ${DSH_MISS_THRESHOLD} 次探测失败，重启中？），QQ 消息将入队等待`);
-      } else {
-        log(`（DSH 探测第 ${dshMissCount} 次失败，未达阈值 ${DSH_MISS_THRESHOLD}，不判掉线）`);
-      }
     }
-  };
+  }
   function startDshWatch() {
     if (dshCheckStarted) return;
     dshCheckStarted = true;
-    checkDsh();
-    setInterval(checkDsh, 5000);
+    const poll = () => {
+      if (Date.now() < dshCheckAfter || dshCheckInFlight) return;
+      return checkDsh().catch((error) => log('DSH 巡检异常:', error?.message ?? error));
+    };
+    void poll();
+    setInterval(poll, 5000);
   }
 
   // ── SnowLuma 上游健康：**连上了 ≠ 收得到** ──────────────────────────────────
@@ -21197,6 +21218,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             drainAllPromptQueues('模式切换，已取消排队中的投递');
             log('控制台：模式离开二代仿真模式，清理 reserved2 定时器与排队投递');
           }
+          modeRevision++; // 使这次控制台提交前发出的 settings.describe 快照失效
           currentMode = requestedMode;
           lastMode = requestedMode;
           reconcileSessionPolicies();
