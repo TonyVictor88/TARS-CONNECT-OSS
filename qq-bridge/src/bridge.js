@@ -13,7 +13,8 @@ import crypto from 'node:crypto';
 // 存档下载要现场打 tar.gz：只在响应时把目录内容**流式**压出去，不把整包读进内存。
 import zlib from 'node:zlib';
 // 存档导出要现场打 zip（同样是流式）：PassThrough 当写入口，文件内容一律 createReadStream。
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
+import * as archiveData from './archive-data.mjs';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import yaml from 'js-yaml';
 import { extractPresetPrefix, locatePersonaPrefixBlock, presetPromptBlockers, presetPromptWarnings, renderPresetPromptYaml, upsertPromptRulesBlock, writePresetPrefixBlock } from './preset-prompt.js';
@@ -1074,7 +1075,7 @@ function recoverSocialV2IfCorrupt() {
       }
       if (!socialV2LooksUsable(obj)) continue;
       // 走 atomicWriteJson 而不是直接 copyFile：顺手保证 0600 与「要么完整要么不存在」。
-      atomicWriteJson(SOCIAL_V2_FILE, obj);
+      atomicWriteJson(SOCIAL_V2_FILE, archiveData.restoredState(obj));
       restoredFrom = id;
       break;
     }
@@ -1169,90 +1170,71 @@ async function createArchiveSnapshot(options = {}) {
   const prefix = String(options?.prefix ?? '');
   await fs.promises.mkdir(ARCHIVES_DIR, { recursive: true });
   const startedAt = Date.now();
-  let name = prefix + stampForFileName(startedAt);
-  let dir = path.join(ARCHIVES_DIR, name);
-  let created = false;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    try {
-      await fs.promises.mkdir(dir, { recursive: false });
-      created = true;
-      break;
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
-      name = prefix + stampForFileName(startedAt + (attempt + 1) * 1000);
-      dir = path.join(ARCHIVES_DIR, name);
-    }
-  }
-  if (!created) throw new Error('存档目录重名过多，请稍后再试');
-  // 存档里含 config.json（可能带 consoleToken）与 state/agent-tokens.json，权限按 state/ 同级收紧。
-  await fs.promises.chmod(dir, 0o700).catch(() => {});
-
-  // W12（存档脱敏）：config.json 与 state/agent-tokens.json 里是**明文凭据**
-  // （consoleToken / accessToken / apiKey / agentToken 等）。存档会被人下载、被同步盘
-  // 带走、被复制到别的机器，所以落盘前统一把值换成 '[REDACTED]' ——
-  // 键名与结构保留（人工排查还能看出「这里原本有凭据」），值一律不落明文。
-  const SECRET_KEY_RE = /^(?:consoleToken|accessToken|apiKey|agentToken|refreshToken|authToken|wsToken|password|secret)$/i;
-  const redactSecretsDeep = (node) => {
-    if (Array.isArray(node)) return node.map(redactSecretsDeep);
-    if (!node || typeof node !== 'object') return node;
-    const out = {};
-    for (const [k, v] of Object.entries(node)) {
-      if (SECRET_KEY_RE.test(k) && (typeof v === 'string' || typeof v === 'number')) {
-        out[k] = '[REDACTED]';
-        continue;
+  const pending = await fs.promises.mkdtemp(path.join(ARCHIVES_DIR, '.pending-'));
+  let published = false;
+  try {
+    const copied = await writeArchiveContents(pending, options, startedAt);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const name = prefix + stampForFileName(startedAt + attempt * 1000);
+      const dest = path.join(ARCHIVES_DIR, name);
+      if (fs.existsSync(dest)) continue;
+      try { await fs.promises.rename(pending, dest); }
+      catch (error) {
+        if (fs.existsSync(dest)) continue;
+        throw error;
       }
-      out[k] = redactSecretsDeep(v);
+      published = true;
+      return { name, ...archiveDirStats(dest), copied };
     }
-    return out;
-  };
-  // 读 → 脱敏 → 写。JSON 解析失败就整份不存：宁可少一份快照，也不落一份明文凭据。
-  const copyRedactedJson = async (src, destName) => {
-    try {
-      const raw = await fs.promises.readFile(src);
-      const rawText = raw.toString('utf8');
-      const parsed = JSON.parse(rawText.charCodeAt(0) === 0xFEFF ? rawText.slice(1) : rawText);
-      const dest = path.join(dir, destName);
-      await fs.promises.writeFile(dest, `${JSON.stringify(redactSecretsDeep(parsed), null, 2)}\n`, { mode: 0o600 });
-      copied.push({ name: destName, bytes: (await fs.promises.stat(dest)).size, redacted: true });
-    } catch {
-      // 不存在 / 解析失败：跳过这一份，不打断整次存档
-    }
-  };
+    throw new Error('存档目录重名过多，请稍后再试');
+  } finally {
+    if (!published) await fs.promises.rm(pending, { force: true, recursive: true });
+  }
+}
 
+async function writeArchiveContents(dir, options, startedAt) {
   const copied = [];
-  const copyOne = async (src, destName) => {
-    try {
-      const st = await fs.promises.stat(src);
-      if (!st.isFile()) return;
-      const dest = path.join(dir, destName);
-      await fs.promises.copyFile(src, dest);
-      await fs.promises.chmod(dest, 0o600).catch(() => {});
-      copied.push({ name: destName, bytes: st.size });
-    } catch {
-      // 不存在 / 读不到：跳过，不打断整次存档
+  const copyJson = async (src, destName) => {
+    let raw;
+    try { raw = await fs.promises.readFile(src, 'utf8'); }
+    catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
     }
+    const safe = archiveData.sanitized(raw, destName);
+    await fs.promises.writeFile(path.join(dir, destName), safe, { mode: 0o600, flag: 'wx' });
+    copied.push({ name: destName, bytes: Buffer.byteLength(safe), redacted: true });
   };
-
-  await copyRedactedJson(path.join(ROOT, 'config.json'), 'config.json');
+  await copyJson(path.join(ROOT, 'config.json'), 'config.json');
   let stateNames = [];
   try {
     stateNames = (await fs.promises.readdir(STATE_DIR, { withFileTypes: true }))
       .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.json'))
       .map((e) => e.name)
       .sort();
-  } catch {
-    stateNames = [];
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
   }
   for (const n of stateNames) {
-    // agent-tokens.json 是凭据文件：脱敏复制。其余状态文件不含凭据，原样复制。
-    if (/agent-tokens\.json$/i.test(n)) await copyRedactedJson(path.join(STATE_DIR, n), `state-${n}`);
-    else await copyOne(path.join(STATE_DIR, n), `state-${n}`);
+    await copyJson(path.join(STATE_DIR, n), `state-${n}`);
+  }
+  // Older archives can include roles. Back up the targeted local roles too.
+  for (const ent of options.entries ?? []) {
+    if (!ent.archiveName.startsWith('roles/') || !fs.existsSync(ent.to)) continue;
+    await fs.promises.mkdir(path.join(dir, 'roles'), { recursive: true, mode: 0o700 });
+    if (ent.archiveName.endsWith('.json')) await copyJson(ent.to, ent.archiveName);
+    else {
+      const dest = path.join(dir, ent.archiveName);
+      await fs.promises.copyFile(ent.to, dest, fs.constants.COPYFILE_EXCL);
+      copied.push({ name: ent.archiveName, bytes: (await fs.promises.stat(dest)).size });
+    }
   }
 
   const manifest = {
     version: 1,
     createdAt: isoWithOffset(new Date(startedAt)),
-    files: copied.map((f) => ({ name: f.name, bytes: f.bytes })),
+    files: copied,
+    credentialPolicy: 'local-only',
     note: '桥接面板「立即存档」生成的状态快照（config.json + state/*.json）'
   };
   await fs.promises.writeFile(
@@ -1261,9 +1243,7 @@ async function createArchiveSnapshot(options = {}) {
     { mode: 0o600 }
   );
 
-  // 计数以**落盘后的目录**为准（含 manifest.json），与 /api/archive/list 的数字一致。
-  const stats = archiveDirStats(dir);
-  return { name, files: stats.files, bytes: stats.bytes };
+  return copied;
 }
 
 /** 生成 512 字节的 ustar 头（只支持 <100 字节的文件名与普通文件，够存档用）。 */
@@ -1288,11 +1268,16 @@ function archiveTarHeader(name, size, mtimeMs) {
   return buf;
 }
 
-/**
- * 把一个存档目录打成 tar.gz 流返回。
- * **不预读文件内容**：每个文件都是 createReadStream → gzip，边读边写；
- * 调用方只管 pipe 到 res，内存占用与存档大小无关。
- */
+// Old archives can predate JSON redaction. Sanitize each JSON file again at
+// export. Non-JSON assets still stream directly. Never mutate the source.
+async function safeArchiveContent(file) {
+  const name = path.basename(file);
+  if (/^(?:console-token|\.env)(?:\..*)?$/i.test(name)) return Buffer.from('[REDACTED]');
+  if (!/\.json$/i.test(name)) return null;
+  return Buffer.from(archiveData.sanitized(await fs.promises.readFile(file, 'utf8'), name));
+}
+
+/** tar.gz 下载。JSON 单文件脱敏，其他文件直接流式传输。 */
 function archiveTarGzStream(dir) {
   const gzip = zlib.createGzip({ level: 9 });
   (async () => {
@@ -1306,9 +1291,11 @@ function archiveTarGzStream(dir) {
         let st;
         try { st = await fs.promises.stat(full); } catch { continue; }
         if (!st.isFile()) continue;
+        const safe = await safeArchiveContent(full);
+        if (safe) st.size = safe.length;
         gzip.write(archiveTarHeader(name, st.size, st.mtimeMs));
         await new Promise((resolve, reject) => {
-          const rs = fs.createReadStream(full);
+          const rs = safe ? Readable.from([safe]) : fs.createReadStream(full);
           rs.on('error', reject);
           rs.on('end', resolve);
           rs.pipe(gzip, { end: false });
@@ -1441,6 +1428,10 @@ async function planArchiveRestore(dir) {
       skipped.push(`${rel}（不在白名单：只恢复 config.json / state-*.json / social-v2.json / roles/*）`);
       continue;
     }
+    if (archiveData.tokenMap(rel)) {
+      skipped.push(`${rel}（启动后从新会话令牌重建）`);
+      continue;
+    }
     const to = rule.target(m);
     if (!isInsideRoot(to)) { skipped.push(`${rel}（解析后不在 bridge 目录内）`); continue; }
     const from = path.join(dir, rel);
@@ -1449,7 +1440,7 @@ async function planArchiveRestore(dir) {
     if (!st.isFile()) { skipped.push(`${rel}（不是普通文件：目录/符号链接不恢复）`); continue; }
     if (/\.json$/i.test(rel)) {
       try {
-        JSON.parse((await fs.promises.readFile(from, 'utf8')).replace(/^\uFEFF/, ''));
+        archiveData.parseJson(await fs.promises.readFile(from, 'utf8'), rel);
       } catch (error) {
         const e = new Error(`${rel} 不是合法 JSON，恢复已中止（一个文件都没动）：${error?.message ?? error}`);
         e.statusCode = 400;
@@ -1474,31 +1465,51 @@ async function restoreArchiveFromSnapshot(rawName) {
     throw e;
   }
 
-  // 🔴 恢复前必须留退路：快照没落盘就不许动任何文件。
-  const snapshot = await createArchiveSnapshot({ prefix: 'pre-restore-' });
-  if (!snapshot || !snapshot.name || !(snapshot.files > 0)) {
-    throw new Error('恢复已中止：恢复前的自动快照没落盘（一个文件都没动）');
-  }
-
+  // Stage merged data before modifying any destination. No staged file is
+  // inside the downloadable archive and no old session credential is reused.
   const restored = [];
-  for (const ent of plan.entries) {
-    await fs.promises.mkdir(path.dirname(ent.to), { recursive: true });
-    const tmp = `${ent.to}.restore-tmp`;
-    try {
-      await fs.promises.copyFile(ent.from, tmp);
-      await fs.promises.chmod(tmp, 0o600).catch(() => {});
-      // 先写临时名再改名：进程中途被打断也不会留下半截文件顶替好文件。
-      await fs.promises.rename(tmp, ent.to);
-    } catch (error) {
-      await fs.promises.rm(tmp, { force: true }).catch(() => {});
-      const e = new Error(`写入 ${ent.rel} 失败：${error?.code || error?.message || error}`
-        + `（已恢复 ${restored.length} 个；可回滚的快照：${snapshot.name}）`);
-      e.statusCode = 500;
-      e.restored = restored;
-      e.snapshot = snapshot.name;
-      throw e;
+  const staged = [];
+  let snapshot;
+  try {
+    for (const ent of plan.entries) {
+      await fs.promises.mkdir(path.dirname(ent.to), { recursive: true });
+      const tmp = ent.to + '.restore-' + crypto.randomUUID() + '.tmp';
+      staged.push({ tmp, ent });
+      if (/\.json$/i.test(ent.archiveName)) {
+        const raw = archiveData.parseJson(await fs.promises.readFile(ent.from, 'utf8'), ent.archiveName);
+        let data;
+        if (ent.archiveName === 'config.json') {
+          let local;
+          try { local = archiveData.parseJson(await fs.promises.readFile(ent.to, 'utf8'), '本机配置'); }
+          catch (error) { if (error.code !== 'ENOENT') throw error; }
+          data = archiveData.restoredConfig(raw, local);
+        } else {
+          data = archiveData.restoredState(raw);
+        }
+        await fs.promises.writeFile(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+      } else {
+        await fs.promises.copyFile(ent.from, tmp, fs.constants.COPYFILE_EXCL);
+        await fs.promises.chmod(tmp, 0o600);
+      }
     }
-    restored.push({ name: ent.archiveName, to: ent.rel, bytes: ent.bytes });
+    snapshot = await createArchiveSnapshot({ prefix: 'pre-restore-', entries: plan.entries });
+    for (const { ent } of staged) {
+      const backup = ent.archiveName === 'social-v2.json' ? 'state-social-v2.json' : ent.archiveName;
+      if (fs.existsSync(ent.to) && !snapshot.copied.some(f => f.name === backup)) {
+        throw new Error(`缺少 ${ent.rel} 的恢复前快照`);
+      }
+    }
+    for (const { ent, tmp } of staged) {
+      const { size } = await fs.promises.stat(tmp);
+      await fs.promises.rename(tmp, ent.to);
+      restored.push({ name: ent.archiveName, to: ent.rel, bytes: size });
+    }
+  } catch (error) {
+    error.restored = restored;
+    error.snapshot = snapshot?.name;
+    throw error;
+  } finally {
+    for (const { tmp } of staged) await fs.promises.rm(tmp, { force: true }).catch(() => {});
   }
   return { name: got.name, snapshot: snapshot.name, restored, skipped: plan.skipped };
 }
@@ -1527,7 +1538,7 @@ async function trashArchive(rawName, confirm) {
 // 为什么不用 tar.gz：面板上「导出」的语义是「拿去电脑上双击就能看」，zip 最省事。
 // 为什么要手写：不新装依赖；而且必须是**流式**——20MB 的存档读进内存就等于给进程
 // 加一根 20MB 的尾巴（设备上是 PRoot，内存本来就紧）。
-// 每个文件两遍 IO：第一遍只算 CRC（64KB 一块），第二遍边读边写。STORE 不压缩，
+// 普通文件两遍 IO（先算 CRC 后传输）。JSON 先逐个脱敏再计算。STORE 不压缩，
 // 所以 size 已知、CRC 也能在写头之前算出来 —— 这样连 data descriptor 都不用，
 // 老解压工具（Windows 资源管理器）也能直接开。
 const ZIP_CRC_TABLE = (() => {
@@ -1540,10 +1551,10 @@ const ZIP_CRC_TABLE = (() => {
   return t;
 })();
 
-function zipCrc32File(file) {
+function zipCrc32File(file, safe) {
   return new Promise((resolve, reject) => {
     let c = 0xFFFFFFFF;
-    const rs = fs.createReadStream(file, { highWaterMark: 64 * 1024 });
+    const rs = safe ? Readable.from([safe]) : fs.createReadStream(file, { highWaterMark: 64 * 1024 });
     rs.on('data', (buf) => {
       for (let i = 0; i < buf.length; i += 1) c = (ZIP_CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8)) >>> 0;
     });
@@ -1576,7 +1587,7 @@ async function walkArchiveFiles(dir, base = dir, out = []) {
   return out;
 }
 
-/** 把一个存档目录打成 zip 流返回。内存占用与存档大小无关（每个文件都是流）。 */
+/** 把存档打成 zip。仅逐文件解析 JSON，其他文件用流。 */
 function archiveZipStream(dir) {
   const out = new PassThrough();
   (async () => {
@@ -1593,7 +1604,9 @@ function archiveZipStream(dir) {
         let st;
         try { st = await fs.promises.stat(f.full); } catch { continue; }
         if (!st.isFile()) continue;
-        const crc = await zipCrc32File(f.full);
+        const safe = await safeArchiveContent(f.full);
+        if (safe) st.size = safe.length;
+        const crc = await zipCrc32File(f.full, safe);
         const nameBuf = Buffer.from(f.rel, 'utf8');
         const { time, date } = zipDosTime(st.mtimeMs);
         const localOffset = offset;
@@ -1614,7 +1627,7 @@ function archiveZipStream(dir) {
         await push(nameBuf);
 
         await new Promise((resolve, reject) => {
-          const rs = fs.createReadStream(f.full);
+          const rs = safe ? Readable.from([safe]) : fs.createReadStream(f.full);
           rs.on('error', reject);
           rs.on('end', resolve);
           rs.pipe(out, { end: false });
@@ -11099,7 +11112,7 @@ function downloadArchive(name){
 // 后端会先自动快照当前状态，快照失败就整次中止 —— 所以这里的确认文案必须把
 // 「会先备份」「恢复后要重启」两件事都写清楚，别让人以为点一下就立刻生效。
 var ARCH_RESTORE_NOTE = '会先把当前状态自动快照成 pre-restore-<时间>（快照失败则整个恢复中止），'
-  + '然后只覆盖 config.json 与 state/*.json；恢复后需要重启桥才生效。';
+  + '恢复配置、状态及旧档中的角色文件。保留本机服务凭据，重启桥后重新生成会话令牌。';
 
 function archRestartBtn(show){
   var b = $('archrst');
@@ -20669,8 +20682,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           }
           return;
         }
-        // 导出：zip 流式返回（手写 STORE，零依赖，内存与包大小无关）。
-        // 读鉴权与 download 同口径：包里有 config.json / agent-tokens.json 的原文。
+        // 导出：ZIP 逐文件返回，JSON 载入后脱敏。
+        // 与 download 一样要求控制台令牌。即使 JSON 已脱敏，其他文件和会话仍是私人数据。
         if (req.method === 'GET' && url.pathname === '/api/archive/export') {
           if (!tokenMatches) {
             log(`[console-auth] 401 ${req.method} ${url.pathname} · 存档导出（含凭证）要求控制台令牌 · host ${hostHeader || '缺失'}`);
