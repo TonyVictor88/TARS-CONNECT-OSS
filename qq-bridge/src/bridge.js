@@ -22822,11 +22822,17 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             standaloneModel: body?.standaloneModel ?? null,
             savedLowPower: body?.savedLowPower ?? null,
             onLmcUnavailable: (reason) => {
-              fetch('http://127.0.0.1:3210/api/vivian/brain-route/fallback', {
+              return fetch('http://127.0.0.1:3210/api/vivian/brain-route/fallback', {
+                signal: AbortSignal.timeout(6000),
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ reason: String(reason || 'bridge_lmc_unavailable') }),
-              }).catch((err) => log('上报 brain-route fallback 失败:', err?.message ?? err));
+              }).then(async (res) => {
+                const ack = await res.json().catch(() => null);
+                if (!res.ok || ack?.ok !== true || ack.latched !== true) {
+                  log('brain-route fallback 未确认，HTTP ' + res.status);
+                }
+              }).catch(() => log('上报 brain-route fallback 失败，请核对协调端'));
             },
           });
           modelSelectionEpoch += 1;

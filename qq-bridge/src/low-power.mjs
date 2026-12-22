@@ -1155,6 +1155,8 @@ export function createLowPowerCore(deps = {}) {
   }
 
   let brainRouteOverlay = null;
+  let takeoverGeneration = 0;
+  let consecutiveDegradedTicks = 0;
 
   function getStatus() {
     const t = now();
@@ -1188,7 +1190,9 @@ export function createLowPowerCore(deps = {}) {
       recentSparks: recentSparks.slice(0, LOW_POWER_SPARK_MAX).map((s) => ({ ...s })),
       directives: currentDirs,
       controlOverride,
-      brainRouteTakeover: brainRouteOverlay ? { active: true, tier: brainRouteOverlay.tier } : { active: false, tier: null },
+      brainRouteTakeover: brainRouteOverlay ? {
+        active: true, tier: brainRouteOverlay.tier, effective: brainRouteOverlay.mode, consecutiveDegradedTicks,
+      } : { active: false, tier: null },
       heartbeat: scheduler.getHeartbeatStatus(t),
       pipeline: {
         ...pipelineSnap,
@@ -1877,6 +1881,7 @@ async function runLlm(ctx) {
       }
 
       const scopeLabel = focus ? (String(focus.key).startsWith('group:') ? '群聊' : '私聊') : '本机';
+      const generation = takeoverGeneration;
       const llm = await runLlm({
         nowMs: t,
         tier,
@@ -1902,6 +1907,11 @@ async function runLlm(ctx) {
         scopeLabel,
         model: activeModel,
       });
+      // 只反映完整推理轮次的降级，不能让这项诊断触发 recordLmcOutcome 的路由副作用。
+      if (brainRouteOverlay && generation === takeoverGeneration && llm.llm) {
+        if (llm.degraded) consecutiveDegradedTicks++;
+        else if (llm.lmcOnline && !llm.error) consecutiveDegradedTicks = 0;
+      }
       await maybeCheckRoomCompress(t, rhythm.idleMs);
       persist('tick');
       scheduleNext();
@@ -2012,6 +2022,8 @@ async function runLlm(ctx) {
   }
 
   function setBrainRouteTakeover(opts = {}) {
+    takeoverGeneration++;
+    consecutiveDegradedTicks = 0;
     const effective = opts?.effective === 'local_lmc'
       ? 'local_lmc'
       : opts?.effective === 'local_split'
@@ -2106,7 +2118,8 @@ async function runLlm(ctx) {
       const cb = brainRouteOverlay.onLmcUnavailable;
       setBrainRouteTakeover({ effective: 'cloud' });
       if (cb) {
-        try { cb(reason); } catch (err) { log('onLmcUnavailable callback failed:', err?.message ?? err); }
+        try { Promise.resolve(cb(reason)).catch(() => logger('[low-power] 路由协调回调失败')); }
+        catch { logger('[low-power] 路由协调回调失败'); }
       }
       return { fallbackTriggered: true };
     }
