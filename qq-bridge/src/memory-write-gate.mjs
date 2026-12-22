@@ -96,6 +96,13 @@ export function validateMemoryWrite({
 
 const SAFE_SNAP_NAME_RE = /^[A-Za-z0-9._-]{1,80}\.json$/;
 
+// copyFile can preserve the source mtime on Windows. The embedded UTC stamp
+// records the backup order independently of the source document.
+function snapshotIdentity(name) {
+  const m = /^([A-Za-z0-9_-]+)-(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3}Z)-[0-9a-f]{4}\.json$/.exec(name);
+  return m && { label: m[1], stamp: Date.parse(m[2] + ':' + m[3] + ':' + m[4] + '.' + m[5]) };
+}
+
 /**
  * Letta 风格版本化快照管理器：写入前留底、限额淘汰旧快照、支持安全回滚。
  */
@@ -106,34 +113,31 @@ export function createSnapshotManager(backupDir, { maxKeep = 20 } = {}) {
   function snapshotFile(targetPath, label = 'doc') {
     if (!fs.existsSync(targetPath)) return { ok: false, skipped: true, reason: 'source_missing' };
     fs.mkdirSync(dir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const safeLabel = String(label || 'doc').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'doc';
+    const prior = listSnapshots(safeLabel);
+    const previous = prior.length ? snapshotIdentity(prior[0].name)?.stamp : 0;
+    const stamp = new Date(Math.max(Date.now(), (previous || 0) + 1)).toISOString().replace(/[:.]/g, '-');
     const rand = crypto.randomBytes(2).toString('hex');
     const name = `${safeLabel}-${stamp}-${rand}.json`;
     const dst = path.join(dir, name);
-    fs.copyFileSync(targetPath, dst);
-
-    // 按修改时间倒序保留最新 keep 份
-    const files = fs.readdirSync(dir)
-      .filter((f) => f.startsWith(`${safeLabel}-`) && f.endsWith('.json'))
-      .map((f) => ({ f, mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
-      .sort((a, b) => b.mtime - a.mtime);
-    for (const stale of files.slice(keep)) {
-      try { fs.unlinkSync(path.join(dir, stale.f)); } catch {}
+    fs.copyFileSync(targetPath, dst, fs.constants.COPYFILE_EXCL);
+    for (const stale of prior.slice(keep - 1)) {
+      try { fs.unlinkSync(path.join(dir, stale.name)); } catch { /* keep extra history */ }
     }
     return { ok: true, name, path: dst };
   }
 
   function listSnapshots(label = '') {
     if (!fs.existsSync(dir)) return [];
-    const prefix = label ? `${String(label).replace(/[^A-Za-z0-9_-]/g, '')}-` : '';
+    const wanted = String(label || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24);
     return fs.readdirSync(dir)
-      .filter((f) => SAFE_SNAP_NAME_RE.test(f) && (!prefix || f.startsWith(prefix)))
-      .map((f) => {
-        const st = fs.statSync(path.join(dir, f));
-        return { name: f, size: st.size, mtime: st.mtime.toISOString() };
+      .filter(f => SAFE_SNAP_NAME_RE.test(f) && (!label || snapshotIdentity(f)?.label === wanted))
+      .map(name => {
+        const st = fs.statSync(path.join(dir, name));
+        return { name, size: st.size, mtime: st.mtime.toISOString(), stamp: snapshotIdentity(name)?.stamp ?? st.mtimeMs };
       })
-      .sort((a, b) => (a.mtime < b.mtime ? 1 : -1));
+      .sort((a, b) => b.stamp - a.stamp || b.name.localeCompare(a.name))
+      .map(({ name, size, mtime }) => ({ name, size, mtime }));
   }
 
   function restoreSnapshot(targetPath, snapshotName) {
