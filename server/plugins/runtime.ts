@@ -196,6 +196,8 @@ export type RouteOpts = {
   requiresToken?: boolean; // 写路由默认 true
   readonlyActions?: string[]; // 仅 gate:'perAction' 用，见 §2.4
   gate?: 'auto' | 'perAction';
+  /** 普通控制路由显式选择 JSON 对象，保留委托门和流式 handler 自行消费的行为。 */
+  jsonBody?: boolean;
   /**
    * 门链委托标记：true = 路由 handler 内部已接入 write-gate 的 handleWrite，
    * runtime 不再前置核销 token（避免单次 token 被消费两次 → 二次 403）；
@@ -535,11 +537,15 @@ export function isJsonContentType(req: IncomingMessage): boolean {
 }
 
 /** 解析 POST body：必须是合法 JSON 对象；否则返回 null（400 bad_json）。 */
-export async function readJsonObject(req: IncomingMessage): Promise<Record<string, unknown> | null> {
+export async function readJsonObject(req: IncomingMessage, limit = Infinity): Promise<Record<string, unknown> | null> {
   const chunks: Buffer[] = [];
+  let bytes = 0;
   for await (const chunk of req) {
-    chunks.push(chunk as Buffer);
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    bytes += buf.length;
+    if (bytes <= limit) chunks.push(buf); // 超过上限只排空，不累积。
   }
+  if (bytes > limit) throw new RangeError('body_too_large');
   const raw = Buffer.concat(chunks).toString('utf8');
   if (raw.trim() === '') return {};
   let parsed: unknown;
@@ -755,6 +761,21 @@ export function createRuntime(input: { record: PluginRecord; features: FeatureGe
     if (!checkOrigin(req)) {
       sendReject(res, 403, 'origin_mismatch', record.id);
       return;
+    }
+
+    if (opts.jsonBody && opts.gate !== 'perAction' && !opts.delegateTokenGate) {
+      let parsed;
+      try { parsed = await readJsonObject(req, 256 * 1024); }
+      catch (err) {
+        const tooLarge = err instanceof RangeError;
+        sendReject(res, tooLarge ? 413 : 400, tooLarge ? 'body_too_large' : 'bad_json', record.id);
+        return;
+      }
+      if (!parsed) {
+        sendReject(res, 400, 'bad_json', record.id);
+        return;
+      }
+      (req as IncomingMessage & { body?: Record<string, unknown> }).body = parsed;
     }
 
     const flightKey = `${route.method} ${route.path}`;

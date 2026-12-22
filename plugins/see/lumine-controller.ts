@@ -175,11 +175,15 @@ export interface LumineControllerHooks {
 const SENSITIVE_ACTION_RE = /\b(delete|remove|rm|format|pay|buy|checkout|transfer|purchase|uninstall|shutdown|reboot|send_money)\b|删除|支付|付款|转账|下单|卸载|格式化|关机/i;
 
 export function normalizeTakeoverMode(raw: unknown, fallback: LumineTakeoverMode = 'watch_only'): LumineTakeoverMode {
+  return parseTakeoverMode(raw) ?? fallback;
+}
+
+export function parseTakeoverMode(raw: unknown): LumineTakeoverMode | undefined {
   const s = String(raw || '').trim().toLowerCase();
   if (s === 'watch_only' || s === 'watch' || s === 'observe') return 'watch_only';
   if (s === 'takeover' || s === 'realtime' || s === 'auto') return 'takeover';
   if (s === 'confirm_sensitive' || s === 'confirm' || s === 'guarded') return 'confirm_sensitive';
-  return fallback;
+  return undefined;
 }
 
 function normalizeWindowEntry(raw: unknown): WindowWhitelistEntry | null {

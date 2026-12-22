@@ -24,7 +24,7 @@ import {
   createSeeCompanionController,
 } from '../../server/data/local/see.ts';
 import { bridgeApi } from '../../server/data/local/bridge-client.ts';
-import { createLumineController, type DualGpuSnapshot, type LumineRawEvent } from './lumine-controller.ts';
+import { createLumineController, parseTakeoverMode, type DualGpuSnapshot, type LumineRawEvent } from './lumine-controller.ts';
 import { normalizePerceptEvent, validateActionIntent, type EmbodimentAction } from '../../server/data/local/embodiment-bus.ts';
 
 export function guardSeeControlAction(
@@ -513,7 +513,7 @@ export default {
       try {
         await bridgeApi('/api/watch/blackboard-event', {
           method: 'POST',
-          body: JSON.stringify({ kind: 'play_alert', alertKind, summary: summary.slice(0, 180), atMs: now }),
+          body: { kind: 'play_alert', alertKind, summary: summary.slice(0, 180), atMs: now },
           timeoutMs: 3000,
         });
       } catch {
@@ -676,7 +676,7 @@ export default {
         try {
           await bridgeApi('/api/watch/blackboard-event', {
             method: 'POST',
-            body: JSON.stringify({ kind: 'play_digest', ...digest }),
+            body: { kind: 'play_digest', ...digest },
             timeoutMs: 4000,
           });
         } catch {
@@ -775,7 +775,7 @@ export default {
         active: body.active !== false,
       });
       ctx.json(res, 200, out);
-    }, { readOnly: false, timeoutMs: 4000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 4000 });
 
     ctx.addRoute('GET', '/api/see/play/windows', async (_req, res) => {
       const r = await companion.listWindows();
@@ -955,7 +955,7 @@ export default {
         void startCompanionLoop(r.epoch);
       }
       ctx.json(res, r.status, r);
-    }, { readOnly: false, timeoutMs: 8000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 8000 });
 
     // Lumine2 阶段2实时操作小脑融合控制核（与 companion / emergency-stop 原子联动）
     const lumine = createLumineController({
@@ -971,7 +971,7 @@ export default {
         try {
           await bridgeApi('/api/watch/blackboard-event', {
             method: 'POST',
-            body: JSON.stringify({ kind: 'lumine_owner_slice', ...slice }),
+            body: { kind: 'lumine_owner_slice', ...slice },
             timeoutMs: 4000,
           });
         } catch {
@@ -1017,29 +1017,35 @@ export default {
 
     ctx.addRoute('POST', '/api/see/lumine/mode', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      if (!parseTakeoverMode(body.mode)) return ctx.json(res, 400, { ok: false, error: 'invalid_mode' });
       const r = await lumine.setMode(body.mode, {
         reason: typeof body.reason === 'string' ? body.reason : 'ui_mode_switch',
         lockWindow: body.lockWindow as { hwnd?: number; title?: string; exeName?: string } | null | undefined,
       });
       ctx.json(res, r.status, r);
-    }, { readOnly: false, timeoutMs: 6000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 6000 });
 
     ctx.addRoute('POST', '/api/see/lumine/whitelist', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      if (!Array.isArray(body.whitelist) && body.lockWindow === undefined) {
+        return ctx.json(res, 400, { ok: false, error: 'invalid_whitelist' });
+      }
       const snap = lumine.updateWhitelist(body.whitelist, body.lockWindow);
       ctx.json(res, 200, { ok: true, snapshot: snap });
-    }, { readOnly: false, timeoutMs: 4000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 4000 });
 
     ctx.addRoute('POST', '/api/see/lumine/confirm', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
       const id = String(body.id || '').trim();
+      if (!id || typeof body.approved !== 'boolean') return ctx.json(res, 400, { ok: false, error: 'invalid_confirmation' });
       const approved = body.approved === true;
       const r = lumine.confirmPendingAction(id, approved);
       ctx.json(res, r.ok ? 200 : 404, r);
-    }, { readOnly: false, timeoutMs: 4000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 4000 });
 
     ctx.addRoute('POST', '/api/see/lumine/telemetry', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
+      if (!body.telemetry && !body.activeWindow && !body.event) return ctx.json(res, 400, { ok: false, error: 'missing_telemetry' });
       if (body.telemetry) {
         lumine.updateTelemetry(body.telemetry as DualGpuSnapshot, {
           resident8085State: typeof body.resident8085State === 'string'
@@ -1055,14 +1061,14 @@ export default {
         eventResult = await lumine.ingestRawEvent(body.event as LumineRawEvent);
       }
       ctx.json(res, 200, { ok: true, eventResult, snapshot: lumine.getStatus() });
-    }, { readOnly: false, timeoutMs: 6000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 6000 });
 
     ctx.addRoute('POST', '/api/see/lumine/emergency-stop', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
       const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'lumine_ui_estop';
       const snap = await lumine.emergencyStop(reason);
       ctx.json(res, 200, { ok: true, snapshot: snap });
-    }, { readOnly: false, timeoutMs: 4000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 4000 });
 
     ctx.addRoute('POST', '/api/see/play/stop', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
@@ -1071,7 +1077,7 @@ export default {
       await lumine.setMode('watch_only', { reason: 'play_stop' });
       const r = await companion.stopPlay(targetState);
       ctx.json(res, 200, r);
-    }, { readOnly: false, timeoutMs: 8000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 8000 });
 
     ctx.addRoute('POST', '/api/see/play/resume', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
@@ -1085,7 +1091,7 @@ export default {
         void startCompanionLoop(r.epoch);
       }
       ctx.json(res, r.status, r);
-    }, { readOnly: false, timeoutMs: 8000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 8000 });
 
     ctx.addRoute('POST', '/api/see/emergency-stop', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
@@ -1094,13 +1100,13 @@ export default {
       await lumine.emergencyStop(reason);
       const r = await companion.emergencyStop(reason);
       ctx.json(res, 200, r);
-    }, { readOnly: false, timeoutMs: 4000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 4000 });
 
     ctx.addRoute('POST', '/api/see/estop-reset', async (_req, res) => {
       lumine.resetEmergencyStop();
       const r = await companion.resetEmergencyStop();
       ctx.json(res, 200, r);
-    }, { readOnly: false, timeoutMs: 4000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 4000 });
 
     // 本机通用模型桌面操控（desktop_control）统一挂载进自动陪伴页：只读状态 + 动作闸热开关
     ctx.addRoute('GET', '/api/see/desktop-status', async (_req, res) => {
@@ -1112,14 +1118,18 @@ export default {
         const gate = (cfgData && typeof cfgData === 'object' && cfgData.config && typeof cfgData.config === 'object')
           ? ((cfgData.config as Record<string, unknown>).actionGate as Record<string, unknown> | undefined)
           : undefined;
-        const gateEnabled = gate?.enabled === true;
-        const allowDesktop = gate?.allowDesktop !== false;
+        if (!gate || typeof gate.enabled !== 'boolean') {
+          return ctx.json(res, 502, { ok: false, error: 'gate_unavailable' });
+        }
+        const gateEnabled = gate.enabled;
+        const allowDesktop = gate.allowDesktop === true;
         ctx.json(res, 200, {
           ok: true,
           desktop: desk?.desktop ?? null,
           limits: desk?.limits ?? null,
           tracker: desk?.tracker ?? null,
           gateEnabled,
+          lockAll: gate.lockAll === true,
           allowDesktop,
           dedicatedModelNote: desk?.dedicatedModelNote ?? null,
         });
@@ -1131,23 +1141,33 @@ export default {
 
     ctx.addRoute('POST', '/api/see/desktop-gate', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
-      const allowDesktop = body.allowDesktop === true;
+      if (typeof body.allowDesktop !== 'boolean') return ctx.json(res, 400, { ok: false, error: 'invalid_allowDesktop' });
+      const allowDesktop = body.allowDesktop;
       try {
-        const cfgData = await bridgeApi<Record<string, unknown>>('/api/socialV2/config', { timeoutMs: 5000 }).catch(() => null);
-        const curGate = (cfgData && typeof cfgData === 'object' && cfgData.config && typeof cfgData.config === 'object')
-          ? (((cfgData.config as Record<string, unknown>).actionGate as Record<string, unknown> | undefined) ?? {})
-          : {};
-        const nextGate = { ...curGate, enabled: allowDesktop ? curGate.enabled === true : true, allowDesktop };
-        await bridgeApi<Record<string, unknown>>('/api/socialV2/config', {
-          method: 'POST',
-          body: { actionGate: nextGate },
-          timeoutMs: 6000,
-        });
-        ctx.json(res, 200, { ok: true, allowDesktop, gateEnabled: nextGate.enabled });
+        if (allowDesktop) {
+          const current = await bridgeApi<{ config?: { actionGate?: { enabled?: boolean; lockAll?: boolean } } }>(
+            '/api/socialV2/config', { timeoutMs: 2500 });
+          const gate = current?.config?.actionGate;
+          if (gate?.enabled !== true || gate.lockAll === true) {
+            return ctx.json(res, 409, { ok: false, error: 'gate_not_ready' });
+          }
+        }
+        // 仅更新本次动作，避免用之前读到的整份闸位覆盖并发撤权。
+        const result = await bridgeApi<{ ok?: boolean; config?: { actionGate?: Record<string, unknown> } }>(
+          '/api/socialV2/config', {
+            method: 'POST',
+            body: { actionGate: allowDesktop ? { allowDesktop } : { enabled: true, allowDesktop } },
+            timeoutMs: 4500,
+          });
+        const live = result?.config?.actionGate;
+        if (result?.ok !== true || live?.enabled !== true || live.allowDesktop !== allowDesktop || (allowDesktop && live.lockAll === true)) {
+          return ctx.json(res, 502, { ok: false, error: 'gate_readback_mismatch' });
+        }
+        ctx.json(res, 200, { ok: true, allowDesktop: live.allowDesktop, gateEnabled: live.enabled });
       } catch (err) {
         const reason = classifyBridgeError(err);
         ctx.json(res, 502, { ok: false, error: reason.detail });
       }
-    }, { readOnly: false, timeoutMs: 8000 });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 8000 });
   }
 };

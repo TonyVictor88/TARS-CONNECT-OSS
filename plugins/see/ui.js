@@ -1854,8 +1854,9 @@ function updateControlBadge(state) {
     badge.textContent = 'Lumine 2 预留（未启用）';
     return;
   }
-  const allow = state.desktopStatus && state.desktopStatus.allowDesktop !== false;
-  badge.textContent = allow ? '通用键鼠就绪（放行）' : '已封控（allowDesktop=false）';
+  const status = state.desktopStatus;
+  const allow = status?.ok && status.gateEnabled && !status.lockAll && status.allowDesktop === true;
+  badge.textContent = !status?.ok ? '键鼠状态未知' : !status.gateEnabled ? '总闸未启用' : allow ? '通用键鼠已放行' : '键鼠已封控';
   badge.classList.toggle('is-ok', allow);
   badge.classList.toggle('is-err', !allow);
 }
@@ -2968,11 +2969,17 @@ async function fetchDesktopStatus(ctx) {
 }
 
 async function toggleDesktopGate(ctx, state) {
-  const cur = state.desktopStatus && state.desktopStatus.allowDesktop !== false;
+  if (!state.desktopStatus?.ok) {
+    setNote(state.askNote, false, '无法核实桌面动作闸，先刷新状态。');
+    return;
+  }
+  const cur = !state.desktopStatus.gateEnabled || state.desktopStatus.allowDesktop === true;
   const nextAllow = !cur;
-  const r = await postSeeWrite(ctx, '/api/see/desktop-gate', { allowDesktop: nextAllow }, 6000);
+  const r = await postSeeWrite(ctx, '/api/see/desktop-gate', { allowDesktop: nextAllow }, 8500);
   state.desktopStatus = await fetchDesktopStatus(ctx);
-  if (r && r.ok !== false) {
+  const live = state.desktopStatus;
+  if (r?.ok === true && r.allowDesktop === nextAllow && live?.ok && live.gateEnabled &&
+      live.allowDesktop === nextAllow && !(nextAllow && live.lockAll)) {
     setNote(state.askNote, true, nextAllow ? '已放行本机通用模型键鼠操控（allowDesktop=true）。' : '已封住本机通用模型键鼠操控（allowDesktop=false）。');
   } else {
     setNote(state.askNote, false, String((r && r.error) || '切换本机键鼠动作闸失败'));
@@ -2993,7 +3000,7 @@ function refreshDesktopControls(state) {
   }
   const d = ds.desktop || {};
   const tr = ds.tracker || {};
-  const allow = ds.allowDesktop !== false;
+  const allow = !ds.gateEnabled || (ds.allowDesktop === true && !ds.lockAll);
   const win = d.activeWindow ? String(d.activeWindow).slice(0, 22) : '未知窗口';
   const resText = d.screenWidth && d.screenHeight ? `${d.screenWidth}x${d.screenHeight}` : '';
   const curText = Number.isFinite(d.cursorX) && Number.isFinite(d.cursorY) ? `(${d.cursorX},${d.cursorY})` : '';
@@ -3001,7 +3008,7 @@ function refreshDesktopControls(state) {
   dui.statusBar.textContent = `本机键鼠：${[resText, curText, win, trText].filter(Boolean).join(' · ')}`;
   dui.statusBar.classList.toggle('is-ok', allow);
   dui.statusBar.classList.toggle('is-err', !allow);
-  dui.gateBtn.textContent = allow ? '本机键鼠：放行' : '本机键鼠：已封';
+  dui.gateBtn.textContent = !ds.gateEnabled ? '总闸未启用' : ds.lockAll ? '总闸全锁' : allow ? '本机键鼠：放行' : '本机键鼠：已封';
   dui.gateBtn.classList.toggle('is-primary', allow);
   dui.gateBtn.classList.toggle('is-danger', !allow);
   dui.gateBtn.classList.toggle('is-ghost', false);
