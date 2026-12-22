@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { VectorMemoryStore } from '../memory/vector-store.ts';
 import type { CallerContext } from '../memory/scope-guard.ts';
@@ -53,7 +54,7 @@ export function createMemoryApiHandler(store = new VectorMemoryStore()) {
       const caller = (body.caller ?? { channel: 'unknown', roomType: 'public' }) as CallerContext;
       try {
         const rec = await store.upsert({
-          id: String(body.id ?? `mem-${Date.now()}`),
+          id: String(body.id ?? `mem-${Date.now()}-${randomUUID()}`),
           scope: String(body.scope ?? 'public'),
           content: String(body.content ?? ''),
           tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
@@ -62,7 +63,11 @@ export function createMemoryApiHandler(store = new VectorMemoryStore()) {
         });
         sendJson(res, 200, { ok: true, id: rec.id, scope: rec.scope });
       } catch (err) {
-        sendJson(res, 403, { ok: false, error: String((err as Error)?.message ?? err) });
+        if ((err as { code?: string })?.code === 'MEMORY_FULL') {
+          sendJson(res, 507, { ok: false, error: 'MEMORY_FULL' });
+        } else {
+          sendJson(res, 403, { ok: false, error: String((err as Error)?.message ?? err) });
+        }
       }
       return true;
     }

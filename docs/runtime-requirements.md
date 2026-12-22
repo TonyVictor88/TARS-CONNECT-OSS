@@ -18,6 +18,7 @@
 | 会话主脑 | `dsh.baseUrl`、`dsh.privateReasoningEffort`、`dsh.groupReasoningEffort` | 先核对宿主，桥的默认地址为回环 3080。历史模板中的 `dsh.url`、`socialV2.*ReasoningEffort` 不自动迁移 |
 | QQ | `snowluma.wsUrl`、`snowluma.accessToken`、顶层 `ownerQQ` | 同时核对 DSH 的 QQ 模式同步来源。不要沿用示例 QQ 号。普通模式按 `deny` 优先、`allow.private` 和 `allow.groups` 分别过滤 |
 | 人设 | 编辑稿 `user-data/persona/instructions.md`，桥的检查来源 `vivian/persona/instructions.md`，控制台默认编辑 `vivian/plugins/dsh-superagent-vivian/prompts/vivian-persona-core.md` | 现有 `scripts/apply-vivian-persona.mjs` 有特定宿主约定。确认目标和重载才能标记生效 |
+| 向量记忆 | `/api/memory` 的记录按作用域和 ID 更新，仅驻留于控制台进程，重启后需要重新写入 | 可设 `TARS_VECTOR_MEMORY_MAX_RECORDS` 为正整数。健康接口返回 `maxRecords`，未限制时为 null。超额新增返回 507，已有记录可更新，不自动淘汰 |
 | 手机过程 | 桥启动时仅补齐缺失的 6 条 QQ 预置定义。库位置使用 `socialV2.phone.proceduresDir` 或桥的 `state/procedures` | 已有文件包括无法解析的文件保持原样。手动删除定义前设 `socialV2.phone.seedProcedures=false`，否则下次会补齐。显式关闭 `phone.enabled` 也会跳过。初始化不会执行手机操作 |
 | 端口 | 控制台默认 3210，桥 `consolePort` 默认 3100。部分代理另读 `launcher-config.json` 的 `ports.bridgeCtrl` | 使用非默认端口时逐项核对，部分热同步仍固定 3100 |
 

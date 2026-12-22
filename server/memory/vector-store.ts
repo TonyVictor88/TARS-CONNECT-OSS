@@ -1,4 +1,4 @@
-import { assertCanWriteScope, filterRowsByScope, resolveAllowedReadScopes, type CallerContext, type MemoryScope } from './scope-guard.ts';
+import { assertCanWriteScope, filterRowsByScope, type CallerContext, type MemoryScope } from './scope-guard.ts';
 import { SelfHostedEmbedClient } from './embed-client.ts';
 
 export interface MemoryRecord {
@@ -73,7 +73,11 @@ export class VectorMemoryStore {
   private readonly records = new Map<string, MemoryRecord>();
   private readonly embedClient: Pick<SelfHostedEmbedClient, 'embedOne' | 'getHealth'>;
 
-  constructor(embedClient?: Pick<SelfHostedEmbedClient, 'embedOne' | 'getHealth'>) {
+  private readonly maxRecords: number;
+
+  constructor(embedClient?: Pick<SelfHostedEmbedClient, 'embedOne' | 'getHealth'>, options: { maxRecords?: number } = {}) {
+    const max = options.maxRecords ?? Number(process.env.TARS_VECTOR_MEMORY_MAX_RECORDS);
+    this.maxRecords = Number.isSafeInteger(max) && max > 0 ? max : Infinity;
     this.embedClient = embedClient ?? new SelfHostedEmbedClient();
   }
 
@@ -87,6 +91,13 @@ export class VectorMemoryStore {
     embedding?: Float32Array | null;
   }): Promise<MemoryRecord> {
     assertCanWriteScope(input.scope, input.caller);
+    const key = JSON.stringify([input.scope, input.id]);
+    const checkCapacity = () => {
+      if (this.records.size >= this.maxRecords && !this.records.has(key)) {
+        throw Object.assign(new Error('Vector memory capacity reached'), { code: 'MEMORY_FULL' });
+      }
+    };
+    checkCapacity();
     const embedding = input.embedding !== undefined ? input.embedding : await this.embedClient.embedOne(input.content);
     const rec: MemoryRecord = {
       id: input.id,
@@ -97,16 +108,13 @@ export class VectorMemoryStore {
       createdAt: Date.now(),
       embedding,
     };
-    this.records.set(rec.id, rec);
+    checkCapacity(); // A concurrent embedding may have filled the last slot.
+    this.records.set(key, rec);
     return rec;
   }
 
   public async query(input: MemoryQueryInput): Promise<{ mode: 'onnx_bge' | 'bm25_fallback'; hits: MemoryHit[] }> {
-    const allowed = new Set<string>(resolveAllowedReadScopes(input.caller));
-    const scoped = filterRowsByScope(
-      Array.from(this.records.values()).filter((r) => allowed.has(r.scope)),
-      input.caller,
-    );
+    const scoped = filterRowsByScope(Array.from(this.records.values()), input.caller);
     const topK = Math.max(1, Math.min(20, Math.floor(input.topK ?? 5)));
     const qTokens = tokenize(input.query);
     const qVec = await this.embedClient.embedOne(input.query);
@@ -144,6 +152,7 @@ export class VectorMemoryStore {
   }
 
   public health() {
-    return { ...this.embedClient.getHealth(), count: this.records.size };
+    return { ...this.embedClient.getHealth(), count: this.records.size, persistent: false,
+      maxRecords: Number.isFinite(this.maxRecords) ? this.maxRecords : null };
   }
 }
