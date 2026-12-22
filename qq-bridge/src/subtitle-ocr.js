@@ -150,9 +150,10 @@ export function subtitleStripCrop(crop, region) {
   const head = String(crop || '').trim();
   if (!CROP_RE.test(head)) return '';
   const [w, h, x, y] = head.split(':').map((part) => Number.parseInt(part, 10));
+  if (w < 2 || h < 2) return '';
   const r = normalizeRegion(region);
-  const sx = Math.min(w - 2, Math.max(0, Math.round(x + w * r.x)));
-  const sy = Math.min(h - 2, Math.max(0, Math.round(y + h * r.y)));
+  const sx = x + Math.min(w - 2, Math.round(w * r.x));
+  const sy = y + Math.min(h - 2, Math.round(h * r.y));
   const sw = Math.max(2, Math.min(w - (sx - x), Math.round(w * r.w)));
   const sh = Math.max(2, Math.min(h - (sy - y), Math.round(h * r.h)));
   return `${sw}:${sh}:${sx}:${sy}`;
@@ -257,6 +258,12 @@ function handleLine(line) {
  * 留 20 轮够事后排查，又不会一年攒出几百兆。删的是最老的，删除失败不影响采集。
  */
 const KEEP_LEDGER_FILES = 20;
+let cleanupFailures = 0; // 进程累计，不在状态中暴露帧路径。
+function removeSubtitleFile(file) {
+  try { fs.unlinkSync(file); } catch (error) {
+    if (error.code !== 'ENOENT') cleanupFailures++;
+  }
+}
 function pruneLedgers() {
   try {
     const dir = subsDir();
@@ -269,7 +276,7 @@ function pruneLedgers() {
       return { full, mtime };
     }).sort((a, b) => b.mtime - a.mtime);
     for (const item of files.slice(KEEP_LEDGER_FILES)) {
-      try { fs.rmSync(item.full, { force: true }); } catch { /* 删不掉只是占点盘 */ }
+      removeSubtitleFile(item.full);
     }
   } catch { /* 目录还没建：第一次跑，没什么可删 */ }
 }
@@ -278,10 +285,10 @@ function pruneTemp(dir) {  try {
     const names = fs.readdirSync(dir);
     const cutoff = Date.now() - 5 * 60000;
     for (const name of names) {
-      if (!/^strip-/.test(name)) continue;
+      if (!/^strip-(?:src-)?\d+-\d+-\d+\.jpg$/.test(name)) continue;
       const full = path.join(dir, name);
       try {
-        if (fs.statSync(full).mtimeMs < cutoff) fs.rmSync(full, { force: true });
+        if (fs.statSync(full).mtimeMs < cutoff) removeSubtitleFile(full);
       } catch { /* 删不掉就留着，下一轮再试 */ }
     }
   } catch { /* 目录不存在也无所谓 */ }
@@ -577,18 +584,18 @@ export async function captureSubtitleStrip(opts = {}) {
       // 只给一个线程：抓一条字幕不值得叫醒十几个核（播放器可能正在解码 4K）。
       '-threads', '1', out];
     const run = await runFfmpeg(ffmpeg, args, timeoutMs);
-    if (tempInput) { try { fs.rmSync(tempInput, { force: true }); } catch {} }
+    if (tempInput) removeSubtitleFile(tempInput);
     if (!run.ok) {
-      try { fs.rmSync(out, { force: true }); } catch {}
+      removeSubtitleFile(out);
       return { ok: false, error: run.error };
     }
     let size = 0;
     try { size = fs.statSync(out).size; } catch {}
     if (!size) {
-      try { fs.rmSync(out, { force: true }); } catch {}
+      removeSubtitleFile(out);
       return { ok: false, error: '裁出来的字幕条是空文件' };
     }
-    return { ok: true, file: out, cleanup: () => { try { fs.rmSync(out, { force: true }); } catch {} } };
+    return { ok: true, file: out, cleanup: () => removeSubtitleFile(out) };
   } catch (error) {
     return { ok: false, error: String(error?.message ?? error) };
   }
@@ -769,7 +776,9 @@ export function startSubtitleStripCapture(opts = {}) {
     stripState.dead = false;
     if (desktopOrigin) return spawnStrip(resolveFfmpeg(opts.ffmpegPath), rect, stripState.opts);
     // 原点还没探到：异步探（~0.5s，只此一次），探到再起。
-    ensureDesktopOrigin(stripState.opts).then((origin) => {
+    const request = stripState.opts;
+    ensureDesktopOrigin(request).then((origin) => {
+      if (request !== stripState.opts || !loop.running) return;
       if (!origin) {
         stripState.dead = true;
         stripState.lastError = '拿不到虚拟桌面原点，本次回退「每拍 spawn」老路径';
@@ -836,9 +845,9 @@ function spawnStrip(ffmpeg, rect, opts) {
   stripState.deadAt = 0;
   stripState.args = args;
 
-  child.stdout?.on('data', feedStripChunk);
+  child.stdout?.on('data', chunk => { if (stripState.child === child) feedStripChunk(chunk); });
   child.stdout?.on('error', () => { /* 读流出问题不该把桥带崩 */ });
-  child.stderr?.on('data', stripStderr);
+  child.stderr?.on('data', chunk => { if (stripState.child === child) stripStderr(chunk); });
   child.stderr?.on('error', () => {});
   child.on('error', (error) => {
     if (stripState.child !== child) return;
@@ -892,6 +901,7 @@ export function stopSubtitleStripCapture() {
   let stopped = false;
   try {
     stripState.stopping = true;
+    stripState.opts = null;
     if (stripState.timer) { clearTimeout(stripState.timer); stripState.timer = null; }
     const child = stripState.child;
     const pid = stripState.pid;
@@ -1167,7 +1177,7 @@ export function startSubtitleRun(opts = {}) {
     const cfg = normalizeSubtitleConfig(opts.cfg);
     if (cfg.enabled === false) return { ok: false, reason: 'disabled' };
     const crop = String(opts.seeCrop || '').trim();
-    if (!CROP_RE.test(crop)) return { ok: false, reason: `see.crop 不合法：${crop || '(空)'}` };
+    if (!subtitleStripCrop(crop, cfg.region)) return { ok: false, reason: `see.crop 不合法：${crop || '(空)'}` };
 
     const started = startSubtitleOcr(cfg, { log: opts.log });
     if (!started.ok) {
@@ -1221,20 +1231,26 @@ export function startSubtitleRun(opts = {}) {
 function scheduleRound(delayMs) {
   if (!loop.running) return;
   if (loop.timer) { clearTimeout(loop.timer); loop.timer = null; }
+  const cfg = loop.cfg; // 每次 start 都会生成新配置，旧轮的异步回调不能重排新轮。
   const wait = Math.max(0, Number(delayMs) || 0);
   loop.timer = setTimeout(() => {
+    if (!loop.running || loop.cfg !== cfg) return;
     loop.timer = null;
-    subtitleRound().catch((error) => {
+    subtitleRound(cfg).catch((error) => {
+      if (!loop.running || loop.cfg !== cfg) return;
       loop.lastError = String(error?.message ?? error);
       logLine(`[see/watch ${loop.runId}] 字幕采集异常（不影响陪看）：${loop.lastError}`);
-    }).finally(() => scheduleRound(loop.cfg?.intervalMs ?? DEFAULT_SUBTITLE_CONFIG.intervalMs));
+    }).finally(() => {
+      if (loop.running && loop.cfg === cfg) scheduleRound(cfg.intervalMs);
+    });
   }, wait);
   loop.timer.unref?.();
 }
 
 /** 一张裁好的字幕条 → OCR → 取前 3 行 → 去重入账。全部失败路径都只是「这一拍没字幕」。 */
-async function recognizeStripFile(file) {
+async function recognizeStripFile(file, cfg) {
   const res = await ocrImage(file, { timeoutMs: OCR_TIMEOUT_MS });
+  if (!loop.running || loop.cfg !== cfg) return;
   if (!res.ok) {
     loop.lastError = res.why;
     return;
@@ -1285,7 +1301,7 @@ function writeStripFrame(buf) {
 }
 
 /** 一拍：取最新帧（或裁字幕条）→ OCR → 去重入账。全部失败路径都只是「这一拍没字幕」。 */
-async function subtitleRound() {
+async function subtitleRound(cfg) {
   if (!loop.running) return;
   if (proc.dead) return;               // 重启 3 次都失败：这一轮别再做无用功
   const child = proc.child;
@@ -1317,9 +1333,9 @@ async function subtitleRound() {
     const out = writeStripFrame(frame.buf);
     if (!out) return;
     try {
-      await recognizeStripFile(out);
+      await recognizeStripFile(out, cfg);
     } finally {
-      try { fs.rmSync(out, { force: true }); } catch { /* 删不掉只是占点盘，pruneTemp 会收 */ }
+      removeSubtitleFile(out);
     }
     return;
   }
@@ -1330,12 +1346,16 @@ async function subtitleRound() {
     frame = loop.getFrame ? loop.getFrame() : null;
   } catch { frame = null; }
   const cap = await captureSubtitleStrip({ ffmpegPath: loop.ffmpegPath, crop, baseCrop: loop.seeCrop, frameBuffer: frame });
+  if (!loop.running || loop.cfg !== cfg) {
+    if (cap.ok) cap.cleanup();
+    return;
+  }
   if (!cap.ok) {
     loop.lastError = cap.error;
     return;
   }
   try {
-    await recognizeStripFile(cap.file);
+    await recognizeStripFile(cap.file, cfg);
   } finally {
     cap.cleanup();
   }
@@ -1370,6 +1390,7 @@ export function subtitleRunStatus() {
       lastError: loop.lastError,
       intervalMs: loop.cfg?.intervalMs ?? 0,
       captureMode: loop.persistent ? 'persistent' : 'spawn',
+      cleanupFailures,
       capture: subtitleStripStatus(),
       ...subtitleOcrStatus()
     };
