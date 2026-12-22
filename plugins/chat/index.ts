@@ -8,9 +8,10 @@
 //  - 桥地址固定本机回环 3100，不接受请求体里的 URL；
 //  - 控制台令牌只在服务端读取（qq-bridge/config.json → consoleToken，回退 state/console-token），
 //    只作为出站请求头 x-console-token 使用，绝不进响应体、日志或前端；
-//  - 请求体上限 32KB，文本长度 4000 字（与桥侧口径一致）。
+//  - 请求体上限 12 MiB，含附件说明的文本长度 4000 字（与桥侧口径一致）。
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, promises as fs, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { BRIDGE_CONFIG } from '../../server/config.ts';
@@ -144,7 +145,7 @@ function bridgeHeaders(token: string): Record<string, string> {
 }
 
 /** 带超时的同机回环请求；网络失败 / 超时一律回 null，不抛。 */
-async function httpJson(url: string, init: RequestInit, timeoutMs: number): Promise<HttpResult | null> {
+async function httpJson(url: string, init: RequestInit, timeoutMs: number, onRefused?: () => void): Promise<HttpResult | null> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
@@ -159,7 +160,8 @@ async function httpJson(url: string, init: RequestInit, timeoutMs: number): Prom
       }
     }
     return { ok: resp.ok, status: resp.status, body };
-  } catch {
+  } catch (err) {
+    if ((err as { cause?: { code?: string } })?.cause?.code === 'ECONNREFUSED') onRefused?.();
     return null;
   } finally {
     clearTimeout(timer);
@@ -244,29 +246,64 @@ function normalizeModel(raw: unknown, dsh: JsonObject): JsonObject {
   };
 }
 
-function saveUploadedAttachments(rawList: unknown): string[] {
-  if (!Array.isArray(rawList) || rawList.length === 0) return [];
-  const uploadDir = join(dirname(BRIDGE_CONFIG), 'state', 'direct-chat-uploads');
-  mkdirSync(uploadDir, { recursive: true });
+type Upload = { path: string; buf: Buffer };
+
+// 先算出最终文本和字节预算。显式 path 只参与文本，永不加入本次所有的文件清单。
+function planAttachments(raw: unknown) {
+  const dir = join(dirname(BRIDGE_CONFIG), 'state', 'direct-chat-uploads', randomUUID());
   const notes: string[] = [];
-  const slice = rawList.slice(0, MAX_ATTACHMENTS);
-  for (let i = 0; i < slice.length; i++) {
-    const item = asObject(slice[i]);
-    const rawName = optString(item.name) || `file-${i + 1}`;
-    const cleanName = basename(rawName).replace(SAFE_NAME_RE, '_').slice(0, 80) || `file-${i + 1}`;
-    const directPath = optString(item.path);
+  const files: Upload[] = [];
+  const list = Array.isArray(raw) ? raw : [];
+  if (list.length > MAX_ATTACHMENTS) throw new Error('too_many_attachments');
+  let total = 0;
+  for (const [i, value] of list.entries()) {
+    const item = asObject(value);
+    const fallback = 'file-' + (i + 1);
+    const name = basename(optString(item.name)).replace(SAFE_NAME_RE, '_').slice(0, 80) || fallback;
+    let file = optString(item.path);
     const b64 = optString(item.dataBase64);
-    if (b64 !== '') {
+    if (b64) {
+      const data = b64.replace(/={1,2}$/, '');
+      if (data.length % 4 === 1 || (data.length !== b64.length && b64.length % 4 !== 0)
+          || /[^a-zA-Z0-9+/_-]/.test(data)) throw new Error('invalid_attachment');
       const buf = Buffer.from(b64, 'base64');
-      if (buf.length === 0 || buf.length > MAX_ATTACHMENT_BYTES) continue;
-      const savedPath = join(uploadDir, `${Date.now()}-${i}-${cleanName}`).replace(/\\/g, '/');
-      writeFileSync(savedPath, buf);
-      notes.push(`[附件: ${cleanName} · 路径: ${savedPath}]`);
-    } else if (directPath !== '') {
-      notes.push(`[附件: ${cleanName} · 路径: ${directPath.replace(/\\/g, '/')}]`);
+      total += buf.length;
+      if (!buf.length) throw new Error('invalid_attachment');
+      if (buf.length > MAX_ATTACHMENT_BYTES || total > MAX_BODY_BYTES * 3 / 4) throw new Error('attachment_too_large');
+      file = join(dir, i + '-' + name);
+      files.push({ path: file, buf });
     }
+    if (!file) throw new Error('invalid_attachment');
+    notes.push(`[附件: ${name} · 路径: ${file.replace(/\\/g, '/')}]`);
   }
-  return notes;
+  return { dir, notes, files };
+}
+
+async function storeUploads(plan: ReturnType<typeof planAttachments>, ctx: Ctx) {
+  const owned: string[] = [];
+  async function discard() {
+    for (const file of owned) {
+      try { await fs.unlink(file); }
+      catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') ctx.log('warn', '附件副本清理失败'); }
+    }
+    // 非递归，防止误删本次请求没有创建的文件。
+    try { await fs.rmdir(plan.dir); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') ctx.log('warn', '附件暂存目录未清空'); }
+  }
+  await fs.mkdir(dirname(plan.dir), { recursive: true, mode: 0o700 });
+  await fs.mkdir(plan.dir, { mode: 0o700 });
+  try {
+    for (const file of plan.files) {
+      const handle = await fs.open(file.path, 'wx', 0o600);
+      owned.push(file.path);
+      try { await handle.writeFile(file.buf); }
+      finally { await handle.close(); }
+    }
+  } catch (error) {
+    await discard();
+    throw error;
+  }
+  return discard;
 }
 
 /** 读请求体并解析成对象；超过上限或非对象一律抛（调用方回 400 bad_json）。 */
@@ -275,14 +312,15 @@ async function readJsonObject(req: IncomingMessage, maxBytes: number): Promise<J
   let total = 0;
   await new Promise<void>((resolve, reject) => {
     req.on('data', (chunk: Buffer) => {
+      if (total > maxBytes) return;
       total += chunk.length;
       if (total > maxBytes) {
-        reject(new Error('body_too_large'));
-        req.destroy();
+        reject(new RangeError('body_too_large'));
         return;
       }
       chunks.push(chunk);
     });
+    req.on('aborted', () => reject(new Error('aborted')));
     req.on('end', () => resolve());
     req.on('error', (err) => reject(err));
   });
@@ -372,14 +410,22 @@ export default {
         let body: JsonObject;
         try {
           body = await readJsonObject(req, MAX_BODY_BYTES);
-        } catch {
-          ctx.json(res, 400, { ok: false, error: 'bad_json' });
+        } catch (error) {
+          const large = (error as Error)?.message === 'body_too_large';
+          ctx.json(res, large ? 413 : 400, { ok: false, error: large ? 'body_too_large' : 'bad_json' });
           return;
         }
 
         const clear = body.action === 'clear';
         const rawText = typeof body.text === 'string' ? body.text.trim() : '';
-        const attachmentNotes = clear ? [] : saveUploadedAttachments(body.attachments);
+        let uploads: ReturnType<typeof planAttachments>;
+        try { uploads = planAttachments(clear ? [] : body.attachments); }
+        catch (err) {
+          const code = (err as Error).message;
+          ctx.json(res, code === 'attachment_too_large' ? 413 : 400, { ok: false, error: code });
+          return;
+        }
+        const attachmentNotes = uploads.notes;
         const text = attachmentNotes.length > 0
           ? (rawText !== '' ? `${rawText}\n${attachmentNotes.join('\n')}` : `${attachmentNotes.join('\n')}\n请查看上述文件。`)
           : rawText;
@@ -397,23 +443,41 @@ export default {
         const chatKey = resolveChatKey(body.key);
         const outbound = clear ? { action: 'clear', key: chatKey } : { text, key: chatKey };
 
+        let discard: (() => Promise<void>) | undefined;
+        if (uploads.files.length) {
+          const probe = await probeTcp(BRIDGE_HOST, BRIDGE_PORT, PROBE_TIMEOUT_MS);
+          if (!probe.up) {
+            ctx.json(res, 503, { ok: false, error: 'downstream_unavailable', detail: 'bridge_unreachable', recorded: false });
+            return;
+          }
+          try { discard = await storeUploads(uploads, ctx); }
+          catch {
+            ctx.json(res, 500, { ok: false, error: 'attachment_write_failed', recorded: false });
+            return;
+          }
+        }
+
+        let refused = false;
         const sent = await httpJson(
           BRIDGE_BASE + '/api/direct-chat',
-          { method: 'POST', headers: bridgeHeaders(token), body: JSON.stringify(outbound) },
-          SEND_TIMEOUT_MS,
+          { method: 'POST', headers: bridgeHeaders(token), body: JSON.stringify(outbound), redirect: 'error' },
+          SEND_TIMEOUT_MS, () => { refused = true; },
         );
-
         if (sent === null) {
+          if (refused) await discard?.();
           ctx.json(res, 503, {
-            ok: false,
-            error: 'downstream_unavailable',
-            detail: 'bridge_unreachable',
-            hint: '确认 QQ 桥（127.0.0.1:3100）在跑；桥未就绪时消息不会入队',
+            ok: false, error: 'downstream_unavailable', detail: 'bridge_unreachable',
+            ...(refused ? { recorded: false } : { deliveryUnknown: true }),
+            hint: refused ? '桥连接被拒，未提交' : '回执未确认，请先核对面板历史',
           });
           return;
         }
 
         const payload = asObject(sent.body);
+        // DSH 离线时桥也会先记录用户消息。超时、异常、非 JSON 都不能证明附件没有引用。
+        const notRecorded = payload.recorded === false ||
+          (payload.recorded !== true && [401, 403, 404, 405, 413].includes(sent.status));
+        if (notRecorded && (!sent.ok || payload.ok === false)) await discard?.();
         if (sent.status === 404 || sent.status === 405) {
           // 跑着的桥早于面板对话上线：接口不存在 ≠ 业务拒绝，按「下游未就绪」回，别透传 404。
           ctx.json(res, 503, {
@@ -424,11 +488,13 @@ export default {
           });
           return;
         }
-        if (!sent.ok || payload.ok === false) {
+        if (!sent.ok || payload.ok !== true) {
           ctx.json(res, sent.status >= 400 ? sent.status : 502, {
             ok: false,
             error: 'downstream_error',
-            ...(payload.recorded === true ? { recorded: true, requestId: optString(payload.requestId), queued: payload.queued === true } : {}),
+            ...(payload.recorded === true
+              ? { recorded: true, requestId: optString(payload.requestId), queued: payload.queued === true }
+              : notRecorded ? { recorded: false } : { deliveryUnknown: true }),
             detail: typeof payload.error === 'string' ? payload.error : 'HTTP ' + String(sent.status),
             status: sent.status,
           });

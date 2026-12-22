@@ -92,6 +92,7 @@ async function readJson(res) {
  * @param {string}  [opts.lockKey]     进程内防连点互斥键。
  * @param {number}  [opts.timeoutMs=15000]
  * @param {string}  [opts.busyText='执行中…']
+ * @param {boolean} [opts.deliveryReceipt] 失败时仅向调用方透出已记录或回执未知两个标志。
  * @param {AbortSignal}[opts.signal]   外部取消信号。
  * @returns {Promise<{ ok: boolean, status: number, data: unknown, error: string | null }>}
  */
@@ -131,6 +132,7 @@ export async function postWithWriteGate(ctx, opts = {}) {
   let status = 0;
   let data = null;
   let error = null;
+  let sent = false;
 
   try {
     if (!post) {
@@ -151,10 +153,12 @@ export async function postWithWriteGate(ctx, opts = {}) {
     const token = tokenJson.token;
 
     /* 4. 带 x-tars-token 发起写请求。 */
+    sent = true;
     const writeRes = await post(url, body == null ? {} : body, {
       token,
       timeoutMs: Number(timeoutMs) || 15000,
       passthroughErrors: true,
+      ...(opts.deliveryReceipt === true ? { deliveryReceipt: true } : {}),
       signal,
     });
 
@@ -162,7 +166,10 @@ export async function postWithWriteGate(ctx, opts = {}) {
     status = (writeRes && Number(writeRes.status)) || status;
     if (writeJson && writeJson.ok === false) {
       error = humanizeError(writeJson.error, writeJson.detail);
-      return { ok: false, status, data: null, error };
+      const receipt = opts.deliveryReceipt === true
+        ? { recorded: writeJson.recorded === true, deliveryUnknown: writeJson.deliveryUnknown === true }
+        : null;
+      return { ok: false, status, data: receipt, error };
     }
     data = writeJson == null ? null : writeJson;
     return { ok: true, status, data, error: null };
@@ -176,7 +183,8 @@ export async function postWithWriteGate(ctx, opts = {}) {
       error = humanizeError('network_unavailable', err && err.message);
     }
     status = 0;
-    return { ok: false, status, data: null, error };
+    const receipt = sent && opts.deliveryReceipt === true ? { deliveryUnknown: true } : null;
+    return { ok: false, status, data: receipt, error };
   } finally {
     /* 5. 锁与按钮必恢复。 */
     if (lock) LOCKS.delete(lock);

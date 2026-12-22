@@ -411,10 +411,13 @@ async function postChatWrite(ctx, opts) {
     lockKey: opts.lockKey,
     timeoutMs: SEND_TIMEOUT_MS,
     busyText: opts.busyText,
+    deliveryReceipt: opts.url === '/api/chat/send',
   });
   const data = res && res.data && typeof res.data === 'object' ? res.data : null;
   return {
-    ok: !!(res && res.ok),
+    ok: !!(res && res.ok && data),
+    recorded: data?.recorded === true,
+    deliveryUnknown: data?.deliveryUnknown === true || Boolean(res?.ok && !data),
     error: res && res.error ? res.error : null,
     wake: data && data.wake,
     messages: data && Array.isArray(data.messages) ? data.messages : undefined,
@@ -541,6 +544,11 @@ async function addFilesToComposer(st, fileList) {
       setStatus(st, '单次最多附加 6 个文件');
       break;
     }
+    const used = st.attachments.reduce((n, item) => n + (item.dataBase64?.length || 0), 0);
+    if (used + 4 * Math.ceil(file.size / 3) > 12 * 1024 * 1024) {
+      setStatus(st, '附件编码后总请求超过 12 MiB，请分批发送');
+      continue;
+    }
     if (file.size > 8 * 1024 * 1024) {
       setStatus(st, '文件过大（上限 8MB）：' + file.name);
       continue;
@@ -565,17 +573,26 @@ async function sendText(st, raw) {
   const hasAttachments = Array.isArray(st.attachments) && st.attachments.length > 0;
   if ((text === '' && !hasAttachments) || st.sending) return;
   st.sending = true;
-  st.input.value = '';
+  const outboundAttachments = hasAttachments ? st.attachments.slice() : [];
   // 「附带此刻看的屏」：只在真正要发文字时取一次看屏上下文（命令/纯附件不附）。
   const outboundText = await decorateOutgoing(st, text);
-  const outboundAttachments = hasAttachments ? st.attachments.slice() : [];
-  st.attachments = [];
-  renderAttachmentsBar(st);
-  setStatus(st, '发送中…');
-
   const payload = outboundAttachments.length > 0
     ? { text: outboundText, attachments: outboundAttachments }
     : { text: outboundText };
+  // Base64 仅含 ASCII。只编码元数据，避免为预检额外拷贝大附件。
+  const metadata = JSON.stringify(payload, (key, value) => key === 'dataBase64' ? '' : value);
+  const wireBytes = new TextEncoder().encode(metadata).length
+    + outboundAttachments.reduce((n, item) => n + (item.dataBase64?.length || 0), 0);
+  if (outboundText.length > 4000 || wireBytes > 12 * 1024 * 1024) {
+    st.sending = false;
+    setStatus(st, '未发送，请保留在 4000 字以内，含附件编码的请求不超过 12 MiB');
+    return;
+  }
+  if (st.input.value.trim() === text) st.input.value = '';
+  st.attachments = (st.attachments || []).filter(item => !outboundAttachments.includes(item));
+  renderAttachmentsBar(st);
+  setStatus(st, '发送中…');
+
   const res = await postChatWrite(st.ctx, {
     action: 'chat-reset',
     url: '/api/chat/send',
@@ -592,6 +609,12 @@ async function sendText(st, raw) {
     }
     await loadState(st);
     if (res.wake && !res.wake.queued) setStatus(st, '已记录，未安排唤醒 · ' + (res.wake.hint || res.wake.reason));
+    return;
+  }
+
+  if (res?.recorded || res?.deliveryUnknown) {
+    await loadState(st);
+    setStatus(st, res.recorded ? '消息已记录，投递异常 · ' + errorText(res) : '投递未确认，请先核对历史，避免重复发送');
     return;
   }
 

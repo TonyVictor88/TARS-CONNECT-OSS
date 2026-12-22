@@ -22027,7 +22027,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             }
           } catch (error) {
             appendDirectChatMessage(key, 'system', 'SYS', `投递失败：${error?.message ?? error}`);
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
+            sendJson({ ok: false, error: error?.message ?? String(error), key, requestId, recorded: true, queued: false }, 500);
             return;
           }
           const payload = await buildDirectChatPayload(key);
