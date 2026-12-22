@@ -8322,13 +8322,15 @@ function buildP1Runtime({ handoffModule, checkpointModule, lanModule, cfg, conso
     if (m) {
       const n = m[1];
       // 凭据文件、租约文件一律不恢复：恢复它们等于把令牌/授权状态倒回旧版本。
-      if (/agent-tokens\.json$/i.test(n) || n === 'lease.json') return null;
-      return { path: path.join(STATE_DIR, n) };
+      if (!/\.json$/i.test(n) || /agent-tokens\.json$/i.test(n) || /^lease\.json$/i.test(n)) return null;
+      return { root: STATE_DIR, path: path.join(STATE_DIR, n) };
     }
     // config.json 在存档里是脱敏版，恢复会把 consoleToken 抹掉 —— 永不恢复。
     if (name === 'bridge/config.json') return null;
     m = /^vivian\/(.+)$/.exec(name);
-    if (m) return { path: path.join(vivianRoot, m[1]), allowRedacted: true };
+    if (m && handoffModule.isBundlePathAllowed(m[1]) && !/(^|\/)(agent-tokens|lease)\.json$/i.test(m[1])) {
+      return { root: vivianRoot, path: path.join(vivianRoot, m[1]), allowRedacted: true };
+    }
     return null;
   }
 
@@ -8410,6 +8412,7 @@ function buildP1Runtime({ handoffModule, checkpointModule, lanModule, cfg, conso
       leasePersist();
     },
     checkpoint,
+    restoreCheckpoint,
     collectBundle,
     postToPeer: postPeer,
     probeTarget,

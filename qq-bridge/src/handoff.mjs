@@ -16,7 +16,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { computeTotalDigest, redactJsonText, redactSecretsText, sha256Hex } from './checkpoint.mjs';
+import { computeTotalDigest, normalizeCheckpointName, redactJsonText, redactSecretsText, sha256Hex } from './checkpoint.mjs';
 
 export const HANDOFF_PLATFORMS = Object.freeze(['pc', 'android']);
 
@@ -184,32 +184,102 @@ export async function restoreCheckpointFiles({ checkpointDir, resolveTarget, all
   if (!manifest || !Array.isArray(manifest.files)) return { ok: false, error: 'manifest 结构非法', restored: [], skipped: [] };
   const restored = [];
   const skipped = [];
-  for (const f of manifest.files) {
-    const name = String(f?.name ?? '');
-    const resolved = typeof resolveTarget === 'function' ? resolveTarget(name) : null;
-    if (!resolved || !resolved.path) { skipped.push({ name, why: 'no-target' }); continue; }
-    if (f?.redacted === true && allowRedacted !== true && resolved.allowRedacted !== true) {
-      skipped.push({ name, why: 'redacted' });
-      continue;
-    }
-    let bytes;
-    try { bytes = await fs.readFile(path.join(dir, name)); }
-    catch (error) { return { ok: false, error: `读取失败 ${name}：${error?.message ?? error}`, restored, skipped }; }
-    if (sha256Hex(bytes) !== String(f.sha256 ?? '').toLowerCase()) {
-      return { ok: false, error: `SHA256 校验失败：${name}`, restored, skipped };
-    }
+  const staged = [];
+  const targets = new Set();
+  const liveHash = async file => {
+    const stat = await fs.lstat(file).catch(e => { if (e.code !== 'ENOENT') throw e; });
+    if (!stat) return null;
+    if (!stat.isFile()) throw Error('恢复目标不是普通文件');
+    const hash = crypto.createHash('sha256');
+    const handle = await fs.open(file, 'r');
     try {
-      const target = path.resolve(String(resolved.path));
+      for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+      return hash.digest('hex');
+    } finally { await handle.close(); }
+  };
+  try {
+    if (manifest.totalSha256 && manifest.totalSha256 !== computeTotalDigest(manifest.files)) {
+      throw Error('manifest 摘要不一致');
+    }
+    for (const f of manifest.files) {
+      const name = normalizeCheckpointName(f?.name);
+      if (!name || name !== f.name || name.includes(':')) throw Error('存档点文件名非法');
+      const resolved = typeof resolveTarget === 'function' ? resolveTarget(name) : null;
+      if (!resolved?.path) { skipped.push({ name, why: 'no-target' }); continue; }
+      if (f.redacted === true && allowRedacted !== true && resolved.allowRedacted !== true) {
+        skipped.push({ name, why: 'redacted' });
+        continue;
+      }
+      const target = path.resolve(resolved.path);
+      const key = process.platform === 'win32' ? target.toLowerCase() : target;
+      if (targets.has(key)) throw Error('重复目标 ' + name);
+      targets.add(key);
+      const bytes = await fs.readFile(path.join(dir, name));
+      if ((f.bytes !== undefined && bytes.length !== f.bytes) || sha256Hex(bytes) !== String(f.sha256 ?? '').toLowerCase()) {
+        throw Error('SHA256 或长度校验失败 ' + name);
+      }
+      if (/\.json$/i.test(name)) {
+        JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+        if (bytes.includes('[REDACTED]')) { skipped.push({ name, why: 'placeholder' }); continue; }
+      }
+      if (resolved.root) {
+        const root = path.resolve(resolved.root);
+        const rel = path.relative(root, target);
+        if (rel.startsWith('..' + path.sep) || path.isAbsolute(rel) || rel === '..' || !rel) throw Error('无效目标 ' + name);
+        let parent = root;
+        for (const part of ['', ...rel.split(path.sep).slice(0, -1)]) {
+          parent = path.join(parent, part);
+          const st = await fs.lstat(parent).catch(e => { if (e.code !== 'ENOENT') throw e; });
+          if (st && !st.isDirectory()) throw Error('无效目录 ' + name);
+        }
+      }
       await fs.mkdir(path.dirname(target), { recursive: true });
-      const tmp = `${target}.restore-${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`;
-      await fs.writeFile(tmp, bytes, { mode: 0o600 });
-      await fs.rename(tmp, target);
-      restored.push(name);
-    } catch (error) {
-      return { ok: false, error: `写入失败 ${name}：${error?.message ?? error}`, restored, skipped };
+      const tmp = target + '.restore-' + process.pid + '-' + crypto.randomBytes(6).toString('hex') + '.tmp';
+      const entry = { name, target, tmp: null, backup: null, before: await liveHash(target), after: sha256Hex(bytes) };
+      staged.push(entry);
+      if (entry.before !== null) {
+        const backup = tmp + '.bak';
+        await fs.copyFile(target, backup, fs.constants.COPYFILE_EXCL);
+        entry.backup = backup;
+        if ((await liveHash(backup)) !== entry.before) throw Error('备份校验失败 ' + name);
+      }
+      entry.tmp = tmp;
+      await fs.writeFile(tmp, bytes, { mode: 0o600, flag: 'wx', flush: true });
+      if (sha256Hex(await fs.readFile(tmp)) !== sha256Hex(bytes)) throw Error('暂存校验失败 ' + name);
+    }
+    if (!staged.length) throw Error('没有可恢复的文件，请核对跳过原因');
+    for (const entry of staged) {
+      if ((await liveHash(entry.target)) !== entry.before) throw Error('恢复目标已变化 ' + entry.name);
+      await fs.rename(entry.tmp, entry.target);
+      entry.tmp = null;
+      restored.push(entry.name);
+      if ((await liveHash(entry.target)) !== entry.after) throw Error('写入校验失败 ' + entry.name);
+    }
+    return { ok: true, error: null, restored, skipped, totalSha256: manifest.totalSha256 ?? null };
+  } catch (error) {
+    const conflicts = [];
+    for (let i = restored.length - 1; i >= 0; --i) {
+      const entry = staged[i];
+      try {
+        if ((await liveHash(entry.target)) !== entry.after) throw Error('目标有其他写入');
+        if (entry.backup) await fs.rename(entry.backup, entry.target);
+        else await fs.unlink(entry.target);
+        entry.backup = null;
+        if ((await liveHash(entry.target)) !== entry.before) throw Error('回滚校验失败');
+        restored.splice(i, 1);
+      } catch {
+        conflicts.push(entry.backup || entry.name);
+        entry.backup = null; // 不删除未完成回滚所需的原件。
+      }
+    }
+    const detail = conflicts.length ? '，回滚未完成，请核对 ' + conflicts.join(', ') : '';
+    return { ok: false, error: String(error?.message ?? error) + detail, restored, skipped };
+  } finally {
+    for (const entry of staged) {
+      if (entry.tmp) await fs.rm(entry.tmp, { force: true }).catch(() => {});
+      if (entry.backup) await fs.rm(entry.backup, { force: true }).catch(() => {});
     }
   }
-  return { ok: true, error: null, restored, skipped, totalSha256: manifest.totalSha256 ?? null };
 }
 
 function iso(ms) {
@@ -419,13 +489,15 @@ export function createHandoffCore(deps = {}) {
       return fail('no-snapshot', wanted ? `存档点不存在：${wanted}` : '没有任何可用存档点，拒绝无依据接管', { orphaned: true });
     }
 
-    let restore = { ok: true, restored: [], skipped: [] };
+    let restore = { ok: false, error: '恢复器未就绪', restored: [], skipped: [] };
     if (typeof deps.restoreCheckpoint === 'function') {
       try { restore = await deps.restoreCheckpoint(snapshot.id); }
       catch (error) { restore = { ok: false, error: String(error?.message ?? error) }; }
     }
-    if (!restore || restore.ok !== true) {
-      return fail('restore', `从存档点恢复失败：${restore?.error ?? '未知原因'}`, { orphaned: true, snapshot: { id: snapshot.id } });
+    if (!restore?.ok || !Array.isArray(restore.restored) || !restore.restored.length) {
+      return fail('restore', '从存档点恢复失败 ' + (restore?.error || '无文件恢复'), {
+        orphaned: true, snapshot: { id: snapshot.id }, restored: restore?.restored ?? [], skipped: restore?.skipped ?? []
+      });
     }
 
     try { await setRole('active', { holder: selfId, reason: 'manual-recover' }); }
