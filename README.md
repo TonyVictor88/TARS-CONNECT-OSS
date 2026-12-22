@@ -1,6 +1,6 @@
 # TARS-CONNECT-OSS
 
-**在你的电脑上，养一个看得见屏幕、读得懂群聊、记得住人设、能安全可控操作电脑、并且支持更新包无痛升级的本地 AI 机器人。**
+**在你的电脑上，养一个看得见屏幕、读得懂群聊、记得住人设、能安全可控操作电脑、并且支持本地备份和更新的本地 AI 机器人。**
 
 > 协议：MIT（见 [LICENSE](./LICENSE)） · 当前版本：`v0.2.2` · 更新日志：[CHANGELOG.md](./CHANGELOG.md) · 模板与契约总索引：[docs/templates-and-contracts.md](./docs/templates-and-contracts.md)
 
@@ -21,9 +21,9 @@
 
 ## 项目目标与愿景
 
-1. **人人可部署的本地机器人底座**：普通用户下载后不需要懂一堆散落的脚本，既可以 3 步手动启动，也可以直接把 [AGENT-SETUP.md](./AGENT-SETUP.md) 交给自己的 AI Agent（Antigravity / Codex / Claude Code / Cursor 等）全自动完成环境检查、配置与人设导入。
-2. **代码与数据彻底分离、按更新包无痛升级**：所有版本均以 **GitHub Release 更新包（`.zip` + `manifest.json` + `SHA-256`）** 发布；更新包跳过用户数据、记忆和人设，现有配置只补缺省键。可用 `--dry-run` 预览变更，按 `.rollback/` 中的备份回滚。
-3. **默认安全、边界清晰**：电脑键鼠、手机控制、语音外呼等高权限动作默认全部关闭，须在控制台手动放行；群聊天然隔离危险操作，零隐式越权。
+1. **让 AI 编程助手协助部署**。把 [AGENT-SETUP.md](./AGENT-SETUP.md) 交给自己的助手，由它检查环境、保留已有配置、初始化人设并逐项验收。首次使用请先核对[当前缺件](./docs/runtime-requirements.md)。
+2. **按更新包升级**。可用 `--dry-run` 预览代码变更与配置补缺，检查 `.rollback/` 中的本次备份。升级与回滚前请停写，并保留用户资料的独立备份。
+3. **按需授权**。默认模板关闭桌面写操作、手机操作、语音和外部文件。使用已有配置时请在开启设备前核对总闸、具体权限和请求来源。
 4. **模型接入**：项目包含本地推理服务与主脑路由的管理逻辑。当前公开代码中的普通聊天路径依赖桥及就绪的 DSH。
 
 
@@ -34,9 +34,9 @@
 | 场景 | 你能用它做什么 |
 | :--- | :--- |
 | **QQ 群聊 / 私聊常驻 AI 伴侣** | 接入 OneBot/QQ 桥接，支持群聊多轮语境理解、表情互动、支持图像处理。独立图片 OCR 预读入口尚需确认。 |
-| **自主陪伴与屏幕共看（三档互斥）** | `只陪看`（只读看屏与字幕，零风险）→ `通用键鼠`（本地模型通过 `desktop_control` 操控键鼠，帧去重 + `batch<=8` + 一键急停）→ `Lumine 2 小脑`（预留独立游戏 AI Sidecar 接口）。 |
+| **自主陪伴与屏幕共看（三档互斥）** | `只陪看`（只读看屏与字幕，需确认画面范围和隐私）→ `通用键鼠`（本地模型通过 `desktop_control` 操控键鼠，帧去重 + `batch<=8` + 一键急停）→ `Lumine 2 小脑`（预留独立游戏 AI Sidecar 接口）。 |
 | **本地 / 云端混合大脑控制台** | 在同一界面统一管理本地推理引擎与云端模型路由；遇到云端配额耗尽（`429`）时需结合宿主策略核对回退结果。 |
-| **SillyTavern / 通用角色卡无损迁移** | 附带 [persona-conversion-guide.md](./docs/persona-conversion-guide.md) 与 `doctor.mjs` 完整性校验，让你的 AI Agent 把现有角色卡转换为防乱说话、零占位符残留的人设文件。 |
+| **SillyTavern / 通用角色卡转换** | 助手按[角色卡指南](./docs/persona-conversion-guide.md) 提取设定，用 `doctor.mjs` 检查编辑稿，运行时装载另行核对。 |
 | **AI Agent 协作与插件二次开发** | 自带 `plugins/_template/` 开发骨架与 `plugins/contract/` 契约文档，所有前端改动遵循统一色板与卫生规范（`W38` / `W214`），便于个人或团队持续扩展功能模块。 |
 
 ---
@@ -139,15 +139,19 @@ node .\scripts\updater.mjs rollback --backup .\.rollback\<实际备份目录名>
 
 ---
 
-## 安全默认值
+## 新模板中的动作闸
+
+以下字段位于 `qq-bridge/config.json` 的 `socialV2` 下。
 
 - `actionGate.enabled = true`
 - `actionGate.allowDesktop = false`（需在控制台手动放行）
 - `actionGate.allowPhone = false`
 - `actionGate.allowVoice = false`
+- `actionGate.allowExternalFile = false`
 
 兼容提示：启用总闸时，桌面、手机、语音和外部文件只接受显式布尔值 `true` 放行。旧配置缺失这些字段时会保持关闭，请在控制台逐项核对。关闭总闸或整段配置缺失时仍沿用旧版的旁路语义，不应视作安全配置。
-- 群聊禁止调用 `desktop_control`，并默认拦截 `ctrl+alt+del`、`win+l`、`ctrl+shift+esc`。
+
+默认模板关闭群聊桌面写入。状态和截图的边界不同，不能从桌面写入开关推断截图权限。多人环境请先读[桌面控制说明](./docs/desktop-control-and-lumine2-index.md)并核对实际会话身份。
 
 ---
 

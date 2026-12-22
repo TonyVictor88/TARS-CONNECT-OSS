@@ -46,3 +46,21 @@ test('assistant distinguishes source, local settings and actual service readines
     assert.ok(doc.includes(key), key);
   }
 });
+
+test('assistant and linked guides explain gate defaults, persona verification and isolated checks', () => {
+  const setup = read('AGENT-SETUP.md');
+  const desktop = read('docs/desktop-control-and-lumine2-index.md');
+  const role = read('docs/persona-conversion-guide.md');
+  const gate = JSON.parse(read('qq-bridge/config.example.json')).socialV2.actionGate;
+  for (const key of ['allowDesktop', 'allowPhone', 'allowVoice', 'allowExternalFile']) {
+    assert.equal(gate[key], false);
+    assert.ok(read('README.md').includes('actionGate.' + key + ' = false'));
+  }
+  assert.doesNotMatch(desktop, /allowDesktop[^\n]*默认放行/);
+  assert.ok(desktop.includes('allowDesktop') && desktop.includes('显式') && desktop.includes('截图'));
+  assert.match(role, /doctor\.mjs --json --offline/);
+  assert.match(role, /运行人设未验证/);
+  for (const file of ['tests/test-direct-chat-schedule.mjs', 'tests/test-message-delivery.mjs', 'tests/test-turn-routing.mjs']) {
+    assert.ok(setup.includes(file) && read(file).length > 0 && read('.github/workflows/oss-ci.yml').includes(file));
+  }
+});
