@@ -15,8 +15,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Run OSS hygiene, desktop, updater & UI audits
+      - name: Run OSS hygiene and isolated regressions
+        shell: pwsh
         run: |
-          node --test server/test-oss-hygiene.mjs server/test-desktop-control.mjs server/test-image-ocr-worker.mjs server/test-w214-plugins-hygiene.mjs server/test-w38-color-audit.mjs
-      - name: Run doctor self-check (non-blocking info)
-        run: node scripts/doctor.mjs --json || true
+          $tests = @(
+            'server/test-oss-hygiene.mjs', 'server/test-desktop-control.mjs', 'server/test-image-ocr-worker.mjs',
+            'server/test-w214-plugins-hygiene.mjs', 'server/test-w38-color-audit.mjs',
+            'tests/test-release-package.mjs', 'tests/test-gate-persistence.mjs', 'tests/test-update-rollback.mjs',
+            'tests/test-local-paths.mjs', 'tests/test-deploy-doctor.mjs', 'tests/test-stop-console.mjs',
+            'tests/test-delivery-contract.mjs'
+          )
+          foreach ($file in $tests) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing test $file" }
+          }
+          node --test @tests
+      - name: Verify source and unpacked distribution prerequisites
+        shell: pwsh
+        run: |
+          node scripts/doctor.mjs --json --source --bridge --offline
+          $sourceExit = $LASTEXITCODE
+          node scripts/pack-release.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Packaging failed" }
+          $manifest = Get-Content -LiteralPath release/manifest.json -Raw | ConvertFrom-Json
+          $zip = Join-Path release $manifest.file
+          $dest = Join-Path $env:RUNNER_TEMP "TARS 发行验证"
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest
+          node (Join-Path $dest 'scripts/doctor.mjs') --json --source --bridge --offline
+          if ($sourceExit -ne 0 -or $LASTEXITCODE -ne 0) { throw "Source or package is incomplete" }

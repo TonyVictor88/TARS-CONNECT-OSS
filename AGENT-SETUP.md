@@ -1,44 +1,32 @@
-# 给 AI Agent 的一键部署与配置提示词（AGENT-SETUP.md）
+# 让 AI 编程助手部署 TARS-CONNECT-OSS
 
-> **用法**：把下面「```」代码块里的整段文字**直接复制发给你的 AI 编程助手**（Antigravity / Claude Code / Codex / Cursor / Gemini CLI / Windsurf 等），它会自动帮你完成环境检查、依赖安装、配置生成、人设初始化与启动体检。
-
----
+把下面的提示词交给能访问项目目录的助手。它可以检查环境、生成配置和人设、定位故障。请先决定这次要验收哪些能力。项目方缺少的文件列在 [运行资源清单](docs/runtime-requirements.md)。
 
 ```text
-请帮我在当前目录部署并配置好 TARS-CONNECT-OSS（一个开源的本地/云端 AI 机器人控制台框架）。
+请在本地协助我部署 TARS-CONNECT-OSS。保持已有账号、记忆、配置、人设和自装插件。不要上传原始日志、配置、截图和凭据。分清环境适配、项目方缺件和待我授权的操作。
 
-请严格按以下顺序执行，每一步都先实测再告诉我结果，不要跳过报错也不要编造成功：
+1. 确认目标与现场
+- 在含 package.json 和本文件的根目录运行 node -v，要求 Node.js 24 或以上。记录 package.json 版本、工作目录和已有运行文件，只汇报文件是否存在。
+- 确认我需要控制台、普通文本聊天、QQ 还是 Android。问清机器人名称、说话习惯、主脑来源和允许范围。仅检查控制台时不要索取 QQ 账号或模型密钥。
+- 先运行 node scripts/doctor.mjs --json --source --offline。聊天加 --bridge，QQ 加 --qq，手机包加 --android。--source 只检查发行内容，不能判断用户配置和已安装依赖。
+- 缺 tools/verify/plugin-rules.json 时控制台不能加载。桥需要 qq-bridge/scripts/patch-snowluma-sdk.mjs 和 qq-bridge/vendor/whalelife/core-memory-5b762f2/document-store.mjs。手机还需 SPEC.md 和布局核对。缺件请向维护者索取版本与来源。不要生成空规则、改保护清单、跳过 postinstall 或猜测补丁。可继续准备无关配置，受影响的能力不能报成功。
 
-1. 检查环境（Node.js >= 24 必需，其余可选）：
-   - 运行 `node -v`，确认主版本号 >= 24；如果不足，请告诉我下载/升级地址（https://nodejs.org/）并暂停。
-   - 运行 `powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1` 完成目录初始化与依赖检测。
+2. 初始化与保留已有内容
+- 阅读 docs/templates-and-contracts.md。先预览将创建的文件。Windows 下执行 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1。已有配置、人设必须保留，合并前先备份并展示不含敏感值的增量。
+- setup 只创建缺少的目录和模板，随后执行 --init --offline。模板待填会提示，其他阻断会返回非零。保留已初始化文件，按具体错误排查。根项目与 qq-bridge 是不同包。桥所需源码及钩子就绪、依赖来源确认后，才在 qq-bridge 中按 package.json 安装依赖，保留安装钩子。初始化不安装 DSH、协议端、模型和 OCR。
+- 把我提供的角色卡或日常设定按 docs/persona-conversion-guide.md 转换为 user-data/persona/instructions.md，未提供时从示例生成并请我核对。不要把编辑稿直接覆盖到 Vivian。桥另读 vivian/persona/instructions.md，面板还有插件提示词。查明宿主装载目标、备份和重载方式后再导入，未能确认时写明「运行人设未验证」。
 
-2. 向我确认 3 项基本信息（用简单中文问我，没回答前不要乱填）：
-   - 机器人名字与说话风格（例如：冷静毒舌助手 / 温暖搭子 / 极客技术伙伴）；
-   - 大脑模型来源（DSH 独立安装且非必需，可按以下任一方式接入）：
-     A) **独立安装的 DeepSeek Harness（DSH）**：确认用户自己的 DSH 所在地址（默认 `http://127.0.0.1:3220`）并写入 `dsh.url` / `dsh.profile`；升级 DSH 宿主不会覆盖 TARS 用户数据。
-     B) **本机推理服务**：帮我探测 `http://127.0.0.1:8080/v1/models` 和 `http://127.0.0.1:11434/api/tags` 是否在线（无需安装 DSH）。
-     C) **云端 OpenAI 兼容 API**：让我提供 `baseUrl`、`model` 和环境变量名（不要让我把明文 API Key 写进 Git 跟踪文件）。
-     *(注：也支持后续继续由 Antigravity / Codex 等外部 Agent 直接调用本项目脚本与接口进行维护；不使用外部 Agent 的用户同样可以手动 3 步启动。)*
-   - 是否接入 QQ 协议端（OneBot）：不需要就保持本地控制台模式；需要再让我填 `bot.qq`、`bot.ownerQQ` 和 `onebot.wsUrl/httpUrl`。
+3. 依据实际读取字段适配
+- 修改 qq-bridge/config.json 前核对 docs/runtime-requirements.md。普通控制台文本聊天需单独启动桥及可用 DSH。确认实际 DSH 地址，写入 dsh.baseUrl（桥默认 http://127.0.0.1:3080）。不要把 Vivian 的 3220 当成通用 DSH 端口。dsh.url 和 llm.* 单独填写不能证明接通。只选本地模型或云端直连且没有适配器时，请标记为待支持，不要擅自改走付费服务。
+- 如需 QQ，确认协议端兼容性，核对 snowluma.wsUrl、snowluma.accessToken、顶层 ownerQQ、allow.private、allow.groups 和 deny。bot.ownerQQ 和 onebot.* 不能替代上述字段。空白名单默认不接收，不要替我设置 allowAllWhenEmpty 或授予群聊控制权。新旧字段冲突时逐项确认，保留原字段和未知键，不凭示例账号推断身份。
+- 保持 socialV2.actionGate.enabled=true，未获明确授权时 allowDesktop、allowPhone、allowVoice、allowExternalFile 均为布尔 false。发现已有不同授权时暂停相关变更并告诉我，不能默默改权。不要把密钥粘到聊天或受版本控制的文件。不得修改更新器 PROTECTED_PATHS。
 
-3. 安全写入配置与人设（不要覆盖我已有的自定义数据）：
-   - 先阅读 `docs/templates-and-contracts.md` 了解所有人设模板、配置模板与 TARS 插件开发契约路径。
-   - 更新 `qq-bridge/config.json`（保留 `deploy.updateRepo = "TonyVictor88/TARS-CONNECT-OSS"`）。
-   - 安全默认值必须保持：`actionGate.allowDesktop = false`、`actionGate.allowPhone = false`、`actionGate.allowVoice = false`，除非我明确说要开启。
-   - 如果我提供了 SillyTavern JSON / PNG 角色卡或零散设定，请**严格按 `docs/persona-conversion-guide.md` 清洗并转换**（清掉 `{{char}}`/`{{user}}`、`——`/`＝` 和反向禁令，避免本地模型乱说话），然后写入 `user-data/persona/instructions.md`；否则基于 `user-data/persona/instructions.example.md` 生成。
-   - 如果以后要为 TARS 开发新插件，请严格参照 `plugins/_template/` 和 `plugins/contract/`。
+4. 分层验收
+- 在根目录运行 node scripts/doctor.mjs --json --offline，追加已选能力参数。要求退出 0、恰好一个可解析 JSON、schema 为 tars-doctor-v1、version 匹配本地版本、ok 为 true 且 summary.fail 为 0。空输出、缺字段或执行中断均为未通过。列出每项 fail 的原因和下一步。可选项 warn 只影响对应能力。
+- 基础条件满足后用 start.bat 启动控制台。它不负责启动独立 DSH 和 QQ 桥。桥入口为 qq-bridge/src/bridge.js，可能连接账号，只有在我确认宿主和授权后才启动。在另一终端执行 node scripts/doctor.mjs --json --live，按需追加 --port 3210、--bridge 或 --qq。核对 console_live、plugins_live 与预期的插件页面。停止当前安装的控制台用 stop.bat，非默认端口例如 stop.bat 3211。
+- runtime=console_responding 只说明控制台应答且有插件挂载。桥的 /api/health 不证明 DSH 或 QQ 已登录。chatVerified=false 表示体检没有发消息。要求聊天时请另外用模拟提供方和隔离会话核对请求、响应以及回复目标。真实登录、外发、计费、设备操作都须我另行授权。
+- 我同意联网查更新时才运行 node .\scripts\updater.mjs check --repo TonyVictor88/TARS-CONNECT-OSS --target .，汇报本地版本和远端版本。升级前用 --dry-run 预览并确认配置补缺，保留受保护的备份。
 
-4. 运行体检并修复阻断项：
-   - 运行 `node .\scripts\doctor.mjs --json`。
-   - 对每个 `status = "fail"` 的项给出准确原因并帮我修好；`status = "warn"` 的可选组件（FFmpeg / Python RapidOCR / OneBot）说明用途即可，不强求装齐。
-
-5. 检查联网更新并汇报：
-   - 运行 `node .\scripts\updater.mjs check --repo TonyVictor88/TARS-CONNECT-OSS --current 0.2.0`。
-   - 告诉我怎么用 `start.bat` 启动控制台、访问地址是什么、以及以后如何通过 `updater.mjs` 升级（先审阅预览，包内数据不会替换 `user-data/` 和现有配置，迁移会备份并补齐缺失的配置键）。
-
-安全红线：
-- 严禁把我的 API Key、QQ 号或个人隐私提交到 Git 仓库。
-- 严禁在未经我明确同意的情况下把 `allowDesktop` 或 `allowPhone` 设为 `true`。
-- 严禁修改 `scripts/updater.mjs` 中的 `PROTECTED_PATHS` 保护清单。
+5. 交接
+- 按已验证、待用户输入、项目方缺件、未验证四类汇报结果。列出版本、目标能力、创建或修改的文件名、检查命令与退出码、剩余风险和恢复办法。不得把模板存在、端口开放或模型列表响应写成聊天已可用。
 ```

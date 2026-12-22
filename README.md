@@ -24,7 +24,8 @@
 1. **人人可部署的本地机器人底座**：普通用户下载后不需要懂一堆散落的脚本，既可以 3 步手动启动，也可以直接把 [AGENT-SETUP.md](./AGENT-SETUP.md) 交给自己的 AI Agent（Antigravity / Codex / Claude Code / Cursor 等）全自动完成环境检查、配置与人设导入。
 2. **代码与数据彻底分离、按更新包无痛升级**：所有版本均以 **GitHub Release 更新包（`.zip` + `manifest.json` + `SHA-256`）** 发布；更新包跳过用户数据、记忆和人设，现有配置只补缺省键。可用 `--dry-run` 预览变更，按 `.rollback/` 中的备份回滚。
 3. **默认安全、边界清晰**：电脑键鼠、手机控制、语音外呼等高权限动作默认全部关闭，须在控制台手动放行；群聊天然隔离危险操作，零隐式越权。
-4. **完全解耦的开放生态**：不强制绑定任何单一模型或主脑——可接本地 `llama.cpp` / `Ollama` / `ninfer-all` / 任意 OpenAI 兼容 API，也可独立挂载 `DSH` 主脑，方便社区按契约扩展自己的插件。
+4. **模型接入**：项目包含本地推理服务与主脑路由的管理逻辑。当前公开代码中的普通聊天路径依赖桥及就绪的 DSH。
+
 
 ---
 
@@ -32,9 +33,9 @@
 
 | 场景 | 你能用它做什么 |
 | :--- | :--- |
-| **QQ 群聊 / 私聊常驻 AI 伴侣** | 接入 OneBot/QQ 桥接，支持群聊多轮语境理解、表情互动、图片 `1600px` 清晰度与 CPU RapidOCR 预读，让 AI 真正“看清图里的字再开口”。 |
+| **QQ 群聊 / 私聊常驻 AI 伴侣** | 接入 OneBot/QQ 桥接，支持群聊多轮语境理解、表情互动、支持图像处理。独立图片 OCR 预读入口尚需确认。 |
 | **自主陪伴与屏幕共看（三档互斥）** | `只陪看`（只读看屏与字幕，零风险）→ `通用键鼠`（本地模型通过 `desktop_control` 操控键鼠，帧去重 + `batch<=8` + 一键急停）→ `Lumine 2 小脑`（预留独立游戏 AI Sidecar 接口）。 |
-| **本地 / 云端混合大脑控制台** | 在同一界面统一管理本地推理引擎与云端模型路由；遇到云端配额耗尽（`429`）时可自动降级回本地兜底，避免群聊卡死。 |
+| **本地 / 云端混合大脑控制台** | 在同一界面统一管理本地推理引擎与云端模型路由；遇到云端配额耗尽（`429`）时需结合宿主策略核对回退结果。 |
 | **SillyTavern / 通用角色卡无损迁移** | 附带 [persona-conversion-guide.md](./docs/persona-conversion-guide.md) 与 `doctor.mjs` 完整性校验，让你的 AI Agent 把现有角色卡转换为防乱说话、零占位符残留的人设文件。 |
 | **AI Agent 协作与插件二次开发** | 自带 `plugins/_template/` 开发骨架与 `plugins/contract/` 契约文档，所有前端改动遵循统一色板与卫生规范（`W38` / `W214`），便于个人或团队持续扩展功能模块。 |
 
@@ -51,26 +52,28 @@ flowchart LR
     B --> M["主脑路由 (解耦)"]
     M --> L1["本地引擎 (Ollama / llama.cpp / ninfer-all)"]
     M --> L2["云端 API (OpenAI 兼容 / Gemini / DeepSeek)"]
-    M --> L3["独立 DSH 主脑 (可选)"]
+    M --> L3["独立 DSH 主脑 (普通聊天)"]
     UP["GitHub Releases 更新包 (.zip + manifest.json)"] --> UPG["scripts/updater.mjs (SHA-256 + 备份 + 回滚)"]
 ```
 
 ---
 
-## 部署模式（可按需自由组合，互不强绑定）
+## 部署模式与当前交付边界
+
+先读 [运行资源清单](docs/runtime-requirements.md)。本版公开树缺插件规则、桥安装钩子及记忆适配文件，未补齐时相应入口不可用。Android 包还需核对 `SPEC.md` 与布局。
 
 | 组件 / 路径 | 说明 | 是否必需 |
 | :--- | :--- | :--- |
 | **TARS 控制台**（本仓库） | 界面、插件、动作闸、`doctor.mjs` 与更新包升级器 | 必需 |
-| **DSH 主脑**（独立文件夹安装） | 与本仓库完全解耦，升级或换版本不影响 TARS；在 `config.json` 填 `dsh.url`（默认 `http://127.0.0.1:3220`）即可接入 | 可选 |
-| **本地 / 云端模型** | 不装 DSH 也能直接接 Ollama / llama.cpp / 任意 OpenAI 兼容 API（填 `llm.baseUrl`） | 二选一或搭配 |
-| **外部 Agent 控制**（Antigravity / Codex / Claude Code 等） | 可直接用你的 AI Agent 执行 `AGENT-SETUP.md` 完成部署、转换角色卡，或调用本仓库 CLI/接口 | 可选（不用也能手动 3 步跑） |
+| **DSH 主脑**（独立安装） | 通过 `dsh.baseUrl` 指向已确认的服务，桥缺省回环 3080 | 普通文本聊天需要 |
+| **本地 / 云端模型** | 模型管理与列表探测可单独验证，`llm.baseUrl` 不能替代聊天适配 | 依宿主而定 |
+| **编程助手** | 建议按 `AGENT-SETUP.md` 进行环境适配、配置、人设与逐项验收 | 推荐 |
 
 ---
 
 ## 最省心用法：让你的 AI Agent 帮你部署
 
-打开 [AGENT-SETUP.md](./AGENT-SETUP.md)，把里面的整段提示词**复制发给你的 AI 编程助手**（Antigravity / Claude Code / Codex / Cursor / Gemini CLI 等），它会自动帮你完成环境检查、配置、人设初始化（含 **SillyTavern JSON/PNG 角色卡按 [persona-conversion-guide.md](./docs/persona-conversion-guide.md) 无损转换**）与全链路体检。
+打开 [AGENT-SETUP.md](./AGENT-SETUP.md)，把里面的整段提示词**复制发给你的 AI 编程助手**（Antigravity / Claude Code / Codex / Cursor / Gemini CLI 等），由助手检查环境、适配配置，按 [角色卡指南](./docs/persona-conversion-guide.md) 初始化人设并逐项汇报可用性。
 
 开发新插件或查契约直接看：[docs/templates-and-contracts.md](./docs/templates-and-contracts.md)（直达 `plugins/_template/`、`plugins/contract/` 与默认人设模板）。
 
@@ -84,11 +87,12 @@ flowchart LR
 # 1. 初始化目录、config.json 与默认人设模板（不覆盖已有用户数据）
 powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1
 
-# 2. 全链路体检（支持 --json）
-node .\scripts\doctor.mjs
+# 2. 根据提示补齐官方资源并填写人设，再运行离线预检
+node .\scripts\doctor.mjs --offline --json
 
 # 3. 双击 start.bat 启动控制台（http://127.0.0.1:3210）
-#    停止：双击 stop.bat
+#    另开终端执行 node .\scripts\doctor.mjs --live --json
+#    停止当前实例用 stop.bat，可指定控制台端口，例如 stop.bat 3211
 ```
 
 ---
