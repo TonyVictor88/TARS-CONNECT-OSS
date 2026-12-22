@@ -18214,7 +18214,7 @@ async function main() {
         void publishSuperagentEvent(key, payload).catch((error) =>
           log(`[night-reflect] 投递失败：${error?.message ?? error}`));
       }
-      log(`[night-reflect] 夜间反思已投递 ${key}（${date} ${planLocalHm(nowMs)}，seq ${payload.seq}）`);
+      log(`[night-reflect] 夜间反思已投递（${date} ${planLocalHm(nowMs)}，seq ${payload.seq}）`);
       // W171-B：夜间复盘完成标记（纯旁路；主人私有，不进群视图）。
       noteWorkingMemoryV2({
         room: 'system:reflect',
@@ -18307,7 +18307,7 @@ async function main() {
         void publishSuperagentEvent(key, payload).catch((error) =>
           log(`[community-patrol] 投递失败：${error?.message ?? error}`));
       }
-      log(`[community-patrol] 社区巡检已投递 ${key}（${date} 第 ${dailyCount} 次，平台 ${decision.availablePlatforms.join('+')}）`);
+      log(`[community-patrol] 社区巡检已投递（${date} 第 ${dailyCount} 次，平台 ${decision.availablePlatforms.join('+')}）`);
       // W171-B：巡逻去向只记一行摘要（纯旁路；主人私有，群视图拿不到）。
       noteWorkingMemoryV2({
         room: 'system:patrol',
@@ -18387,7 +18387,7 @@ async function main() {
       try {
         Promise.resolve(planDeliver(promptText))
           .catch((error) => log(`[plan] 每日${label}投递失败：${error?.message ?? error}`));
-        log(`[plan] 每日${label}已投递 ${c.targetKey}（${date} ${planLocalHm(nowMs)}，晚 ${lateMin} 分钟）`);
+        log(`[plan] 每日${label}已投递（${date} ${planLocalHm(nowMs)}，晚 ${lateMin} 分钟）`);
       } catch (error) {
         log(`[plan] 每日${label}投递异常：${error?.message ?? error}`);
       }
@@ -24427,11 +24427,11 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             answer = { ok: false, why: `提问异常：${error?.message ?? error}` };
           }
           if (!answer.ok) {
-            log(`[see/ask] 失败：${answer.why}`);
+            log('[see/ask] 失败');
             sendJson({ ok: false, error: answer.why }, 502);
             return;
           }
-          log(`[see/ask] 「${question.slice(0, 20)}」→ ${answer.text.replace(/\s+/g, ' ').slice(0, 40)}（${answer.latencyMs}ms）`);
+          log(`[see/ask] 问题长度=${question.length} 回答长度=${answer.text.length} 耗时=${answer.latencyMs}ms`);
           sendJson({
             ok: true,
             question,
@@ -27680,10 +27680,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const maxLength = Math.max(1, Number(cfg.socialV2?.feedback?.maxLength) || 500);
           const message = truncateText(rawMessage, maxLength);
           appendFeedbackEntry({ id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8), key, level, message, time: new Date().toISOString() });
-          log(`[reserved2] AI 反馈 (${key}) [${level}]: ${message.slice(0, 80)}`);
-          appendActivity(`${key} [reserved2] AI 反馈 [${level}]：${message.slice(0, 80)}`);
+          log(`[reserved2] AI 反馈 (${level}) 长度=${message.length}`);
+          appendActivity(`[reserved2] AI 反馈 [${level}] 长度=${message.length}`);
           if (cfg.socialV2?.feedback?.notifyOwnerOnError && level === 'error' && cfg.ownerQQ) {
-            log(`[reserved2] 错误级反馈，可通知 owner ${cfg.ownerQQ}（当前仅记录日志）`);
+            log('[reserved2] 错误级反馈，可通知 owner（当前仅记录日志）');
           }
           sendJson({ ok: true, key, level, message });
           return;
@@ -32215,15 +32215,15 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     // 外发拦截词表（字符匹配）
     const blocked = isOutboundFilterExemptKey(key, cfg?.ownerQQ) ? null : outboundBlockReason(clean);
     if (blocked) {
-      log(`[tts-degraded] 文字被外发闸拦住：${clean.slice(0, 20)} ← ${blocked} (${key})`);
-      appendActivity(`${key} [tts-degraded] 外发闸拦住：${blocked}`);
+      log(`[tts-degraded] 文字被外发闸拦住 长度=${clean.length}`);
+      appendActivity(`[tts-degraded] 外发闸拦住 长度=${clean.length}`);
       return { ok: false, reason: 'outbound', error: blocked };
     }
     // 收件人闸（整句判一次）
     const rcpt = await recipientCheckOutbound(clean, key);
     if (rcpt.blocked) {
-      log(`[tts-degraded] 判为内心话，未降级发送：${clean.slice(0, 20)} ← ${rcpt.why} (${key})`);
-      appendActivity(`${key} [tts-degraded] 收件人闸：${rcpt.why}`);
+      log(`[tts-degraded] 判为内心话，未降级发送 长度=${clean.length}`);
+      appendActivity(`[tts-degraded] 收件人闸 长度=${clean.length}`);
       return { ok: false, reason: 'recipient', error: rcpt.why };
     }
     // 频次预占（与 send-message 同口径）
@@ -44171,7 +44171,7 @@ if (!lines.length) return '';
         return;
       }
       if (key.startsWith('group:')) {
-        log(`[slash] ignored unknown group command ${key}: ${cmdText.slice(0, 80)}`);
+        log(`[slash] ignored unknown group command 长度=${cmdText.length}`);
         return;
       }
       // 私聊其余 / 开头内容照常发给 DSH（DSH 自己的斜杠命令原样执行）
@@ -44433,7 +44433,7 @@ if (!lines.length) return '';
       return;
     }
     if (cfg.ackMessage && currentMode !== 'reserved2') await sendToQQ(key, cfg.ackMessage);
-    log(`已投递 ${key}: ${promptText.slice(0, 80)}${promptText.length > 80 ? '…' : ''}`);
+    log(`已投递 类别=${key.startsWith('group:') ? '群聊' : '非群聊'} 长度=${promptText.length}`);
   }
 
   // 取消/拒绝一个挂起的提问或审批，并给 DSH 回执（超时、被新请求覆盖时使用）
@@ -45013,8 +45013,8 @@ if (!lines.length) return '';
                 {
                   const denyAuto = gateDeny('send', 'qq_auto_reply', key);
                   if (denyAuto) {
-                    log(`[gate] 动作闸拦下本轮自动发送 (${key})：${plain.slice(0, 80)}`);
-                    appendActivity(`${key} [gate] 动作闸拦下本轮自动发送`);
+                    log(`[gate] 动作闸拦下本轮自动发送 长度=${plain.length}`);
+                    appendActivity('[gate] 动作闸拦下本轮自动发送');
                     continue;
                   }
                 }
