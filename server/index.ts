@@ -1090,10 +1090,9 @@ process.on('unhandledRejection', (reason) => {
 
 async function boot(): Promise<void> {
   try {
-    // 启动期迁移：默认已开启的功能，落盘残留旧 false 按新默认 true 走（先备份）。
     const migration = await migrateDefaults(DEFAULT_TRUE_IDS);
-    if (migration.backedUp) {
-      console.log(`[features] 默认值迁移完成：备份 ${migration.backedUp}，改前 ${JSON.stringify(migration.before)}，改后 ${JSON.stringify(migration.after)}`);
+    if (migration.preservedDisabled.length) {
+      console.log(`[features] 保留原有关闭设置 ${migration.preservedDisabled.join(', ')}，如需启用请在控制台复核`);
     }
     const loaded = loadPlugins();
     await mountAllPlugins(loaded.items, features);

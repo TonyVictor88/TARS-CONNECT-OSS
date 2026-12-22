@@ -18,7 +18,7 @@ import { formatLocalTime } from '../config.ts';
 
 const FEATURES_FILE = fileURLToPath(new URL('../../runtime/features.json', import.meta.url));
 
-type StoredEntry = { enabled: boolean; updatedAt: string };
+type StoredEntry = { enabled: boolean; updatedAt?: string };
 type StoredFile = { updatedAt: string | null; features: Record<string, StoredEntry> };
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -79,25 +79,23 @@ async function readStrict(): Promise<StoredFile | null> {
     return null;
   }
   if (!isPlainObject(parsed) || !isPlainObject(parsed.features)) return null;
-  const features: Record<string, StoredEntry> = {};
-  for (const [id, entry] of Object.entries(parsed.features)) {
-    if (isPlainObject(entry) && typeof entry.enabled === 'boolean') {
-      features[id] = { enabled: entry.enabled, updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : '' };
-    }
+  for (const entry of Object.values(parsed.features)) {
+    if (!isPlainObject(entry) || typeof entry.enabled !== 'boolean') return null;
   }
-  return { updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null, features };
+  // 保留其他版本写入的扩展字段，避免一次改动抹掉无关数据。
+  return { ...parsed, updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+    features: parsed.features as Record<string, StoredEntry> };
 }
 
 /** 原子写：序列化 → 回解析 → 临时文件 → rename；失败尽力清理临时文件。 */
-async function persist(next: Record<string, StoredEntry>, updatedAt: string): Promise<void> {
-  const payload: StoredFile = { updatedAt, features: next };
+async function persist(payload: StoredFile): Promise<void> {
   const out = JSON.stringify(payload, null, 2);
   JSON.parse(out);
   await mkdir(dirname(FEATURES_FILE), { recursive: true });
   const tmp = `${FEATURES_FILE}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
   let wroteTmp = false;
   try {
-    await writeFile(tmp, out, 'utf8');
+    await writeFile(tmp, out, { encoding: 'utf8', flush: true });
     wroteTmp = true;
     JSON.parse(await readFile(tmp, 'utf8'));
     await rename(tmp, FEATURES_FILE);
@@ -113,17 +111,27 @@ async function persist(next: Record<string, StoredEntry>, updatedAt: string): Pr
   }
 }
 
+let pendingWrite = Promise.resolve();
+
 /**
  * 写单项 override。成功后同步更新内存缓存。
  * 基线损坏 → { ok:false, error:'persist_failed' }，原文件不动。
  */
-export async function writeOverride(id: string, enabled: boolean): Promise<{ ok: boolean; error?: string }> {
+export function writeOverride(id: string, enabled: boolean): Promise<{ ok: boolean; error?: string }> {
+  // 串行化整个读改写，不能只给 rename 排队。
+  const result = pendingWrite.then(() => applyOverride(id, enabled));
+  pendingWrite = result.then(() => {}, () => {});
+  return result;
+}
+
+async function applyOverride(id: string, enabled: boolean): Promise<{ ok: boolean; error?: string }> {
   const baseline = await readStrict();
   if (baseline === null) return { ok: false, error: 'persist_failed', };
   const next: Record<string, StoredEntry> = { ...baseline.features };
-  next[id] = { enabled, updatedAt: formatLocalTime() };
+  const updatedAt = formatLocalTime();
+  next[id] = { ...next[id], enabled, updatedAt };
   try {
-    await persist(next, formatLocalTime());
+    await persist({ ...baseline, features: next, updatedAt });
   } catch (err) {
     return { ok: false, error: 'persist_failed', };
   }
@@ -132,52 +140,18 @@ export async function writeOverride(id: string, enabled: boolean): Promise<{ ok:
 }
 
 /**
- * 启动期迁移：默认已开启的功能，落盘里若残留旧的 false 覆盖，
- * 一律按新默认 true 走（先备份原文件，打印改前/改后）。
- * 返回迁移报告（无文件 / 无需迁移时为空）。
+ * 兼容原迁移调用方。没有来源标记，无法区分旧默认值和用户主动关闭。
+ * 只报告保留项，由注册表为缺项提供默认值，不改写文件、不覆盖历史备份。
  */
 export async function migrateDefaults(defaultTrueIds: string[]): Promise<{
   backedUp: string | null;
   before: Record<string, boolean>;
   after: Record<string, boolean>;
+  preservedDisabled: string[];
 }> {
-  const report: { backedUp: string | null; before: Record<string, boolean>; after: Record<string, boolean> } = {
-    backedUp: null,
-    before: {},
-    after: {},
+  const overrides = readOverrides();
+  return {
+    backedUp: null, before: {}, after: {},
+    preservedDisabled: defaultTrueIds.filter(id => overrides[id] === false),
   };
-  if (!existsSync(FEATURES_FILE)) return report;
-
-  const baseline = await readStrict();
-  if (baseline === null) return report;
-
-  const before: Record<string, boolean> = {};
-  const next: Record<string, StoredEntry> = { ...baseline.features };
-  let changed = false;
-  for (const id of defaultTrueIds) {
-    const entry = next[id];
-    if (entry && entry.enabled === false) {
-      before[id] = false;
-      entry.enabled = true;
-      entry.updatedAt = formatLocalTime();
-      changed = true;
-    }
-  }
-  if (!changed) return report;
-
-  // 备份原文件（同目录 .bak-<时间戳>），备份失败中止迁移、不覆写。
-  const stamp = formatLocalTime().replace(/[:.]/g, '-');
-  const backup = `${FEATURES_FILE}.bak-${stamp}`;
-  try {
-    const { copyFile } = await import('node:fs/promises');
-    await copyFile(FEATURES_FILE, backup);
-    report.backedUp = backup;
-  } catch {
-    return report;
-  }
-
-  await persist(next, formatLocalTime());
-  cache = Object.fromEntries(Object.entries(next).map(([k, v]) => [k, v.enabled]));
-  report.after = Object.fromEntries(Object.entries(next).map(([k, v]) => [k, v.enabled]));
-  return report;
 }
