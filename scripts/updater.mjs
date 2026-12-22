@@ -149,11 +149,10 @@ export async function upgradeFromRelease({
   const manifest = await mRes.json();
   if (!manifest?.sha256) return { ok: false, error: 'manifest.json 缺少 sha256 字段' };
 
-  const tmpDir = path.join(os.tmpdir(), `tars-oss-pkg-${Date.now()}`);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-oss-pkg-'));
   const zipName = path.basename(String(manifest.file || `tars-connect-oss-v${info.latestVersion}.zip`));
   const zipPath = path.join(tmpDir, zipName);
   const extDir = path.join(tmpDir, 'extracted');
-  fs.mkdirSync(tmpDir, { recursive: true });
   try {
     const zRes = await fetchImpl(info.zipUrl, {
       headers: { 'User-Agent': 'tars-connect-oss-updater' },
@@ -178,7 +177,7 @@ export async function upgradeFromRelease({
       releaseUrl: info.releaseUrl,
     };
   } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    await cleanupUpdateDir(tmpDir);
   }
 }
 
@@ -331,12 +330,35 @@ export function rollbackFromBackup({ backupDir, targetDir } = {}) {
   }
 }
 
+async function cleanupUpdateDir(tmpDir) {
+  try {
+    await fs.promises.rm(tmpDir, { recursive: true, force: true, maxRetries: 2 });
+  } catch (error) {
+    console.warn('[updater] 未清理临时目录', path.basename(tmpDir), error.message);
+  }
+}
+
+async function applyLocalArchive(zipPath, sha, targetDir, dryRun) {
+  let tmpDir;
+  try {
+    const chk = verifyArchiveChecksum(zipPath, sha);
+    if (!chk.ok) return chk;
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-oss-update-'));
+    extractZip(zipPath, tmpDir);
+    return applyExtractedDir({ extractedDir: tmpDir, targetDir, dryRun });
+  } catch (error) {
+    return { ok: false, error: error.message };
+  } finally {
+    if (tmpDir) await cleanupUpdateDir(tmpDir);
+  }
+}
+
 function extractZip(zipPath, destDir) {
   fs.mkdirSync(destDir, { recursive: true });
   if (process.platform === 'win32') {
     execFileSync('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-Command',
-      `Expand-Archive -Path '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
+      `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
     ], { stdio: 'pipe' });
   } else {
     execFileSync('unzip', ['-oq', zipPath, '-d', destDir], { stdio: 'pipe' });
@@ -377,20 +399,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     const sha = getArg('sha256');
     const targetDir = path.resolve(getArg('target', process.cwd()));
     const dryRun = args.includes('--dry-run');
-    const chk = verifyArchiveChecksum(zipPath, sha);
-    if (!chk.ok) {
-      console.log(JSON.stringify(chk, null, 2));
-      process.exit(1);
-    }
-    const tmpDir = path.join(os.tmpdir(), `tars-oss-update-${Date.now()}`);
-    try {
-      extractZip(zipPath, tmpDir);
-      const r = applyExtractedDir({ extractedDir: tmpDir, targetDir, dryRun });
-      console.log(JSON.stringify(r, null, 2));
-      process.exit(r.ok ? 0 : 1);
-    } finally {
-      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
-    }
+    const r = await applyLocalArchive(zipPath, sha, targetDir, dryRun);
+    console.log(JSON.stringify(r, null, 2));
+    process.exitCode = r.ok ? 0 : 1;
   } else if (cmd === 'rollback') {
     const r = rollbackFromBackup({ backupDir: path.resolve(getArg('backup')), targetDir: path.resolve(getArg('target', process.cwd())) });
     console.log(JSON.stringify(r, null, 2));
