@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { createLowPowerCore } from '../qq-bridge/src/low-power.mjs';
 import { loadBlock, section, source } from './source-fixture.mjs';
 
-function fixture({ passiveOnly = false, capsule = true } = {}) {
+function fixture({ passiveOnly = false, capsule = true, localHour = 12 } = {}) {
   const calls = [], notifications = [], logs = [];
-  let now = Date.UTC(2026, 2, 10, 12), fail = true;
+  // L0 reads the machine's local quiet hours. Exercise daytime and sleep separately.
+  let now = new Date(2026, 2, 10, localHour).getTime(), fail = true;
   const core = createLowPowerCore({
     passiveOnly, now: () => now, setTimeout: () => 0, clearTimeout() {},
     ...(capsule ? { getContinuityCapsule: async () => ({ recentTurns: [] }) } : {}),
@@ -47,6 +48,16 @@ for (const capsule of [true, false]) {
     assert.equal(notifications.length, 0);
   });
 }
+test('TARS-034 the quiet window skips capsule inference without recording a degradation', async () => {
+  const { calls, core, notifications, tick } = fixture({ localHour: 2 });
+  const result = await tick(true);
+  assert.equal(result.skippedByL0, true);
+  assert.equal(result.l0.reason, 'quiet_hours');
+  assert.equal(calls.filter(url => url.endsWith('/chat/completions')).length, 0);
+  assert.equal(core.getStatus().brainRouteTakeover.consecutiveDegradedTicks, 0);
+  assert.equal(notifications.length, 0);
+});
+
 test('TARS-034 passive-only mode never sends probes, legacy explicit callback remains separate', async () => {
   const { core, calls, notifications, tick } = fixture({ passiveOnly: true });
   assert.equal((await tick(true)).reason, 'bridge_passive_only');
