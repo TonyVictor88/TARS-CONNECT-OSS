@@ -2112,7 +2112,7 @@ export default {
         if (typeof parsed.reason === 'string' && parsed.reason.trim()) reason = parsed.reason.trim().slice(0, 120);
       } catch {}
       const out = await handleLmcFailureFallback(reason);
-      ctx.json(res, 200, { ok: true, ...out });
+      ctx.json(res, out.error ? 409 : 200, { ok: !out.error, ...out });
     }, { readOnly: false, timeoutMs: 6000 });
   },
 };

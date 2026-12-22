@@ -36267,7 +36267,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             const models = Array.isArray(br.lmcModels) && br.lmcModels.length ? br.lmcModels[0] : '—';
             return {
               handled: true,
-              reply: `当前脑路由：${br.state}（effective=${br.effective}, tier=${br.tier || '—'}, 主模型=${models}, 独立小脑=${br.standalonePort || '—'}）\n用法：/route cloud | /route lmc | /route split（或直接 /cloud /local /split）`,
+              reply: (br.transition && br.transition.phase !== 'confirmed' ? `目标 ${br.transition.target} 尚未确认（${br.lastError || br.transition.phase}）。上次记录如下。\n` : '') + `当前脑路由：${br.state}（effective=${br.effective}, tier=${br.tier || '—'}, 主模型=${models}, 独立小脑=${br.standalonePort || '—'}）\n用法：/route cloud | /route lmc | /route split（或直接 /cloud /local /split）`,
             };
           } catch (err) {
             return { handled: true, reply: `查询脑路由异常：${err?.message ?? err}` };

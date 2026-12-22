@@ -1333,14 +1333,14 @@ function createBrainRouteBar(ui, ctx) {
     const smallPort = snap && Number(snap.standalonePort) > 0 ? Number(snap.standalonePort) : 8085;
     const smallModel = snap && snap.standaloneModel ? String(snap.standaloneModel) : '独立小模型';
     if (stName === 'LOCAL_LMC_ACTIVE') {
-      badge.textContent = '本地 ' + (tier || 'LMC') + (primaryModel ? ' (' + primaryModel + ')' : '') + ' 大小脑合一接管中 · 0云耗';
+      badge.textContent = '本地 ' + (tier || 'LMC') + (primaryModel ? ' (' + primaryModel + ')' : '') + ' 大小脑合一接管中';
       badge.style.color = 'var(--ok)';
       setBtnActive(btnLmc, true, 'var(--ok)');
       setBtnActive(btnSplit, false, 'var(--ok)');
       setBtnActive(btnCloud, false, 'var(--accent, var(--fg))');
       hint.textContent = 'LMC :8080 统一负责对话与低功耗' + (traceSuffix ? ' | ' + traceSuffix : '');
     } else if (stName === 'LOCAL_SPLIT_ACTIVE') {
-      badge.textContent = '本地 ' + (tier || 'LMC') + (primaryModel ? ' (' + primaryModel + ')' : '') + ' 大小脑分离中 · 主:8080 / 小:' + smallPort + ' · 0云耗';
+      badge.textContent = '本地 ' + (tier || 'LMC') + (primaryModel ? ' (' + primaryModel + ')' : '') + ' 大小脑分离中 · 主:8080 / 小:' + smallPort;
       badge.style.color = 'var(--ok)';
       setBtnActive(btnSplit, true, 'var(--ok)');
       setBtnActive(btnLmc, false, 'var(--ok)');
@@ -1364,6 +1364,16 @@ function createBrainRouteBar(ui, ctx) {
         ? ':8080 LMC 在线' + (primaryModel ? ' (' + primaryModel + ')' : '') + ' 可手动接管'
         : ':8080 LMC 离线（默认云端优先）';
       hint.textContent = (errStr ? '上次失败: ' + errStr + ' · ' : '') + baseHint + (traceSuffix ? ' | ' + traceSuffix : '');
+    }
+    const tx = snap && snap.transition;
+    if (tx && tx.phase !== 'confirmed') {
+      badge.textContent = '切换未确认 · 上次记录 ' + snap.effective;
+      badge.style.color = 'var(--warn)';
+      hint.textContent = '目标 ' + tx.target + ' · 轮转 ' + tx.rotate + ' · 主脑 ' + tx.vivian
+        + ' · 桥 ' + tx.bridge + ' · ' + (errStr || '请核对进度，勿重复提交');
+      for (const btn of [btnCloud, btnLmc, btnSplit]) setBtnActive(btn, false, 'var(--warn)');
+    } else if (tx && tx.cleanupError) {
+      hint.textContent += ' · ' + tx.cleanupError;
     }
     if (snap && Array.isArray(snap.history) && snap.history.length > 0) {
       bar.title = snap.history.slice(-5).map((h) => (h.at || '') + ' ' + h.from + '->' + h.to + ' [' + (h.ok ? 'OK' : 'FAIL') + '] ' + (h.error || h.reason || '')).join('\n');
@@ -1394,6 +1404,7 @@ function createBrainRouteBar(ui, ctx) {
         family: 'vivian',
         action: 'brain-route',
         url: '/api/vivian/brain-route',
+        timeoutMs: 35_000,
         body: { mode },
       });
       const payload = res && res.data ? res.data : res;

@@ -10,6 +10,7 @@
  *  - CLOUD_FALLBACK_LATCHED：LMC 掉线 / 连续失败触发熔断兜底回云并还原 lowPower 快照，
  *    锁存在云端不自动反复横跳，等待人工再次切换。
  */
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,7 +45,29 @@ export interface BrainRouteHistoryEntry {
 
 export const BRAIN_ROUTE_HISTORY_MAX = 20;
 
+type StepStatus = 'pending' | 'ok' | 'skipped' | 'failed';
+type Transition = {
+  id: string;
+  target: BrainMode;
+  phase: 'switching' | 'confirmed' | 'failed';
+  rotate: StepStatus;
+  vivian: StepStatus;
+  bridge: StepStatus;
+  cleanupError?: string;
+};
+
+function readTransition(value: unknown): Transition | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { id, target, phase, rotate, vivian, bridge, cleanupError } = value as Transition;
+  if (typeof id !== 'string' || !['cloud', 'local_lmc', 'local_split'].includes(target)
+    || !['switching', 'confirmed', 'failed'].includes(phase)) return undefined;
+  const step = (s: StepStatus) => (['ok', 'failed', 'skipped'].includes(s) ? s : 'pending');
+  return { id, target, phase, rotate: step(rotate), vivian: step(vivian), bridge: step(bridge),
+    ...(typeof cleanupError === 'string' ? { cleanupError } : {}) };
+}
+
 export interface BrainRouteRecord {
+  transition?: Transition;
   state: BrainRouteStateName;
   desired: BrainMode;
   effective: BrainMode;
@@ -143,6 +166,7 @@ export function readBrainRouteState(deps: BrainRouteDeps = {}): BrainRouteRecord
           : 'cloud';
     return {
       state,
+      transition: readTransition(raw.transition),
       desired,
       effective,
       tier: typeof raw.tier === 'string' && raw.tier.trim() ? raw.tier.trim().toLowerCase() : null,
@@ -331,6 +355,15 @@ async function postJsonSafe(
       signal: ac.signal,
     });
     if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    const body = await res.json().catch(() => null) as Record<string, unknown> | null;
+    // 旧端只返回 ok。新版若回显了实际路由，还必须与请求一致。
+    if (body?.ok !== true || (payload.effective && (
+      (body.effective != null && body.effective !== payload.effective)
+      || (typeof body.state === 'string' && body.state !== payload.state)
+      || (body.active != null && body.active !== (payload.effective !== 'cloud'))
+    ))) {
+      return { ok: false, status: res.status, error: '无有效的业务确认或确认路由不一致' };
+    }
     return { ok: true, status: res.status, error: null };
   } catch (error) {
     return { ok: false, status: 0, error: error instanceof Error ? error.message : String(error) };
@@ -348,19 +381,21 @@ export function computePreSwitchCompactThreshold(maxModelLen: number | null): nu
   return 262_144;
 }
 
-let switchInFlight: Promise<{ ok: boolean; record: BrainRouteRecord; probe?: LmcGatewayProbe; error?: string; detail?: string }> | null = null;
+type SwitchResult = { ok: boolean; record: BrainRouteRecord; probe?: LmcGatewayProbe; error?: string; detail?: string };
+let switchInFlight: Promise<SwitchResult> | null = null;
 
 export async function switchBrainRoute(
   targetMode: BrainMode,
   deps: BrainRouteDeps = {},
   options: { reason?: string; bridgeHeaders?: Record<string, string> } = {},
 ): Promise<{ ok: boolean; record: BrainRouteRecord; probe?: LmcGatewayProbe; error?: string; detail?: string }> {
+  const deadline = Date.now() + 31_000;
   const prevFlight = switchInFlight;
   const currentFlight = (async () => {
     if (prevFlight) {
       try { await prevFlight; } catch {}
     }
-    return switchBrainRouteImpl(targetMode, deps, options);
+    return switchBrainRouteImpl(targetMode, deps, options, deadline);
   })();
   switchInFlight = currentFlight;
   try {
@@ -383,8 +418,8 @@ async function probeStandaloneEndpoint(
     const res = await fetchFn(`http://127.0.0.1:${port}/v1/models`, { signal: ac.signal });
     if (!res.ok) return null;
     const body = (await res.json()) as { data?: Array<{ id?: string }> };
-    const model = String(body?.data?.[0]?.id ?? '').trim() || 'auto';
-    return { port, model };
+    const model = String(body?.data?.[0]?.id ?? '').trim();
+    return model ? { port, model } : null;
   } catch {
     return null;
   } finally {
@@ -410,293 +445,144 @@ async function ensureSplitSmallBrain(
       detail: started.detail || `独立小脑模型 ${DEFAULT_SPLIT_SMALL_MODEL} 启动失败（${started.error ?? 'unknown'}）`,
     };
   }
-  return {
-    ok: true,
-    port: started.port ?? DEFAULT_SPLIT_SMALL_PORT,
-    model: started.modelId ?? DEFAULT_SPLIT_SMALL_MODEL,
-  };
+  const port = started.port ?? DEFAULT_SPLIT_SMALL_PORT;
+  const loaded = await probeStandaloneEndpoint(fetchFn, port);
+  if (!loaded) return { ok: false, detail: '独立小脑已请求启动，模型尚未就绪。请确认模型列表后重试' };
+  return { ok: true, ...loaded };
 }
 
 async function switchBrainRouteImpl(
   targetMode: BrainMode,
-  deps: BrainRouteDeps = {},
-  options: { reason?: string; bridgeHeaders?: Record<string, string> } = {},
-): Promise<{ ok: boolean; record: BrainRouteRecord; probe?: LmcGatewayProbe; error?: string; detail?: string }> {
+  deps: BrainRouteDeps,
+  options: { reason?: string; bridgeHeaders?: Record<string, string>; fallback?: boolean },
+  deadline: number,
+): Promise<SwitchResult> {
   const nowIso = (deps.now ?? (() => new Date()))().toISOString();
   const prev = readBrainRouteState(deps);
+  if (Date.now() >= deadline) return { ok: false, record: prev, error: 'switch_expired', detail: '排队已超时，未开始切换' };
   const fetchFn = deps.fetchImpl ?? fetch;
   const bridgeBase = (deps.bridgeBaseUrl ?? DEFAULT_BRIDGE_BASE).replace(/\/+$/, '');
   const vivianBase = (deps.vivianBaseUrl ?? DEFAULT_VIVIAN_BASE).replace(/\/+$/, '');
-
-  if (targetMode === 'local_lmc' || targetMode === 'local_split') {
-    const isSplit = targetMode === 'local_split';
-    const defaultReason = isSplit ? 'manual_switch_local_split' : 'manual_switch_local_lmc';
-    const probe = await probeLmcGateway(deps);
-    if (!probe.online || !probe.hasLmcChat) {
-      const detail = probe.error ?? 'LMC :8080 未在线或未加载模型，拒绝切入本地模式，保持云端优先';
-      const failedNext: BrainRouteRecord = {
-        ...prev,
-        lastError: detail,
-        updatedAt: nowIso,
-        history: appendHistory(prev, {
-          at: nowIso,
-          from: prev.state,
-          to: prev.state,
-          ok: false,
-          tier: probe.online ? probe.tier : null,
-          models: probe.models,
-          reason: options.reason ?? defaultReason,
-          error: detail,
-        }),
-      };
-      writeBrainRouteState(failedNext, deps);
-      return {
-        ok: false,
-        record: failedNext,
-        probe,
-        error: 'lmc_unavailable',
-        detail,
-      };
-    }
-
-    let standalonePort: number | null = null;
-    let standaloneModel: string | null = null;
-    if (isSplit) {
-      const smallBrain = await ensureSplitSmallBrain(fetchFn);
-      if (!smallBrain.ok) {
-        const failedNext: BrainRouteRecord = {
-          ...prev,
-          lastError: smallBrain.detail,
-          updatedAt: nowIso,
-          history: appendHistory(prev, {
-            at: nowIso,
-            from: prev.state,
-            to: prev.state,
-            ok: false,
-            tier: probe.tier,
-            models: probe.models,
-            reason: options.reason ?? defaultReason,
-            error: smallBrain.detail,
-          }),
-        };
-        writeBrainRouteState(failedNext, deps);
-        return {
-          ok: false,
-          record: failedNext,
-          probe,
-          error: 'standalone_unavailable',
-          detail: smallBrain.detail,
-        };
-      }
-      standalonePort = smallBrain.port;
-      standaloneModel = smallBrain.model;
-    }
-
-    const snapshot = prev.savedLowPower ?? readCurrentLowPowerSnapshot(deps);
-    // 切入本地前若当前在云端，按目标本地模型上下文窗口自适应判断是否需要压缩/轮转（仅超阈值会话才压缩）。
-    const preCompactFromCloud = prev.effective === 'cloud';
-    const compactThreshold = computePreSwitchCompactThreshold(probe.maxModelLen);
-    if (preCompactFromCloud) {
-      await postJsonSafe(
-        fetchFn,
-        `${vivianBase}/api/vivian/rotate-rooms`,
-        {
-          force: false,
-          tokenThreshold: compactThreshold,
-          includeMaster: true,
-          reason: 'pre_local_switch_cloud_compact',
-        },
-        {},
-        35_000,
-      );
-    }
-    if (!isSplit) {
-      // W248：切入本地 LMC CHAT 全接管（大小脑合一）时先退出独立态势感知小模型，释放 GPU 显存。
-      try {
-        stopStandaloneModel({});
-      } catch {}
-    }
-    const reason = options.reason ?? defaultReason;
-    const nextState: BrainRouteStateName = isSplit ? 'LOCAL_SPLIT_ACTIVE' : 'LOCAL_LMC_ACTIVE';
-    const next: BrainRouteRecord = {
-      state: nextState,
-      desired: targetMode,
-      effective: targetMode,
-      tier: probe.tier,
-      lmcModels: probe.models,
-      standalonePort,
-      standaloneModel,
-      savedLowPower: snapshot,
-      lastReason: reason,
-      lastError: null,
-      updatedAt: nowIso,
+  const local = targetMode !== 'cloud';
+  const fallback = options.fallback === true;
+  const reason = options.reason ?? (local ? 'manual_switch_' + targetMode : 'manual_switch_cloud');
+  const nextState: BrainRouteStateName = local
+    ? (targetMode === 'local_split' ? 'LOCAL_SPLIT_ACTIVE' : 'LOCAL_LMC_ACTIVE')
+    : (fallback ? 'CLOUD_FALLBACK_LATCHED' : 'CLOUD_PRIMARY');
+  // 手动跨云端边界须先轮转。原有的故障兜底不依赖轮转，仍需两端确认。
+  const rotate = !fallback && local !== (prev.effective !== 'cloud');
+  const transition: Transition = {
+    id: randomUUID(), target: targetMode, phase: 'switching',
+    rotate: rotate ? 'pending' : 'skipped', vivian: 'pending', bridge: 'pending',
+  };
+  const desired = fallback ? prev.effective : targetMode;
+  const pending: BrainRouteRecord = {
+    ...prev, transition, desired, lastReason: reason, lastError: null, updatedAt: nowIso,
+  };
+  let probe: LmcGatewayProbe | undefined;
+  let standalonePort: number | null = null;
+  let standaloneModel: string | null = null;
+  function failed(error: string, detail: string): SwitchResult {
+    transition.phase = 'failed';
+    const record = {
+      ...pending, lastError: detail,
       history: appendHistory(prev, {
-        at: nowIso,
-        from: prev.state,
-        to: nextState,
-        ok: true,
-        tier: probe.tier,
-        models: probe.models,
-        reason,
-        error: null,
+        at: nowIso, from: prev.state, to: prev.state, ok: false, reason, error: detail,
+        tier: probe?.online ? probe.tier : null, models: probe?.models ?? [],
       }),
     };
-    writeBrainRouteState(next, deps);
-    // 同步通知 vivian-dsh (:3220) 与 qq-bridge (:3100)（任一在线则生效，离线容错不阻塞状态机）
-    await Promise.all([
-      postJsonSafe(fetchFn, `${vivianBase}/api/vivian/brain-route`, {
-        state: next.state,
-        effective: next.effective,
-        tier: next.tier,
-        maxModelLen: probe.maxModelLen,
-        lmcModels: next.lmcModels,
-        standalonePort,
-        standaloneModel,
-      }),
-      postJsonSafe(
-        fetchFn,
-        `${bridgeBase}/api/socialV2/brain-route`,
-        {
-          state: next.state,
-          effective: next.effective,
-          tier: next.tier,
-          standalonePort,
-          standaloneModel,
-          savedLowPower: snapshot,
-          compactSessions: preCompactFromCloud,
-          tokenThreshold: compactThreshold,
-        },
-        buildBridgeHeaders(deps, options.bridgeHeaders),
-        15_000,
-      ),
-    ]);
-    return { ok: true, record: next, probe };
+    writeBrainRouteState(record, deps);
+    return { ok: false, record, probe, error, detail };
   }
-
-  // 切回云端优先：若此前在本地跑过工具调用，先轮转活跃主脑/房间会话，避免本地无 thought_signature 的 functionCall 导致 Gemini 400
-  const wasLocal = prev.effective === 'local_lmc' || prev.effective === 'local_split';
-  if (wasLocal) {
-    await postJsonSafe(
-      fetchFn,
-      `${vivianBase}/api/vivian/rotate-rooms`,
-      {
-        force: false,
-        tokenThreshold: 100,
-        includeMaster: true,
-        reason: 'pre_cloud_switch_local_tool_guard',
-      },
-      {},
-      35_000,
-    );
+  writeBrainRouteState(pending, deps);
+  if (local) {
+    probe = await probeLmcGateway(deps);
+    if (!probe.online || !probe.hasLmcChat) {
+      return failed('lmc_unavailable', probe.error ?? 'LMC :8080 未在线或未加载模型');
+    }
+    if (targetMode === 'local_split') {
+      if (Date.now() >= deadline) return failed('switch_expired', '主脑探测超时');
+      const small = await ensureSplitSmallBrain(fetchFn);
+      if (!small.ok) return failed('standalone_unavailable', small.detail);
+      standalonePort = small.port;
+      standaloneModel = small.model;
+    }
   }
-  const restoreSnapshot = prev.savedLowPower ?? readCurrentLowPowerSnapshot(deps);
-  const reason = options.reason ?? 'manual_switch_cloud';
+  const snapshot = prev.savedLowPower ?? readCurrentLowPowerSnapshot(deps);
+  const threshold = local ? computePreSwitchCompactThreshold(probe?.maxModelLen ?? null) : 100;
+  const route = {
+    state: nextState, effective: targetMode, tier: probe?.tier ?? null,
+    ...(local ? { standalonePort, standaloneModel } : {}),
+  };
+  const steps: Array<{
+    key: 'rotate' | 'vivian' | 'bridge'; url: string; payload: Record<string, unknown>; timeoutMs: number;
+  }> = [];
+  if (rotate) steps.push({
+    key: 'rotate', url: vivianBase + '/api/vivian/rotate-rooms', timeoutMs: 35_000,
+    payload: { force: false, tokenThreshold: threshold, includeMaster: true,
+      reason: local ? 'pre_local_switch_cloud_compact' : 'pre_cloud_switch_local_tool_guard' },
+  });
+  steps.push({
+    key: 'vivian', url: vivianBase + '/api/vivian/brain-route', timeoutMs: 3000,
+    payload: { ...route, maxModelLen: probe?.maxModelLen, lmcModels: probe?.models ?? [] },
+  }, {
+    key: 'bridge', url: bridgeBase + '/api/socialV2/brain-route', timeoutMs: local ? 15_000 : 3000,
+    payload: { ...route, savedLowPower: snapshot, ...(local ? { compactSessions: rotate, tokenThreshold: threshold } : {}) },
+  });
+  for (const { key, url, payload, timeoutMs } of steps) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return failed('switch_expired', key + ' 前已超时，请核对已完成步骤');
+    const ack = await postJsonSafe(fetchFn, url, payload,
+      key === 'bridge' ? buildBridgeHeaders(deps, options.bridgeHeaders) : {}, Math.min(remaining, timeoutMs));
+    if (!ack.ok) {
+      transition[key] = 'failed';
+      return failed(key + '_unconfirmed', key + ' 未确认，' + ack.error);
+    }
+    transition[key] = 'ok';
+    if (Date.now() >= deadline) return failed('switch_expired', key + ' 回执超时，请核对实际路由');
+    if (key !== 'bridge') writeBrainRouteState(pending, deps);
+  }
+  transition.phase = 'confirmed';
   const next: BrainRouteRecord = {
-    state: 'CLOUD_PRIMARY',
-    desired: 'cloud',
-    effective: 'cloud',
-    tier: null,
-    lmcModels: [],
-    standalonePort: null,
-    standaloneModel: null,
-    savedLowPower: null,
-    lastReason: reason,
-    lastError: null,
-    updatedAt: nowIso,
+    ...pending, ...route, standalonePort, standaloneModel, lmcModels: probe?.models ?? [],
+    savedLowPower: local || fallback ? snapshot : null, lastError: fallback ? reason : null,
     history: appendHistory(prev, {
-      at: nowIso,
-      from: prev.state,
-      to: 'CLOUD_PRIMARY',
-      ok: true,
-      tier: null,
-      models: [],
-      reason,
-      error: null,
+      at: nowIso, from: prev.state, to: nextState, ok: !fallback,
+      tier: fallback ? prev.tier : route.tier, models: fallback ? prev.lmcModels : (probe?.models ?? []),
+      reason, error: fallback ? reason : null,
     }),
   };
   writeBrainRouteState(next, deps);
-  await Promise.all([
-    postJsonSafe(fetchFn, `${vivianBase}/api/vivian/brain-route`, {
-      state: next.state,
-      effective: next.effective,
-      tier: null,
-      lmcModels: [],
-    }),
-    postJsonSafe(
-      fetchFn,
-      `${bridgeBase}/api/socialV2/brain-route`,
-      {
-        state: next.state,
-        effective: next.effective,
-        tier: null,
-        savedLowPower: restoreSnapshot,
-      },
-      buildBridgeHeaders(deps, options.bridgeHeaders),
-    ),
-  ]);
-  return { ok: true, record: next };
+  // 两端已接管后才能释放原小脑。清理失败不抹去已收到的切换确认。
+  if (targetMode === 'local_lmc') {
+    try {
+      const stopped = stopStandaloneModel({});
+      if (!stopped.ok) transition.cleanupError = stopped.detail;
+    } catch {
+      transition.cleanupError = '停止独立小脑失败，请检查进程状态';
+    }
+    if (transition.cleanupError) writeBrainRouteState(next, deps);
+  }
+  return { ok: true, record: next, probe };
 }
 
 export async function handleLmcFailureFallback(
   reason: string,
   deps: BrainRouteDeps = {},
   bridgeHeaders: Record<string, string> = {},
-): Promise<{ latched: boolean; record: BrainRouteRecord }> {
+): Promise<{ latched: boolean; record: BrainRouteRecord; error?: string }> {
   const prev = readBrainRouteState(deps);
-  if (prev.state !== 'LOCAL_LMC_ACTIVE' && prev.state !== 'LOCAL_SPLIT_ACTIVE') {
-    return { latched: false, record: prev };
+  if (switchInFlight || prev.effective === 'cloud') return { latched: false, record: prev };
+  const flight = switchBrainRouteImpl('cloud', deps, {
+    fallback: true, reason: reason || 'lmc_connection_failed', bridgeHeaders,
+  }, Date.now() + 5000);
+  switchInFlight = flight;
+  try {
+    const result = await flight;
+    return { latched: result.ok, record: result.record, error: result.error };
+  } finally {
+    if (switchInFlight === flight) switchInFlight = null;
   }
-  const nowIso = (deps.now ?? (() => new Date()))().toISOString();
-  const fetchFn = deps.fetchImpl ?? fetch;
-  const bridgeBase = (deps.bridgeBaseUrl ?? DEFAULT_BRIDGE_BASE).replace(/\/+$/, '');
-  const vivianBase = (deps.vivianBaseUrl ?? DEFAULT_VIVIAN_BASE).replace(/\/+$/, '');
-  const restoreSnapshot = prev.savedLowPower ?? readCurrentLowPowerSnapshot(deps);
-
-  const fbReason = reason || 'lmc_connection_failed';
-  const next: BrainRouteRecord = {
-    state: 'CLOUD_FALLBACK_LATCHED',
-    desired: prev.desired === 'local_split' ? 'local_split' : 'local_lmc',
-    effective: 'cloud',
-    tier: null,
-    lmcModels: [],
-    standalonePort: null,
-    standaloneModel: null,
-    savedLowPower: restoreSnapshot,
-    lastReason: fbReason,
-    lastError: fbReason,
-    updatedAt: nowIso,
-    history: appendHistory(prev, {
-      at: nowIso,
-      from: prev.state,
-      to: 'CLOUD_FALLBACK_LATCHED',
-      ok: false,
-      tier: prev.tier,
-      models: prev.lmcModels,
-      reason: fbReason,
-      error: fbReason,
-    }),
-  };
-  writeBrainRouteState(next, deps);
-  await Promise.all([
-    postJsonSafe(fetchFn, `${vivianBase}/api/vivian/brain-route`, {
-      state: next.state,
-      effective: 'cloud',
-      tier: null,
-      lmcModels: [],
-    }),
-    postJsonSafe(
-      fetchFn,
-      `${bridgeBase}/api/socialV2/brain-route`,
-      {
-        state: next.state,
-        effective: 'cloud',
-        tier: null,
-        savedLowPower: restoreSnapshot,
-      },
-      buildBridgeHeaders(deps, bridgeHeaders),
-    ),
-  ]);
-  return { latched: true, record: next };
 }
 
 /**
