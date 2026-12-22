@@ -7506,6 +7506,7 @@ const LEASE_FILE = path.join(STATE_DIR, 'lease.json');
 const LEASE_PEER_TIMEOUT_MS = 2000;
 const LEASE_DROP_LOG_MS = 60 * 1000;
 const leaseRuntime = {
+  generation: 0,         // Invalidate queued work even if leadership is regained.
   ready: false,          // false = 没启用租约（老路径 / 测试夹具），门禁一律放行
   cfg: null,             // { mode, priority, preferred, peers:[{url,token}], ttlSec, graceSec }
   token: '',             // 访问 peers 的令牌（缺省 = 本端 consoleToken）
@@ -7815,6 +7816,7 @@ function leaseApplyRole(next, { holder, expiresAt, why } = {}) {
   const prev = leaseRuntime.role;
   leaseRuntime.role = next;
   if (prev !== next) {
+    leaseRuntime.generation++;
     const exp = expiresAt ? new Date(expiresAt).toISOString() : '—';
     log(`[lease] 角色 ${next}（holder=${holder || '—'}, expires=${exp}${why ? `, ${why}` : ''}）`);
   }
@@ -8028,6 +8030,7 @@ async function leaseRound() {
  * `consoleToken` 是本端实际生效的控制台令牌，作为 peers 的默认凭据。
  */
 function initRoleLease(cfg, consoleToken = '') {
+  leaseRuntime.generation++;
   const roleCfg = cfg?.role ?? {};
   const mode = ['active', 'standby', 'manual'].includes(String(roleCfg.mode)) ? String(roleCfg.mode) : 'auto';
   const platform = leasePlatform(cfg);
@@ -15226,7 +15229,7 @@ async function main() {
       logBreakerSkip();
       throw new Error('⛔ 熔断中，暂停发送');
     }
-    const assertSendAllowed = captureSendGuard(key);
+    const assertSendAllowed = captureSendGuard(key, 'send');
     let buf;
     try {
       buf = fs.readFileSync(imageAlbumPath(entry));
@@ -15605,6 +15608,7 @@ async function main() {
    * 所以音量必须在本地用 ffmpeg 调好再发（临时文件发完即删）。
    */
   async function sendVoiceV2(key, filePath, { guard = false, audit = true, audio = null } = {}) {
+    const assertSendAllowed = guard ? captureSendGuard(key, 'voice') : captureLeaseGuard();
     // 熔断中：语音连转码都不做，直接失败（与发送失败同语义：调用方本来就要处理 throw）。
     if (breakerOpen()) {
       logBreakerSkip();
@@ -15639,7 +15643,6 @@ async function main() {
     }
     const sendPath = processed.path;
 
-    const assertSendAllowed = guard ? captureSendGuard(key) : null;
     const [kind, id] = key.split(':');
     const recordSegment = { type: 'record', data: { file: sendPath } };
     let resolveSend;
@@ -15647,7 +15650,7 @@ async function main() {
     const sendPromise = new Promise((resolve, reject) => { resolveSend = resolve; rejectSend = reject; });
     sendChain = sendChain.then(async () => {
       try {
-        if (assertSendAllowed) assertSendAllowed();
+        assertSendAllowed();
         // 语音条比图片大、要过一次 SILK 转码，给 60s 预算（文本/图片共用同一 sendChain，
         // 所以这条语音发完之前后面的文本会自然排队，不会插队到语音前面）。
         const httpUrl = String(cfg.snowluma?.httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
@@ -15812,7 +15815,7 @@ async function main() {
       logBreakerSkip();
       throw new Error('⛔ 熔断中，暂停发送表情');
     }
-    const assertSendAllowed = captureSendGuard(key);
+    const assertSendAllowed = options.sendGuard ?? captureSendGuard(key, 'send');
     // 发送前强制同步一次，确保“刚新增的表情能立即用、刚删除的表情不会继续发”。
     const __stkSyncAt = Date.now(); // [slow]
     const synced = await syncStickerLibrary(true);
@@ -25925,7 +25928,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             for (let i = 0; i < messages.length; i++) st.sendTimes.push(now);
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
             const delays = computeGapsV2(messages, 'auto', undefined, undefined, sendCfg);
-            const sentMessages = await sendMessagesV2(key, messages, delays);
+            const sentMessages = await sendMessagesV2(key, messages, delays, null, null, 'send');
             recordSentMessagesV2(key, sentMessages);
             st.lastAiReplyAt = now;
             st.lastActionAt = now;
@@ -26192,7 +26195,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             actualReplyToMessageId = resolved.messageId;
           }
           try {
-            const sentMessages = await sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId);
+            const sentMessages = await sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId, 'send');
             recordSentMessagesV2(key, sentMessages);
             st.lastAiReplyAt = now;
             st.lastActionAt = now;
@@ -26272,7 +26275,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
           // 成员校验是异步的（要问 OneBot）；期间操作者可能切模式/改白名单/开静默。
           // 拍一拍此前完全没有发送守卫，这里补上：真正发之前再确认一次。
-          const sendGuard = captureSendGuard(key);
+          const sendGuard = captureSendGuard(key, 'send');
           try {
             sendGuard();
             if (shouldBlockSilentReply(key)) {
@@ -29199,7 +29202,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             }
             st.sendTimes.push(now);
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-            const sentMessages = await sendMessagesV2(key, [message], [], actualReplyToMessageId, atUserId);
+            const sentMessages = await sendMessagesV2(key, [message], [], actualReplyToMessageId, atUserId, 'send');
             recordSentMessagesV2(key, sentMessages);
             st.lastAiReplyAt = now;
             st.lastActionAt = now;
@@ -30401,14 +30404,14 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   // 内联表情后台补发（fire-and-forget）：只允许在 sendChain 之外调用。
   // sendStickerV2 内部会把自己追加进 sendChain 并 await 自己的结果；
   // 若从链任务里调用，就是"链在等链"——自锁。单张失败只记日志，不影响已发出的文字。
-  function fireInlineStickers(chatKey, names) {
+  function fireInlineStickers(chatKey, names, sendGuard) {
     const list = Array.isArray(names) ? names.filter(Boolean) : [];
     if (list.length === 0) return;
     ;(async () => {
       for (let i = 0; i < list.length; i++) {
         const name = list[i];
         try {
-          await sendStickerV2(chatKey, name);
+          await sendStickerV2(chatKey, name, { sendGuard });
         } catch (error) {
           log(`[sticker] 内联表情「${name}」发送失败：${error?.message ?? error}`);
         }
@@ -30417,7 +30420,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     })().catch((error) => log(`[sticker] 内联表情后台补发出错：${error?.message ?? error}`));
   }
 
-  function sendToQQ(key, msg) {
+  function sendToQQ(key, msg, gateKind = null) {
     // W96-2B：共享主脑的回发裁决。console 认领中或命中防泄漏路由时，绝不落入 QQ 发送路径。
     if (aliasEnabled() && !isConsoleChatKey(key)) {
       const sid = state.sessions[key];
@@ -30460,7 +30463,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       lastSendFailed.set(key, true);
       return sendChain;
     }
-    const assertSendAllowed = captureSendGuard(key);
+    const assertSendAllowed = captureSendGuard(key, gateKind);
     const safeMsg = redactKnownTokensOnly(msg);
     // 内联表情标记：必须赶在 splitForQQ 之前拆 —— 否则 4000 字切片可能把 <sticker:…> 切成两半。
     const { text: bodyText, names: inlineStickers } = extractStickerTags(safeMsg);
@@ -30518,7 +30521,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     // 内联表情：文字已经入链，表情转后台补发，**不阻塞 sendToQQ 的返回**。
     // 本调用点是函数体顶层、不在任何 sendChain 任务内 —— sendStickerV2 会往 sendChain
     // 追加任务并 await 自己的结果，放进链回调里就会自己等自己（自锁）。
-    fireInlineStickers(key, inlineStickers);
+    fireInlineStickers(key, inlineStickers, assertSendAllowed);
     return sendChain;
   }
 
@@ -30734,7 +30737,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     let sent = 0;
     const sentMessages = [];
     for (const message of plan.messages) {
-      await sendToQQ(key, message);
+      await sendToQQ(key, message, 'send');
       // 发送失败（熔断打开 / 网关报错 / 守卫拦下）就别继续刷后面的行：一次失败往往意味着
       // 后面全都会失败，硬发只会把熔断失败计数堆得更高。
       if (!lastSendSucceeded(key)) {
@@ -30928,7 +30931,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       lastSendFailed.set(key, true);
       return Promise.resolve([]);
     }
-    const assertSendAllowed = captureSendGuard(key);
+    const assertSendAllowed = captureSendGuard(key, 'send');
     const [kind, id] = key.split(':');
     let min, max, longProb = 0, longMin = 0, longMax = 0;
     if (typeof socialCfgOrMin === 'object' && socialCfgOrMin !== null) {
@@ -30984,12 +30987,12 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     // 内联表情：整批文字已入链，表情转后台补发，**不阻塞 sendBurstToQQ 的返回**。
     // 本调用点在函数体顶层、不在任何 sendChain 任务内 —— sendStickerV2 会往 sendChain
     // 追加任务并 await 自己的结果，放进链回调里就会自己等自己（自锁）。
-    fireInlineStickers(key, pendingStickers);
+    fireInlineStickers(key, pendingStickers, assertSendAllowed);
     return textSent;
   }
 
 
-  async function onebotSend(kind, id, message, replyToMessageId, atUserId = null) {
+  async function onebotSend(kind, id, message, replyToMessageId, atUserId, assertSendAllowed) {
     // 熔断中：直接失败，不构造请求（qq_send_message / qq_reply / qq_send_burst 共用此路径）。
     if (breakerOpen()) {
       logBreakerSkip();
@@ -31029,6 +31032,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     } catch (safetyErr) {
       if (String(safetyErr?.message || '').startsWith('安全监管拦截')) throw safetyErr;
     }
+    // Safety auditing can await external work. Recheck before either transport.
+    assertSendAllowed();
     // 安卓端没有 SnowLuma：把纯文本交给手机上的 AutoX 代发（队列由 android-qq.js 维护）。
     // 引用 / @ 无法用无障碍表达，这里显式降级并记日志，不静默丢弃。
     if (androidQqRef?.enabled) {
@@ -31073,7 +31078,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     noteBreakerSuccess();
     // 内联表情：文字气泡已发出，表情转后台补发（不 await）。整串表情含 sleep + 网络请求，
     // 在这里 await 会把 MCP 工具调用拖过超时阈值：调用方报"发送失败"，其实文字已经出去了。
-    fireInlineStickers(kind + ':' + id, inlineStickerNames);
+    fireInlineStickers(kind + ':' + id, inlineStickerNames, assertSendAllowed);
     return body.data;
   }
 
@@ -32155,7 +32160,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     return delays;
   }
 
-  function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null) {
+  function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null, gateKind = null) {
     // 熔断中：整条队列不入队，直接以「发不出去」返回（调用方按失败回滚额度）。
     if (breakerOpen()) {
       logBreakerSkip();
@@ -32163,7 +32168,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       err.sent = [];
       return Promise.reject(err);
     }
-    const assertSendAllowed = captureSendGuard(key);
+    const assertSendAllowed = captureSendGuard(key, gateKind);
     const [kind, id] = key.split(':');
     const sent = [];
     const sentIds = [];
@@ -32175,7 +32180,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       sendChain = sendChain
         .then(async () => {
           assertSendAllowed();
-          const sendRes = await onebotSend(kind, id, msg, useReply, useAt);
+          const sendRes = await onebotSend(kind, id, msg, useReply, useAt, assertSendAllowed);
           sent.push(msg);
           // 2026-11-06：记下真实 message_id —— 撤回只能靠它。
           // 注意：安卓出站路径返回的是 outbox 队列号（queued:true），不是 QQ 消息 id，那种情况记 null。
@@ -32241,7 +32246,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
     let sent;
     try {
-      sent = await sendMessagesV2(key, [clean], [], null, null);
+      sent = await sendMessagesV2(key, [clean], [], null, null, 'send');
     } catch (error) {
       const idx = st.sendTimes.indexOf(now);
       if (idx >= 0) st.sendTimes.splice(idx, 1);
@@ -35396,10 +35401,25 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   }
 
   // 入队校验无法约束排队等待期间的权限变化，每条消息临近实际发送时再次校验。
-  function captureSendGuard(key) {
+  function captureLeaseGuard() {
+    const generation = leaseRuntime.generation;
+    return () => {
+      if (!isActiveRole() || generation !== leaseRuntime.generation) {
+        throw Object.assign(new Error('发送已取消：待机或角色已变化'), { statusCode: 409 });
+      }
+    };
+  }
+
+  function captureSendGuard(key, gateKind = null) {
+    const checkLease = captureLeaseGuard();
     const policy = sessionPolicy(key);
     const sessionId = state.sessions[key];
     return () => {
+      checkLease();
+      if (gateKind) {
+        const gate = gateCheck(gateKind, cfg.socialV2?.actionGate);
+        if (!gate.allowed) throw Object.assign(new Error(gate.reason), { statusCode: 403 });
+      }
       if (!isSessionAllowedInCurrentMode(key) || policy !== sessionPolicy(key)
           || (sessionId && state.sessions[key] !== sessionId)) {
         throw new Error('发送已取消：会话、模式或白名单已变化');
@@ -45060,7 +45080,7 @@ if (!lines.length) return '';
                   if (messages.length > 1) {
                     await sendBurstToQQ(key, messages, cfg.social);
                   } else {
-                    await sendToQQ(key, messages[0]);
+                    await sendToQQ(key, messages[0], 'send');
                   }
                   // 发言后刷新活跃时间，并调度可能的二次补刀
                   const st = socialState(key);
@@ -45116,7 +45136,7 @@ if (!lines.length) return '';
                   }
                   log(`agent 回复 (${key}) ${plain.length} 字`);
                   appendActivity(`${key} agent 回复：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
-                  await sendToQQ(key, plain);
+                  await sendToQQ(key, plain, 'send');
                 }
               } else if (ended.reason.kind === 'error') {
                 const msg = ended.reason.error?.message ?? '未知错误';
