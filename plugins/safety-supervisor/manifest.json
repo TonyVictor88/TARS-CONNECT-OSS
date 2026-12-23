@@ -1,0 +1,55 @@
+{
+  "contract": "v1",
+  "id": "safety-supervisor",
+  "name": "安全中心",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "new",
+  "stage": "now",
+  "order": 9,
+  "icon": "shield",
+  "description": "安全监工状态 · 审计事件 · 记忆检疫提案与快照回滚",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/safety/status",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/safety/events",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/safety/proposals",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/safety/policy",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/safety/proposal/decide",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/safety/rollback",
+      "readOnly": false
+    }
+  ],
+  "actions": [],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

@@ -14,10 +14,56 @@ import { existsSync, promises as fs, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { BRIDGE_CONFIG } from '../../server/config.ts';
 import { probeTcp } from '../../server/probe.ts';
+import { TarsSaveBus } from '../../server/memory/tars-save.ts';
+import { assembleUserWithDelta } from '../../server/runtime/brain-contract.ts';
+import { OpenAICompatRuntime } from '../../server/runtime/openai-compat-runtime.ts';
 
-export const pageMeta = { title: '对话', sub: 'VIVIAN 直聊 · 模型切换与会话命令', icon: 'terminal', stage: 'now', featureIds: [] };
+const CHAT_REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const LITE_CONFIG_PATH = join(CHAT_REPO_ROOT, 'user-data', 'lite-chat.json');
+const LITE_SAVES_ROOT = join(CHAT_REPO_ROOT, 'user-data', 'saves');
+const liteHistories = new Map<string, { role: 'user' | 'assistant'; content: string; ts: number }[]>();
+
+type LiteChatConfig = {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  agentName: string;
+  systemPrompt: string;
+  saveSlot: string;
+};
+
+function readLiteConfig(): LiteChatConfig | null {
+  const fileCfg = readJsonFile(LITE_CONFIG_PATH);
+  const baseUrl = optString(fileCfg.baseUrl) || optString(process.env.OPENAI_BASE_URL);
+  const model = optString(fileCfg.model) || optString(process.env.OPENAI_MODEL);
+  if (!baseUrl || !model) return null;
+  const agentName = optString(fileCfg.agentName) || optString(process.env.TARS_AGENT_NAME) || 'AI 伙伴';
+  return {
+    baseUrl,
+    apiKey: optString(fileCfg.apiKey) || optString(process.env.OPENAI_API_KEY),
+    model,
+    agentName,
+    systemPrompt: optString(fileCfg.systemPrompt) || `你是 ${agentName}，一个自然、真诚、简练的本地优先 AI 伙伴。`,
+    saveSlot: optString(fileCfg.saveSlot) || 'default',
+  };
+}
+
+function getLiteSaveBus(cfg: LiteChatConfig): TarsSaveBus | null {
+  try {
+    const bus = new TarsSaveBus(LITE_SAVES_ROOT);
+    if (!bus.listSlots().some((s) => s.slotId === cfg.saveSlot)) {
+      bus.createSlot({ slotId: cfg.saveSlot, agentName: cfg.agentName, personaText: cfg.systemPrompt });
+    }
+    return bus;
+  } catch {
+    return null;
+  }
+}
+
+export const pageMeta = { title: '对话', sub: 'AI 伙伴直聊 · 支持 Lite 无桥直连与桥接模式', icon: 'terminal', stage: 'now', featureIds: [] };
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                */
@@ -378,24 +424,39 @@ export default {
 
         const down = payload ?? {};
         const downModel = payload && payload.model !== undefined ? payload.model : catalog;
-        const model = normalizeModel(downModel, dsh);
+        const liteCfg = !bridgeProbe.up ? readLiteConfig() : null;
+        const model = liteCfg
+          ? { provider: 'openai-compat', model: liteCfg.model, mode: 'lite', reasoningEffort: null, catalog: [liteCfg.model] }
+          : normalizeModel(downModel, dsh);
+        const liteMessages = liteCfg
+          ? (liteHistories.get(key) ?? []).map((m, idx) => ({
+            id: `lite-${idx}`,
+            role: m.role,
+            text: m.content,
+            time: new Date(m.ts).toISOString(),
+            key,
+          }))
+          : null;
 
         ctx.json(res, 200, {
           ok: true,
+          mode: bridgeProbe.up ? 'bridge' : (liteCfg ? 'lite' : 'offline'),
+          liteConfigured: Boolean(liteCfg),
+          agentName: liteCfg ? liteCfg.agentName : null,
           bridgeOnline: bridgeProbe.up === true,
           key,
-          sessionId: typeof down.sessionId === 'string' && down.sessionId !== '' ? down.sessionId : null,
+          sessionId: typeof down.sessionId === 'string' && down.sessionId !== '' ? down.sessionId : (liteCfg ? `lite:${key}` : null),
           dshReady:
-            typeof down.dshReady === 'boolean' ? down.dshReady : dshProbe.up === true && optString(model.model) !== '',
+            typeof down.dshReady === 'boolean' ? down.dshReady : (liteCfg ? true : dshProbe.up === true && optString(model.model) !== ''),
           dshUp: dshProbe.up === true,
           lmcUp: lmcProbe.up === true,
           busy: down.busy === true,
-          role: typeof down.role === 'string' && down.role !== '' ? down.role : null,
+          role: typeof down.role === 'string' && down.role !== '' ? down.role : (liteCfg ? liteCfg.agentName : null),
           model,
-          messages: normalizeMessages(down.messages, key),
+          messages: liteMessages ?? normalizeMessages(down.messages, key),
           commands: Array.isArray(down.commands)
             ? down.commands.filter((c): c is string => typeof c === 'string' && c !== '')
-            : COMMANDS.slice(),
+            : (liteCfg ? ['/new', '/status'] : COMMANDS.slice()),
         });
       },
       { readOnly: true, timeoutMs: 12_000 },
@@ -464,11 +525,74 @@ export default {
           SEND_TIMEOUT_MS, () => { refused = true; },
         );
         if (sent === null) {
+          const liteCfg = uploads.files.length === 0 ? readLiteConfig() : null;
+          if (liteCfg) {
+            const hist = liteHistories.get(chatKey) ?? [];
+            const fmtMsgs = () => hist.map((m, idx) => ({
+              id: `lite-${idx}`,
+              role: m.role,
+              text: m.content,
+              time: new Date(m.ts).toISOString(),
+              key: chatKey,
+            }));
+            if (clear || text === '/new') {
+              liteHistories.set(chatKey, []);
+              ctx.json(res, 200, {
+                ok: true, kind: 'command', mode: 'lite', reply: 'Lite 会话已重置',
+                queued: false, recorded: true, requestId: null, wake: null,
+                sessionId: `lite:${chatKey}`, key: chatKey, messages: [],
+              });
+              return;
+            }
+            if (text === '/status') {
+              ctx.json(res, 200, {
+                ok: true, kind: 'command', mode: 'lite',
+                reply: `Lite 直连模式 · 模型=${liteCfg.model} · 存档槽=${liteCfg.saveSlot} · 轮次=${Math.floor(hist.length / 2)}`,
+                queued: false, recorded: true, requestId: null, wake: null,
+                sessionId: `lite:${chatKey}`, key: chatKey, messages: fmtMsgs(),
+              });
+              return;
+            }
+            const bus = getLiteSaveBus(liteCfg);
+            const memorySnippets = bus
+              ? bus.search(liteCfg.saveSlot, {
+                query: text,
+                topK: 5,
+                caller: { channel: 'console', roomType: 'owner_console', isOwner: true },
+              }).map((h) => h.entry.content)
+              : [];
+            const delta = assembleUserWithDelta({ userText: text, memorySnippets });
+            const rt = new OpenAICompatRuntime({
+              baseUrl: liteCfg.baseUrl,
+              apiKey: liteCfg.apiKey,
+              defaultModel: liteCfg.model,
+            });
+            const gen = await rt.generate({
+              systemPrompt: liteCfg.systemPrompt,
+              history: hist.slice(-20).map((m) => ({ role: m.role, content: m.content })),
+              userText: delta.userContent,
+            });
+            if (!gen.ok) {
+              ctx.json(res, 502, { ok: false, error: 'lite_upstream_error', mode: 'lite', detail: gen.error || 'unknown' });
+              return;
+            }
+            const now = Date.now();
+            hist.push({ role: 'user', content: text, ts: now });
+            hist.push({ role: 'assistant', content: gen.text, ts: Date.now() });
+            if (hist.length > 60) hist.splice(0, hist.length - 60);
+            liteHistories.set(chatKey, hist);
+            ctx.json(res, 200, {
+              ok: true, kind: 'chat', mode: 'lite', reply: gen.text,
+              queued: false, recorded: true, requestId: null, wake: null,
+              sessionId: `lite:${chatKey}`, key: chatKey, messages: fmtMsgs(),
+            });
+            return;
+          }
           if (refused) await discard?.();
           ctx.json(res, 503, {
             ok: false, error: 'downstream_unavailable', detail: 'bridge_unreachable',
             ...(refused ? { recorded: false } : { deliveryUnknown: true }),
-            hint: refused ? '桥连接被拒，未提交' : '回执未确认，请先核对面板历史',
+            hint: refused ? '桥连接被拒，未提交（也可配置 user-data/lite-chat.json 启用 Lite 直连模式）' : '回执未确认，请先核对面板历史',
           });
           return;
         }

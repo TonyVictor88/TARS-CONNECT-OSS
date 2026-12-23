@@ -8,7 +8,7 @@
   "stage": "now",
   "order": 5,
   "icon": "terminal",
-  "description": "与 VIVIAN 直接对话 · 线上/本地 LMC 模型切换与会话命令",
+  "description": "与 AI 伙伴直接对话 · 支持 Lite 无桥直连与桥接双模式",
   "deps": [],
   "featureIds": [],
   "permissions": [
