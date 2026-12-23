@@ -1,13 +1,32 @@
 'use strict';
 
 // SPDX-License-Identifier: MIT
-// Dark OLED plugin marketplace browser (zero innerHTML, zero bare hex, zero empty catch).
+// Dark OLED plugin marketplace: browse categories, check compatibility & permissions,
+// toggle installed plugins via write gate, and install plugin ZIP packages with SHA-256 display.
+// Zero innerHTML, zero bare hex, zero empty catch blocks.
+
+import { postWithWriteGate } from '../_shared/write-client.js';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined && text !== null) node.textContent = String(text);
   return node;
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function sha256Hex(bytes) {
+  if (!globalThis.crypto || !globalThis.crypto.subtle) return null;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 function buildMarketplace(ctx, host) {
@@ -25,16 +44,24 @@ function buildMarketplace(ctx, host) {
   const search = el('input', 'tars-input');
   search.type = 'search';
   search.placeholder = '搜索插件 id / 名称 / 描述…';
-  search.style.minWidth = '220px';
+  search.style.minWidth = '200px';
 
   const catSelect = el('select', 'tars-input');
   catSelect.appendChild(Object.assign(el('option', '', '全部分类'), { value: 'all' }));
 
   const refreshBtn = el('button', 'btn-mini', '刷新');
+  const installInput = document.createElement('input');
+  installInput.type = 'file';
+  installInput.accept = '.zip,application/zip';
+  installInput.style.display = 'none';
+  const installBtn = el('button', 'btn-mini', '安装插件 ZIP');
   const note = el('span', 'muted', '加载中…');
+
   bar.appendChild(search);
   bar.appendChild(catSelect);
   bar.appendChild(refreshBtn);
+  bar.appendChild(installBtn);
+  bar.appendChild(installInput);
   bar.appendChild(note);
 
   const list = el('div', '');
@@ -47,6 +74,58 @@ function buildMarketplace(ctx, host) {
   host.replaceChildren(wrap);
 
   let categoriesLoaded = false;
+
+  const togglePlugin = async (item, btnEl) => {
+    const nextEnabled = !item.enabled;
+    const res = await postWithWriteGate(ctx, {
+      pluginId: item.id,
+      family: 'enabled',
+      action: 'enabled',
+      url: '/api/plugins/' + item.id + '/enabled',
+      body: { enabled: nextEnabled },
+      buttonEl: btnEl,
+      lockKey: 'market-toggle-' + item.id,
+      busyText: nextEnabled ? '启用中…' : '停用中…',
+    });
+    if (res.ok) {
+      note.textContent = item.id + (nextEnabled ? ' 已启用' : ' 已停用');
+      await load();
+    } else {
+      note.textContent = res.error || (item.id + ' 切换失败');
+    }
+  };
+
+  installBtn.addEventListener('click', () => { installInput.click(); });
+  installInput.addEventListener('change', async () => {
+    const file = installInput.files && installInput.files[0];
+    installInput.value = '';
+    if (!file) return;
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const digest = await sha256Hex(buf);
+      const zipBase64 = bytesToBase64(buf);
+      note.textContent = '正在校验并安装 ' + file.name + (digest ? ' (sha256:' + digest.slice(0, 12) + '…)' : '');
+      const res = await postWithWriteGate(ctx, {
+        pluginId: 'plugins',
+        family: 'import',
+        action: 'install',
+        url: '/api/plugins/install',
+        body: { zipBase64 },
+        buttonEl: installBtn,
+        lockKey: 'market-install-zip',
+        busyText: '安装中…',
+      });
+      if (res.ok) {
+        const installedId = res.data && res.data.id ? res.data.id : file.name;
+        note.textContent = '安装成功：' + installedId + (digest ? ' · sha256:' + digest.slice(0, 12) : '');
+        await load();
+      } else {
+        note.textContent = '安装失败：' + (res.error || 'unknown');
+      }
+    } catch (err) {
+      note.textContent = '读取 ZIP 失败：' + (err && err.message ? err.message : String(err));
+    }
+  });
 
   const load = async () => {
     if (!ctx || !ctx.api || typeof ctx.api.get !== 'function') {
@@ -85,6 +164,20 @@ function buildMarketplace(ctx, host) {
         card.appendChild(el('div', 'muted', item.id + ' · ' + item.category + ' · ' + badges.join(' / ')));
         card.appendChild(el('div', '', item.description || ''));
         card.appendChild(el('div', 'muted', '权限: ' + ((item.permissions || []).join(', ') || '无')));
+
+        const footer = el('div', '');
+        footer.style.display = 'flex';
+        footer.style.gap = '8px';
+        footer.style.marginTop = '4px';
+        if (item.installed) {
+          const btn = el('button', 'btn-mini', item.enabled ? '停用' : '启用');
+          if (item.id === 'plugins' && item.enabled) btn.disabled = true;
+          btn.addEventListener('click', () => { void togglePlugin(item, btn); });
+          footer.appendChild(btn);
+        } else {
+          footer.appendChild(el('span', 'muted', '可通过上方「安装插件 ZIP」导入独立包'));
+        }
+        card.appendChild(footer);
         list.appendChild(card);
       }
       if (!items.length) {

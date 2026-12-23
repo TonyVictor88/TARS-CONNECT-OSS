@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.4.0 (2026-12-23)
+里程碑版本：完成「极简主干 + 插件市场 + `.tars-save` 四层存档 + Lite 无桥开箱 + 沙箱 CLI / MCP」全链路闭环（深色 OLED 风格，全离线单测全绿）。
+
+- **`.tars-save` 四层存档总线与 S/L 快照回滚**：新增 `server/memory/tars-save.ts` 与 `server/routes/saves-api.ts`（`/api/saves/*`），支持多槽位隔离、`owner_private` 底层物理硬过滤、待审检疫审批及 SHA-256 完整性校验 S/L 一键读档回滚。
+- **自有 MIT 记忆引擎（零 Cordis/DSH 绑定）**：新增 `server/memory/tars-memory-engine.ts` 并升级 `server/memory/embed-client.ts`（WordPiece 分词 + CPU ONNX `bge-small-zh-v1.5` 推理 + 5 分钟空闲自动卸载；缺模型时优雅无感回退纯 BM25）。
+- **Lite 零桥直连模式 & 分级大脑契约**：新增 `server/runtime/brain-contract.ts`（`IBrainRuntime` Tier 1–3 + KV-Cache 安全尾段增量装配器 `assembleUserWithDelta`）与 `server/runtime/openai-compat-runtime.ts`；`plugins/chat` 在 `qq-bridge:3100` 未启动且配置 Lite 参数时自动直连 OpenAI 兼容 API 开聊，并将硬编码角色名改为模板化 `AI 伙伴`。
+- **共享自主内核、沙箱外部 CLI 与零依赖 MCP**：新增 `server/runtime/world-blackboard.ts`、`cli-subprocess-runner.ts`、`gemini-cli-runtime.ts`（附 `codex`/`claude` 同构预设）及 `mcp-memory-server.ts`（严守跨房隐私隔离）。
+- **四大全新深色 OLED 核心面板**：
+  - `plugins/marketplace`：五大分类静态注册表（`registry/index.json`）、兼容徽章、权限透明审查、**一键启用/停用**与**本地插件 ZIP 校验安装**；
+  - `plugins/onboarding`：4 步交互向导（环境/CLI 体检 → **保存 Lite 直连配置** → **创建并激活 `.tars-save` 槽位** → **一键勾选启用插件**）；
+  - `plugins/saves`：`.tars-save` 存档槽、检索、快照与读档回滚管理页；
+  - `plugins/safety-supervisor`：安全监工状态、检疫提案审批与审计事件面板（复用现有控制器）。
+- **独立插件分包工具**：新增 `scripts/pack-plugins.mjs`，从已提交 `HEAD` 为官方插件生成独立 `.zip` 与 `plugins-manifest.json`（含 `SHA-256`）。
+- **开源门面升级**：重写 `README.md` 首屏，补充 Slogan、Lite 3 行开箱命令及与 OpenClaw / AstrBot / MaiBot / Project AIRI 的横向对比表。
+
 ## v0.3.2 (2026-12-22)
 - 修复 **`V031-01`（P1）**：`qq-bridge/src/core/document-store.mjs` 禁止凭锁龄接管活进程/状态不明的锁（仅在 `ESRCH` 确认进程已死时回收），并在 `rename` 提交前再次校验锁 `token` 归属，失锁立即中止。
 - 修复 **`V031-02`（P1）**：锁文件独占创建后若元数据写入失败（如 `ENOSPC`），立即关闭并清理空锁；硬崩溃遗留的 0 字节/不可解析锁仅在超过 `staleLockMs` 且二次核对一致后安全回收。

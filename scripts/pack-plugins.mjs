@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT
+// Per-plugin standalone ZIP packager for TARS-CONNECT-OSS marketplace.
+// Outputs release/plugins/<id>-v<ver>.zip and release/plugins/plugins-manifest.json
+// with SHA-256 checksums derived strictly from committed HEAD files.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { sha256File } from './updater.mjs';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const REGISTRY_PATH = path.join(ROOT, 'registry', 'index.json');
+const OUT_DIR = path.join(ROOT, 'release', 'plugins');
+
+function git(...args) {
+  return execFileSync('git', ['--literal-pathspecs', ...args], { cwd: ROOT, encoding: 'utf8' });
+}
+
+export function packOfficialPlugins({ outDir = OUT_DIR, registryPath = REGISTRY_PATH } = {}) {
+  const commit = git('rev-parse', '--verify', 'HEAD').trim();
+  const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+  const trackedFiles = git('ls-tree', '-rz', '--name-only', commit).split('\0').filter(Boolean);
+
+  fs.mkdirSync(outDir, { recursive: true });
+  const packages = [];
+
+  for (const entry of registry.plugins || []) {
+    const prefix = `plugins/${entry.id}/`;
+    const members = trackedFiles.filter((f) => f.startsWith(prefix));
+    if (!members.length) continue;
+
+    const manifestFile = `plugins/${entry.id}/manifest.json`;
+    if (!members.includes(manifestFile)) continue;
+
+    const manifest = JSON.parse(git('show', `${commit}:${manifestFile}`));
+    const version = String(manifest.version || entry.version || '1.0.0');
+    const fileName = `${entry.id}-v${version}.zip`;
+    const zipPath = path.join(outDir, fileName);
+
+    git('archive', '--format=zip', '--output', zipPath, commit, '--', ...members);
+    const sha256 = sha256File(zipPath);
+    const sizeBytes = fs.statSync(zipPath).size;
+    packages.push({
+      id: entry.id,
+      name: entry.name,
+      category: entry.category,
+      version,
+      tier: entry.tier,
+      core: Boolean(entry.core),
+      file: fileName,
+      sizeBytes,
+      sha256,
+      fileCount: members.length,
+    });
+  }
+
+  const outManifest = {
+    schema: 'tars-plugin-packages-v1',
+    commit,
+    createdAt: new Date().toISOString(),
+    count: packages.length,
+    packages,
+  };
+  const manifestOutPath = path.join(outDir, 'plugins-manifest.json');
+  fs.writeFileSync(manifestOutPath, JSON.stringify(outManifest, null, 2) + '\n', 'utf8');
+  return outManifest;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
+  const result = packOfficialPlugins();
+  console.log(JSON.stringify(result, null, 2));
+}
