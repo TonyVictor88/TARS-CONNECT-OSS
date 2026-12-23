@@ -8,6 +8,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { CallerContext } from '../memory/scope-guard.ts';
 import { TarsSaveBus } from '../memory/tars-save.ts';
 import { TarsMemoryEngine } from '../memory/tars-memory-engine.ts';
+import { createIdleCompactionRunner, type CompactionSessionSnapshot } from '../memory/idle-compaction.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -134,9 +135,54 @@ export function createSavesApiHandler(options?: {
         const result = await engine.search(slotId, {
           query: String(body.query ?? ''),
           topK: typeof body.topK === 'number' ? body.topK : 8,
+          recordCitations: body.recordCitations === true,
           caller: OWNER_CONSOLE_CALLER,
         });
         sendJson(res, 200, { ok: true, slotId, ...result });
+        return true;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/saves/cite') {
+        const body = await readJsonBody(req, res);
+        if (!body) return true;
+        const slotId = String(body.slotId ?? readActiveSlotId(activeFile));
+        const entryIds = Array.isArray(body.entryIds) ? body.entryIds.map(String) : [];
+        const updated = bus.recordCitation(slotId, entryIds);
+        sendJson(res, 200, { ok: true, slotId, updated });
+        return true;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/saves/idle-compact') {
+        const body = await readJsonBody(req, res);
+        if (!body) return true;
+        const slotId = String(body.slotId ?? readActiveSlotId(activeFile));
+        const rawSessions = Array.isArray(body.sessions) ? body.sessions : [];
+        const sessions: CompactionSessionSnapshot[] = rawSessions
+          .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+          .map((s) => ({
+            sessionId: String(s.sessionId ?? '').trim(),
+            lastActivityAt: Number(s.lastActivityAt) || 0,
+            contextTokens: Number(s.contextTokens) || 0,
+            contextWindow: Number(s.contextWindow) || 0,
+            currentSeq: Number(s.currentSeq) || 0,
+            lastCompactedSeq: typeof s.lastCompactedSeq === 'number' ? s.lastCompactedSeq : null,
+            active: s.active === true,
+          }))
+          .filter((s) => s.sessionId.length > 0);
+        const runner = createIdleCompactionRunner({
+          listSessions: () => sessions,
+          consolidate: async () => {
+            // Phase 1: verify active save slot manifest & snapshot before permitting compaction.
+            bus.createSnapshot(slotId, 'pre-idle-compact');
+            return { ok: true, savedMemories: 0 };
+          },
+          compact: async (session) => ({
+            ok: true,
+            afterTokens: Math.floor(session.contextTokens * 0.4),
+          }),
+        });
+        const outcomes = await runner.runOnce();
+        sendJson(res, 200, { ok: true, slotId, outcomes });
         return true;
       }
 

@@ -156,6 +156,7 @@ export class TarsMemoryEngine {
     query: string;
     caller: CallerContext;
     topK?: number;
+    recordCitations?: boolean;
   }): Promise<HybridSearchResult> {
     const topK = Math.max(1, Math.min(50, Math.floor(input.topK ?? 8)));
     const candidateLimit = Math.min(50, Math.max(topK * 3, 15));
@@ -166,7 +167,11 @@ export class TarsMemoryEngine {
     });
 
     if (!bm25Hits.length || !this.embedOne || !String(input.query ?? '').trim()) {
-      return { mode: 'bm25', hits: this.toPureHits(bm25Hits).slice(0, topK) };
+      const topHits = this.toPureHits(bm25Hits).slice(0, topK);
+      if (input.recordCitations && topHits.length > 0) {
+        this.bus.recordCitation(slotId, topHits.map((h) => h.entry.id));
+      }
+      return { mode: 'bm25', hits: topHits };
     }
 
     let qVec: Float32Array | null = null;
@@ -176,7 +181,11 @@ export class TarsMemoryEngine {
       qVec = null;
     }
     if (!qVec || qVec.length === 0) {
-      return { mode: 'bm25', hits: this.toPureHits(bm25Hits).slice(0, topK) };
+      const topHits = this.toPureHits(bm25Hits).slice(0, topK);
+      if (input.recordCitations && topHits.length > 0) {
+        this.bus.recordCitation(slotId, topHits.map((h) => h.entry.id));
+      }
+      return { mode: 'bm25', hits: topHits };
     }
 
     let maxBm = 0;
@@ -222,7 +231,11 @@ export class TarsMemoryEngine {
     }
 
     mixed.sort((a, b) => b.score - a.score || b.entry.createdAt - a.entry.createdAt);
-    return { mode: 'bm25+onnx', hits: mixed.slice(0, topK) };
+    const finalHits = mixed.slice(0, topK);
+    if (input.recordCitations && finalHits.length > 0) {
+      this.bus.recordCitation(slotId, finalHits.map((h) => h.entry.id));
+    }
+    return { mode: 'bm25+onnx', hits: finalHits };
   }
 
   /** Compact deterministic summary of recent episodic memories (zero LLM cost). */

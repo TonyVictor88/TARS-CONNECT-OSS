@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MIT
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { loadPlugins } from '../../server/plugins/loader.ts';
-import { checkEntryCompatibility, loadRegistry, queryRegistry } from '../../server/plugins/registry.ts';
+import {
+  checkEntryCompatibility,
+  deriveInstallMode,
+  deriveRiskTier,
+  loadRegistry,
+  queryRegistry,
+} from '../../server/plugins/registry.ts';
 
 export const pageMeta = {
   title: '插件市场',
@@ -32,8 +38,12 @@ export default {
           query: query.get('q') || undefined,
         }).map((entry) => {
           const local = installed.get(entry.id);
+          const installMode = deriveInstallMode(entry);
+          const riskTier = entry.riskTier ?? deriveRiskTier(entry.permissions);
           return {
             ...entry,
+            installMode,
+            riskTier,
             installed: Boolean(local),
             enabled: Boolean(local?.enabled),
             compat: checkEntryCompatibility(entry),

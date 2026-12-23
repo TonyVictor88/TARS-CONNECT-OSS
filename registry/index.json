@@ -18,6 +18,8 @@
       "core": true,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "installMode": "direct",
+      "riskTier": "medium",
       "description": "原生 Web 对话；无桥时自动走 OpenAI 兼容 Lite 直连模式并接入 .tars-save 记忆召回。"
     },
     {
@@ -29,6 +31,8 @@
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["subprocess:cli-sandbox"],
+      "installMode": "bundled",
+      "riskTier": "high",
       "description": "BYOB 外部 CLI 薄适配器（server/runtime/gemini-cli-runtime.ts），聊天态默认禁写。"
     },
     {
@@ -40,6 +44,8 @@
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "installMode": "bundled",
+      "riskTier": "medium",
       "description": "独立 DSH 旗舰核接入（360K KV 热槽与多房间模型隔离）。"
     },
     {
@@ -51,6 +57,8 @@
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "legacy:proxy:get", "ui:render", "api:register:post"],
+      "installMode": "direct",
+      "riskTier": "medium",
       "description": "可选 QQ / OneBot 通讯桥管理页；无需 QQ 时可通过 update-policy.json 跳过。"
     },
     {
@@ -62,6 +70,8 @@
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "installMode": "direct",
+      "riskTier": "medium",
       "description": "SnowLuma WebUI 嵌入式镜像管理面板。"
     },
     {
@@ -73,6 +83,8 @@
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "api:register:post", "legacy:proxy:get", "privacy:screen-read", "ui:render"],
+      "installMode": "bundled",
+      "riskTier": "high",
       "description": "只读看屏与字幕陪看、帧差去重与事件黑板回溯。"
     },
     {
@@ -84,6 +96,8 @@
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 2048 },
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "installMode": "bundled",
+      "riskTier": "medium",
       "description": "本地图像标签识别 Sidecar（按需下载 ONNX 模型）。"
     },
     {
@@ -95,6 +109,8 @@
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 4096 },
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "installMode": "direct",
+      "riskTier": "medium",
       "description": "语音合成服务管理与显存让位控制。"
     },
     {
@@ -106,6 +122,8 @@
       "core": true,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "legacy:proxy:get", "ui:render", "api:register:post"],
+      "installMode": "direct",
+      "riskTier": "medium",
       "description": "整合历史批次备份与 .tars-save 四层存档槽、BM25 / 可选 ONNX 检索及 S/L 快照回滚。"
     },
     {
@@ -117,6 +135,8 @@
       "core": true,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "legacy:proxy:get", "ui:render", "api:register:post"],
+      "installMode": "direct",
+      "riskTier": "medium",
       "description": "统一安全与动作闸面板（已并入原安全中心）：动作开关、一键全封、四态熔断、审计事件、记忆检疫与回滚。"
     },
     {
@@ -128,6 +148,8 @@
       "core": true,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "ui:render"],
+      "installMode": "direct",
+      "riskTier": "low",
       "description": "五大分类官方插件注册表浏览、兼容徽章、一键启停与本地插件 ZIP 校验安装。"
     },
     {
@@ -139,6 +161,8 @@
       "core": true,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "ui:render"],
+      "installMode": "protected",
+      "riskTier": "low",
       "description": "内置 4 步首次启动向导（可随时重开）、契约参考与全局设置。"
     },
     {
@@ -150,6 +174,8 @@
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "legacy:proxy:get", "ui:render", "api:register:post"],
+      "installMode": "direct",
+      "riskTier": "medium",
       "description": "多维情绪曲线与夜间回落可视化。"
     },
     {
@@ -161,6 +187,8 @@
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "installMode": "direct",
+      "riskTier": "medium",
       "description": "后台健康检查、自动归档与异常告警。"
     }
   ]

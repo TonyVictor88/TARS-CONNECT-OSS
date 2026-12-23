@@ -314,9 +314,15 @@ function buildMarketplace(ctx) {
     desc.style.lineHeight = '1.5';
     desc.style.color = 'var(--fg-2, var(--fg))';
 
-    // Permissions line
+    // Permissions + transparent installability & risk tier
+    const riskLabel = item.riskTier === 'high' ? '高风险' : item.riskTier === 'medium' ? '中风险' : '低风险';
+    const modeLabel = item.installMode === 'protected'
+      ? '核心受保护'
+      : item.installMode === 'bundled'
+        ? '随发行包内置'
+        : '可直装 ZIP';
     const permText = (item.permissions || []).length ? item.permissions.join(', ') : '无特殊权限';
-    const perms = el('div', 'setting-hint', '权限：' + permText);
+    const perms = el('div', 'setting-hint', `方式：${modeLabel} · 风险：${riskLabel} · 权限：${permText}`);
     perms.style.wordBreak = 'break-all';
 
     const body = el('div', '');
@@ -361,9 +367,17 @@ function buildMarketplace(ctx) {
           note.textContent = '卸载 ' + item.name + '：先停用，再移除 plugins/' + item.id + '/ 目录，最后到「插件」页重扫。';
         }));
       }
+    } else if (item.installMode === 'protected') {
+      const lockBtn = el('span', 'tool-btn', '核心受保护');
+      lockBtn.setAttribute('aria-disabled', 'true');
+      lockBtn.style.opacity = '0.6';
+      foot.appendChild(lockBtn);
+      foot.appendChild(el('span', 'setting-hint', '受保护组件，禁止 ZIP 覆盖'));
+    } else if (item.installMode === 'bundled') {
+      foot.appendChild(el('span', 'setting-hint', '随完整版内置（含脚本/sidecar），请使用官方发行包安装'));
     } else {
       foot.appendChild(makeActionBtn('导入 ZIP 安装', 'is-active', () => { installInput.click(); }));
-      foot.appendChild(el('span', 'setting-hint', '支持官方独立包'));
+      foot.appendChild(el('span', 'setting-hint', '支持官方独立 ZIP 校验安装'));
     }
 
     card.appendChild(body);

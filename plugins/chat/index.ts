@@ -627,13 +627,14 @@ export default {
               });
               return;
             }
-            const memorySnippets = bus
+            const memoryHits = bus
               ? bus.search(liteCfg.saveSlot, {
                 query: text,
                 topK: 5,
                 caller: { channel: 'console', roomType: 'owner_console', isOwner: true },
-              }).map((h) => h.entry.content)
+              })
               : [];
+            const memorySnippets = memoryHits.map((h) => h.entry.content);
             const delta = assembleUserWithDelta({ userText: text, memorySnippets });
             const rt = new OpenAICompatRuntime({
               baseUrl: liteCfg.baseUrl,
@@ -648,6 +649,13 @@ export default {
             if (!gen.ok) {
               ctx.json(res, 502, { ok: false, error: 'lite_upstream_error', mode: 'lite', recorded: false, detail: gen.error || 'unknown' });
               return;
+            }
+            if (bus && memoryHits.length > 0) {
+              try {
+                bus.recordCitation(liteCfg.saveSlot, memoryHits.map((h) => h.entry.id));
+              } catch (err) {
+                console.warn('[chat/lite] recordCitation failed:', err instanceof Error ? err.message : String(err));
+              }
             }
             const now = Date.now();
             hist.push({ id: ++liteMsgSeq, role: 'user', content: text, ts: now });

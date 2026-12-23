@@ -1449,7 +1449,7 @@ function ensureTtsStyle() {
   const link = document.createElement('link');
   link.id = 'tts-plugin-style';
   link.rel = 'stylesheet';
-  link.href = '/plugins/tts/tts.css?v=20261126';
+  link.href = '/plugins/tts/assets/tts.css?v=20261223';
   link.onerror = () => {
     // 外链 404 / 不可达：幂等注入内联样式，不再重复插 link。
     if (document.getElementById('tts-plugin-style-inline')) return;

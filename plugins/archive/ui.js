@@ -32,7 +32,7 @@ import { postWithWriteGate, createInlineConfirm } from '../_shared/write-client.
 
 /* ---------- 插件样式表（幂等注入；先探 200，失败回退内联 <style>） ---------- */
 
-const ARCHIVE_CSS_URL = '/plugins/archive/archive.css?v=20261126';
+const ARCHIVE_CSS_URL = '/plugins/archive/assets/archive.css?v=20261223';
 const ARCHIVE_CSS_FALLBACK = [
   '.archive-group{margin:12px 0 4px;}',
   '.archive-group-head{display:flex;align-items:baseline;gap:8px;padding:6px 0;}',

@@ -14,6 +14,9 @@ export interface RegistryCategory {
   name: string;
 }
 
+export type PluginInstallMode = 'direct' | 'bundled' | 'protected';
+export type PluginRiskTier = 'low' | 'medium' | 'high';
+
 export interface RegistryPluginEntry {
   id: string;
   name: string;
@@ -28,7 +31,31 @@ export interface RegistryPluginEntry {
   };
   permissions: string[];
   description: string;
+  installMode?: PluginInstallMode;
+  riskTier?: PluginRiskTier;
   sha256?: string;
+}
+
+const PROTECTED_REGISTRY_IDS = new Set(['plugins', 'contract']);
+const BUNDLED_REGISTRY_IDS = new Set(['runtime-gemini-cli', 'vivian', 'see', 'wd-tagger']);
+
+export function deriveInstallMode(entry: Pick<RegistryPluginEntry, 'id' | 'installMode'>): PluginInstallMode {
+  if (entry.installMode === 'direct' || entry.installMode === 'bundled' || entry.installMode === 'protected') {
+    return entry.installMode;
+  }
+  if (PROTECTED_REGISTRY_IDS.has(entry.id)) return 'protected';
+  if (BUNDLED_REGISTRY_IDS.has(entry.id)) return 'bundled';
+  return 'direct';
+}
+
+export function deriveRiskTier(permissions: readonly string[] = []): PluginRiskTier {
+  if (permissions.some((p) => p === 'privacy:screen-read' || p === 'subprocess:cli-sandbox' || p.startsWith('desktop:') || p.startsWith('phone:'))) {
+    return 'high';
+  }
+  if (permissions.some((p) => p === 'api:register:post' || p === 'legacy:proxy:post')) {
+    return 'medium';
+  }
+  return 'low';
 }
 
 export interface RegistryIndex {
