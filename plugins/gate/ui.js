@@ -96,7 +96,94 @@ async function fetchSafetySnapshot(ctx) {
   };
 }
 
-function paintSafetySnapshot(ui, bodies, snap) {
+function renderSafetyProposals(ctx, ui, bodies, items, lastFeedback = '') {
+  const container = bodies.proposals;
+  container.replaceChildren();
+  const note = ui.el(
+    'div',
+    'block-sub',
+    '批准/驳回按提案 ID 即时落盘并跨重启保留；快照回滚暂未接入存储写入器（仅保留备份记录）。',
+  );
+  const feedback = ui.el('div', 'block-sub', lastFeedback || '');
+  if (!Array.isArray(items) || items.length === 0) {
+    container.appendChild(ui.el('div', 'block-sub', '暂无检疫或纠错提案'));
+    if (lastFeedback) container.appendChild(feedback);
+    container.appendChild(note);
+    return;
+  }
+  for (const p of items.slice(0, 12)) {
+    const row = ui.el('div', 'readout-row');
+    row.style.display = 'flex';
+    row.style.flexWrap = 'wrap';
+    row.style.justifyContent = 'space-between';
+    row.style.alignItems = 'center';
+    row.style.gap = '8px';
+    const label = `[${p.status}] ${p.store}/${p.entryId} · ${p.reason || ''}`;
+    row.appendChild(ui.el('span', 'readout-k', label));
+
+    const right = ui.el('span', 'readout-v');
+    right.style.display = 'flex';
+    right.style.alignItems = 'center';
+    right.style.gap = '6px';
+    if (p.action) right.appendChild(ui.el('span', 'block-sub', String(p.action)));
+
+    if (p.status === 'pending' && p.id && ctx) {
+      const decisions = [
+        ['approved', '批准', 'opt-btn'],
+        ['rejected', '驳回', 'opt-btn'],
+        ['false_positive', '误报', 'opt-btn'],
+      ];
+      for (const [decision, btnLabel, cls] of decisions) {
+        const btn = ui.el('span', cls, btnLabel);
+        btn.setAttribute('role', 'button');
+        btn.setAttribute('tabindex', '0');
+        btn.dataset.proposalId = String(p.id);
+        btn.dataset.decision = decision;
+        const runDecision = async () => {
+          feedback.textContent = `正在提交提案 ${p.id}：${btnLabel}...`;
+          const res = await postWithWriteGate(ctx, {
+            pluginId: PLUGIN_ID,
+            family: 'safety-supervisor',
+            action: 'safety-proposal',
+            url: '/api/safety-supervisor/proposal-decision',
+            body: { proposalId: p.id, decision },
+            lockKey: `gate-proposal-${p.id}`,
+          });
+          if (!res || !res.ok) {
+            const errTxt = (res && res.error) ? String(res.error) : 'request_failed';
+            feedback.textContent = `裁决失败（${p.id}）：${errTxt}`;
+            return;
+          }
+          const msg = `已${btnLabel}提案 ${p.id}`;
+          feedback.textContent = msg;
+          try {
+            const snap = await fetchSafetySnapshot(ctx);
+            paintSafetySnapshot(ctx, ui, bodies, snap, msg);
+          } catch (err) {
+            feedback.textContent = `${msg}，但刷新失败：${String(err?.message || err)}`;
+          }
+        };
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          void runDecision();
+        });
+        btn.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            void runDecision();
+          }
+        });
+        right.appendChild(btn);
+      }
+    }
+    row.appendChild(right);
+    container.appendChild(row);
+  }
+  container.appendChild(feedback);
+  container.appendChild(note);
+}
+
+function paintSafetySnapshot(ctx, ui, bodies, snap, lastFeedback = '') {
   const st = snap.status || {};
   const policy = st.policy || {};
   const quota = st.quota || {};
@@ -116,10 +203,7 @@ function paintSafetySnapshot(ui, bodies, snap) {
     `${e.decision || 'allow'}`,
   ]);
 
-  renderSafetyList(ui, bodies.proposals, snap.proposals, '暂无检疫或纠错提案', (p) => [
-    `[${p.status}] ${p.store}/${p.entryId} · ${p.reason || ''}`,
-    `${p.action || ''}`,
-  ]);
+  renderSafetyProposals(ctx, ui, bodies, snap.proposals, lastFeedback);
 }
 
 function makeSafetyBlock(ui, titleText) {
@@ -527,7 +611,7 @@ export default {
     };
     try {
       const snap = await fetchSafetySnapshot(ctx);
-      paintSafetySnapshot(ui, safetyBodies, snap);
+      paintSafetySnapshot(ctx, ui, safetyBodies, snap);
     } catch (err) {
       sbOverview.body.appendChild(ui.el('div', 'block-sub', `监管加载失败：${String(err?.message || err)}`));
     }
@@ -585,7 +669,7 @@ export default {
     if (st.safetyBodies) {
       try {
         const snap = await fetchSafetySnapshot(ctx);
-        paintSafetySnapshot(ui, st.safetyBodies, snap);
+        paintSafetySnapshot(ctx, ui, st.safetyBodies, snap);
       } catch (err) {
         console.warn('[gate/safety-supervisor] update failed:', err);
       }

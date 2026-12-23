@@ -715,11 +715,14 @@ function fillWizard(ui, box, ctx, hooks) {
       const byId = new Map(installed.map((it) => [it.id, it]));
       let okCount = 0;
       let failCount = 0;
+      let brokenCount = 0;
       let skippedCount = 0;
+      const failedIds = [];
       for (const id of targetIds) {
         const row = byId.get(id);
         if (!row) { skippedCount += 1; continue; }
-        if (row.enabled) continue;
+        const healthy = row.enabled && row.status !== 'broken' && row.status !== 'error' && !row.error;
+        if (healthy) continue;
         const res = await postWithWriteGate(ctx, {
           pluginId: id,
           family: 'enabled',
@@ -729,11 +732,37 @@ function fillWizard(ui, box, ctx, hooks) {
           lockKey: 'contract-dual-enable-' + id,
         });
         if (res.ok) okCount += 1;
-        else failCount += 1;
+        else { failCount += 1; failedIds.push(id); }
       }
-      dualQuickNote.textContent = okCount || failCount
-        ? ('已启用 ' + okCount + ' 项' + (failCount ? '，失败 ' + failCount + ' 项' : '') + (skippedCount ? '（未安装 ' + skippedCount + ' 项已跳过）' : ''))
-        : '推荐组件均已启用';
+      // 刷新真实运行状态，避免把 enabled=true 但 status=broken 的组件误报为已启用。
+      try {
+        const afterResp = await ctx.api.get('/api/plugins');
+        if (afterResp && Array.isArray(afterResp.items)) {
+          const afterById = new Map(afterResp.items.map((it) => [it.id, it]));
+          for (const id of targetIds) {
+            const row = afterById.get(id);
+            if (!row) continue;
+            if (row.enabled && (row.status === 'broken' || row.status === 'error' || row.error)) {
+              brokenCount += 1;
+              if (!failedIds.includes(id)) failedIds.push(id);
+            }
+          }
+        }
+      } catch (_err) {
+        // 刷新失败时保留上面的逐项结果
+      }
+      if (okCount || failCount || brokenCount) {
+        const parts = [];
+        if (okCount) parts.push('已启用 ' + okCount + ' 项');
+        if (failCount) parts.push('启用失败 ' + failCount + ' 项');
+        if (brokenCount) parts.push('挂载异常 ' + brokenCount + ' 项（' + failedIds.join(', ') + '）');
+        if (skippedCount) parts.push('未安装 ' + skippedCount + ' 项已跳过');
+        dualQuickNote.textContent = parts.join('，');
+      } else {
+        dualQuickNote.textContent = skippedCount
+          ? ('已安装推荐组件均已正常启用（未安装 ' + skippedCount + ' 项已跳过）')
+          : '推荐组件均已正常启用';
+      }
       void runProbe();
     })();
   });

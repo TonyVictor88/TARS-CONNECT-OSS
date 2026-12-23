@@ -3,7 +3,6 @@
  * 只做 GET 的数据源替换；写入仍走既有 server/routes/gate.ts，本模块只读 config.json。
  */
 import fs from 'node:fs';
-import { normalizeGate as normalizeBridgeGate } from '../../../qq-bridge/src/action-gate.js';
 import { BRIDGE_CONFIG, readPorts } from './paths.ts';
 import { bridgeApi, probePort } from './bridge-client.ts';
 
@@ -19,10 +18,26 @@ export type Gate = {
   allowDesktop: boolean;
 };
 
-/** GET 与执行端使用同一套缺省值，只返回配置字段。 */
+/**
+ * 与 qq-bridge/src/action-gate.js normalizeGate 保持同源语义：
+ * 内联纯函数，确保 core 发行包（不含 qq-bridge/）也能正常挂载动作闸与安全中心。
+ * - enabled / lockAll 仅严格 true 生效；
+ * - 显式授权项（voice / externalFile / phone / desktop）仅严格 true 放行；
+ * - 兼容低风险项（send / fileWrite / memoryWrite）缺省放行（!== false）。
+ */
 function normalizeGate(raw: unknown): Gate {
-  const { blocked, mode, ...gate } = normalizeBridgeGate(raw);
-  return gate;
+  const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  return {
+    enabled: o.enabled === true,
+    lockAll: o.lockAll === true,
+    allowSend: o.allowSend !== false,
+    allowVoice: o.allowVoice === true,
+    allowFileWrite: o.allowFileWrite !== false,
+    allowExternalFile: o.allowExternalFile === true,
+    allowMemoryWrite: o.allowMemoryWrite !== false,
+    allowPhone: o.allowPhone === true,
+    allowDesktop: o.allowDesktop === true,
+  };
 }
 
 /** 前端直接用这句人话，保证四种组合的说法一致。 */

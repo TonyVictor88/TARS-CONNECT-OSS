@@ -6,10 +6,33 @@ $version = (Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw -Enco
 Write-Host "=== TARS-CONNECT-OSS v$version Setup ===" -ForegroundColor Cyan
 Write-Host "Root: $root"
 
-# 1. 严格检查 Node.js >= 24
-$nodeVerRaw = node -v 2>$null
-if (-not $nodeVerRaw) {
-  Write-Error "未检测到 Node.js，请先安装 Node.js >= 24：https://nodejs.org/"
+# 1. 严格检查 Node.js >= 24（优先复用启动器传入的 NODE_BIN 或便携包 runtime\node\node.exe）
+$nodeBin = $null
+if ($env:NODE_BIN) {
+  if (Test-Path -LiteralPath $env:NODE_BIN -PathType Leaf) {
+    $nodeBin = $env:NODE_BIN
+  } else {
+    $cmdEnv = Get-Command $env:NODE_BIN -ErrorAction SilentlyContinue
+    if ($cmdEnv) { $nodeBin = $cmdEnv.Source }
+  }
+}
+if (-not $nodeBin) {
+  $portableNode = Join-Path $root "runtime\node\node.exe"
+  if (Test-Path -LiteralPath $portableNode -PathType Leaf) {
+    $nodeBin = $portableNode
+  }
+}
+if (-not $nodeBin) {
+  $sysNode = Get-Command node -ErrorAction SilentlyContinue
+  if ($sysNode) { $nodeBin = $sysNode.Source }
+}
+if (-not $nodeBin) {
+  Write-Error "未检测到 Node.js，请先安装 Node.js >= 24 或使用便携包：https://nodejs.org/"
+  exit 1
+}
+$nodeVerRaw = & $nodeBin -v 2>$null
+if ($LASTEXITCODE -ne 0 -or -not $nodeVerRaw) {
+  Write-Error "无法执行 Node.js（$nodeBin），请确认可执行文件完整。"
   exit 1
 }
 $nodeMajor = [int](($nodeVerRaw -replace '^v','').Split('.')[0])
@@ -17,7 +40,7 @@ if ($nodeMajor -lt 24) {
   Write-Error "当前 Node.js 为 $nodeVerRaw，本项目需要 Node.js >= 24（直跑 TypeScript）。请升级：https://nodejs.org/"
   exit 1
 }
-Write-Host "[OK] Node.js $nodeVerRaw" -ForegroundColor Green
+Write-Host "[OK] Node.js $nodeVerRaw ($nodeBin)" -ForegroundColor Green
 
 # 2. 创建用户数据隔离目录（更新器永不覆盖）
 foreach ($dir in @("user-data", "user-data\persona", "user-data\memory", "qq-bridge\state", "logs", ".rollback")) {
@@ -64,7 +87,7 @@ foreach ($tool in @("ffmpeg", "python", "git")) {
 # 6. 运行 doctor 体检
 Write-Host ""
 Write-Host "Running doctor self-check..." -ForegroundColor Cyan
-node (Join-Path $root "scripts\doctor.mjs") --init --offline
+& $nodeBin (Join-Path $root "scripts\doctor.mjs") --init --offline
 if ($LASTEXITCODE -ne 0) {
   Write-Host "Initialization files preserved. Preflight failed. See AGENT-SETUP.md." -ForegroundColor Red
   exit 1

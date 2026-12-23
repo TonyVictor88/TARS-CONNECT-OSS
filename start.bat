@@ -21,8 +21,14 @@ if not defined NODE_BIN (
   exit /b 1
 )
 
-for /f "tokens=1 delims=." %%a in ('"%NODE_BIN%" -p "process.versions.node"') do set "NODE_MAJOR=%%a"
+set "NODE_MAJOR="
+for /f "tokens=1 delims=." %%a in ('"%NODE_BIN%" -p process.versions.node 2^>nul') do set "NODE_MAJOR=%%a"
 set "NODE_MAJOR=%NODE_MAJOR:v=%"
+if not defined NODE_MAJOR (
+  echo [ERROR] 无法读取 Node.js 版本（NODE_BIN=%NODE_BIN%）。请确认可执行文件完整且需要 Node.js ^>= 24。
+  if "%NO_PAUSE%"=="0" pause
+  exit /b 1
+)
 if %NODE_MAJOR% LSS 24 (
   echo [ERROR] 当前 Node.js 主版本为 %NODE_MAJOR%，需要 Node.js ^>= 24：https://nodejs.org/
   if "%NO_PAUSE%"=="0" pause
@@ -33,6 +39,11 @@ rem 仅在首次运行（尚无初始化标记且人设模板未生成）时跑�
 if not exist "user-data\persona\instructions.md" (
   echo [INFO] 首次启动：正在准备本地数据目录与默认模板...
   powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\setup.ps1"
+  if errorlevel 1 (
+    echo [ERROR] 首次初始化失败，请查看上方提示或查阅 AGENT-SETUP.md。
+    if "%NO_PAUSE%"=="0" pause
+    exit /b 1
+  )
 )
 
 rem 先确认是否已有服务在监听 3210；有则直接打开界面。
