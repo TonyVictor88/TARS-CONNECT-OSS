@@ -1,0 +1,167 @@
+{
+  "schema": "tars-registry-v1",
+  "updatedAt": "2026-12-23",
+  "categories": [
+    { "id": "runtimes", "name": "推理与 CLI 内核" },
+    { "id": "channels", "name": "通讯通道" },
+    { "id": "senses", "name": "感知与视觉" },
+    { "id": "actuators", "name": "表达与执行" },
+    { "id": "cognition", "name": "人格记忆与治理" }
+  ],
+  "plugins": [
+    {
+      "id": "chat",
+      "name": "对话（Lite / 桥接）",
+      "category": "runtimes",
+      "version": "1.0.0",
+      "tier": 1,
+      "core": true,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "description": "原生 Web 对话；无桥时自动走 OpenAI 兼容 Lite 直连模式并接入 .tars-save 记忆召回。"
+    },
+    {
+      "id": "runtime-gemini-cli",
+      "name": "Gemini CLI 运行时",
+      "category": "runtimes",
+      "version": "0.1.0",
+      "tier": 2,
+      "core": false,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["subprocess:cli-sandbox"],
+      "description": "BYOB 外部 CLI 薄适配器（server/runtime/gemini-cli-runtime.ts），聊天态默认禁写。"
+    },
+    {
+      "id": "vivian",
+      "name": "DSH Pro 编排",
+      "category": "runtimes",
+      "version": "1.0.0",
+      "tier": 3,
+      "core": false,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "description": "独立 DSH 旗舰核接入（360K KV 热槽与多房间模型隔离）。"
+    },
+    {
+      "id": "bridge",
+      "name": "QQ 桥接通道",
+      "category": "channels",
+      "version": "1.0.0",
+      "tier": 2,
+      "core": false,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "description": "可选 QQ / OneBot 通讯桥管理页；无需 QQ 时可通过 update-policy.json 跳过。"
+    },
+    {
+      "id": "snowluma",
+      "name": "SnowLuma WebUI 镜像",
+      "category": "channels",
+      "version": "1.2.0",
+      "tier": 2,
+      "core": false,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "description": "SnowLuma WebUI 嵌入式镜像管理面板。"
+    },
+    {
+      "id": "see",
+      "name": "实时陪看（See）",
+      "category": "senses",
+      "version": "1.0.0",
+      "tier": 2,
+      "core": false,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "privacy:screen-read", "ui:render"],
+      "description": "只读看屏与字幕陪看、帧差去重与事件黑板回溯。"
+    },
+    {
+      "id": "wd-tagger",
+      "name": "WD 视觉标签器",
+      "category": "senses",
+      "version": "1.0.0",
+      "tier": 2,
+      "core": false,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 2048 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "description": "本地图像标签识别 Sidecar（按需下载 ONNX 模型）。"
+    },
+    {
+      "id": "tts",
+      "name": "本地语气语音（TTS）",
+      "category": "actuators",
+      "version": "1.0.0",
+      "tier": 2,
+      "core": false,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 4096 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "description": "语音合成服务管理与显存让位控制。"
+    },
+    {
+      "id": "saves",
+      "name": "记忆与存档（.tars-save）",
+      "category": "cognition",
+      "version": "1.0.0",
+      "tier": 1,
+      "core": true,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "description": "四层存档槽管理、纯 BM25 / ONNX 混合检索、检疫审批与 S/L 快照回滚。"
+    },
+    {
+      "id": "safety-supervisor",
+      "name": "安全中心",
+      "category": "cognition",
+      "version": "1.0.0",
+      "tier": 1,
+      "core": true,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "description": "安全监工状态、审计事件、记忆检疫提案与回滚控制。"
+    },
+    {
+      "id": "marketplace",
+      "name": "插件市场",
+      "category": "cognition",
+      "version": "1.0.0",
+      "tier": 1,
+      "core": true,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "ui:render"],
+      "description": "五大分类官方插件注册表浏览、兼容检查与权限透明展示。"
+    },
+    {
+      "id": "onboarding",
+      "name": "首次启动向导",
+      "category": "cognition",
+      "version": "1.0.0",
+      "tier": 1,
+      "core": true,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "ui:render"],
+      "description": "4 步硬件与 CLI 体检向导，推荐运行风味并引导建槽或开聊。"
+    },
+    {
+      "id": "mood",
+      "name": "情绪状态",
+      "category": "cognition",
+      "version": "1.0.0",
+      "tier": 1,
+      "core": false,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "description": "多维情绪曲线与夜间回落可视化。"
+    },
+    {
+      "id": "guardian",
+      "name": "守护看守",
+      "category": "cognition",
+      "version": "1.0.0",
+      "tier": 1,
+      "core": false,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "description": "后台健康检查、自动归档与异常告警。"
+    }
+  ]
+}

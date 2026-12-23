@@ -1,0 +1,18 @@
+{
+  "contract": "v1",
+  "id": "saves",
+  "name": "记忆与存档",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "new",
+  "stage": "now",
+  "order": 7,
+  "icon": "database",
+  "description": ".tars-save 四层存档槽 · 检疫审批 · S/L 快照回滚",
+  "deps": [],
+  "featureIds": [],
+  "permissions": ["ui:render"],
+  "routes": [],
+  "actions": [],
+  "ui": { "entry": "ui.js" }
+}

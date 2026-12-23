@@ -1,8 +1,38 @@
 # TARS-CONNECT-OSS
 
-**在你的电脑上，养一个看得见屏幕、读得懂群聊、记得住人设、能安全可控操作电脑、并且支持本地备份和更新的本地 AI 机器人。**
+**Built for Long-Context Local LLMs & Safe Embodied Companionship.**  
+**在纯本地环境下以尽可能低的算力，让本地模型像人一样持续感知、思考与行动；无缝兼容联网大模型与外部 CLI，先构建虚拟具身底座，并为真实具身智能做准备。**
 
-> 协议：MIT（见 [LICENSE](./LICENSE)） · 当前版本：`v0.3.2` · 更新日志：[CHANGELOG.md](./CHANGELOG.md) · 模板与契约总索引：[docs/templates-and-contracts.md](./docs/templates-and-contracts.md)
+> 协议：MIT（见 [LICENSE](./LICENSE)） · 当前已发布：`v0.3.2` · 更新日志：[CHANGELOG.md](./CHANGELOG.md) · 模板与契约总索引：[docs/templates-and-contracts.md](./docs/templates-and-contracts.md)
+
+---
+
+## Lite 3 分钟开箱（无需 QQ 桥 / 零额外中间件）
+
+前置要求：**Node.js >= 24**。
+
+```powershell
+# 1. 克隆并初始化配置模板
+git clone https://github.com/TonyVictor88/TARS-CONNECT-OSS.git && cd TARS-CONNECT-OSS
+powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1
+
+# 2. 启动控制台（http://127.0.0.1:3210），配置 user-data/lite-chat.json 或 OPENAI_BASE_URL + OPENAI_MODEL 即可开聊
+node .\server\index.ts
+```
+
+控制台内置：**对话（Lite / 桥接双模式）** · **记忆与存档（`.tars-save` + 纯 BM25 / 可选 ONNX + S/L 回滚）** · **安全中心（`safety-supervisor`）** · **插件市场（五大分类静态注册表）** · **首次向导（4 步体检）**。
+
+---
+
+## 赛道定位与横向对比
+
+| 维度 | **TARS-CONNECT-OSS** | **OpenClaw** | **AstrBot** | **MaiBot** | **Project AIRI** |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **核心定位** | 本地优先、强安全治理的单一自我具身陪伴平台 | 全能个人执行 Agent | 多 IM 通用 Agent 框架 | QQ 拟人数字生命 | 开源 AI VTuber |
+| **安全与防呆** | 四道写门 + 隐私域物理硬隔离 + 记忆检疫/S&L 回滚 + 600ms 急停 | 通用权限 | 通用权限 | 群聊拟人为主 | 表现力为主 |
+| **长上下文 KV 缓存** | 静态 System Prompt + `user` 尾段增量注入，保长上下文 KV 命中 | 云端多轮为主 | 插件易改前缀 | QQ 语境为主 | 轻量对话为主 |
+| **换脑不失忆** | `.tars-save` 四层存档总线 + `IBrainRuntime` Tier 1–3 | 扁平文件 | 插件依赖 | 内置记忆库 | 实验底座 |
+| **运行依赖** | **裸跑仅需 Node 24**，零构建、零 `innerHTML` | TS + 多端网关 | Python 3.12+ | Python + Dashboard | Vue / WebGPU |
 
 ---
 

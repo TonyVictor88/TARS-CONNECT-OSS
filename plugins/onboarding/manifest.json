@@ -1,0 +1,20 @@
+{
+  "contract": "v1",
+  "id": "onboarding",
+  "name": "首次向导",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "new",
+  "stage": "now",
+  "order": 6,
+  "icon": "compass",
+  "description": "4 步硬件与 CLI 自动体检 · 推荐运行风味 · 引导建档与开聊",
+  "deps": [],
+  "featureIds": [],
+  "permissions": ["api:register:get", "ui:render"],
+  "routes": [
+    { "method": "GET", "path": "/api/onboarding/probe", "readOnly": true }
+  ],
+  "actions": [],
+  "ui": { "entry": "ui.js" }
+}

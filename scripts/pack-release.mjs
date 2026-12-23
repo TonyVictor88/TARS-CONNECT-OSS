@@ -29,10 +29,11 @@ const required = [
 ];
 const bundledPlugins = new Set([
   '_shared', '_template', 'anywhere', 'archive', 'bridge', 'chat', 'console', 'contract', 'gate',
-  'guardian', 'handoff', 'low-power', 'monitor', 'mood', 'overview', 'plugins', 'safety-supervisor', 'see', 'settings',
-  'snowluma', 'timeline', 'tts', 'vivian', 'wd-tagger',
+  'guardian', 'handoff', 'low-power', 'marketplace', 'monitor', 'mood', 'onboarding', 'overview',
+  'plugins', 'safety-supervisor', 'saves', 'see', 'settings', 'snowluma', 'timeline', 'tts',
+  'vivian', 'wd-tagger',
 ]);
-const publicRoots = new Set(['.github', 'assets', 'bin', 'docs', 'scripts', 'server', 'tests', 'ui']);
+const publicRoots = new Set(['.github', 'assets', 'bin', 'docs', 'registry', 'scripts', 'server', 'tests', 'ui']);
 const publicFiles = new Set([
   ...required, '.gitignore', 'CHANGELOG.md', 'LICENSE', 'README.md', 'start.bat', 'stop.bat',
   'tools/verify/plugin-rules.json',
