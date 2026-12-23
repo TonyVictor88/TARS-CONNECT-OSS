@@ -77,3 +77,48 @@ test('bridge.js 定时计划/复盘跳过黑话索引且无活跃主会话时不
   const leakCalls = bridge.match(/lintGroupEnglishLeaks\(messages\)/g) || [];
   assert.equal(leakCalls.length, 2, 'send-burst 和 send-message 两条群聊外发路径都必须接 lintGroupEnglishLeaks');
 });
+
+test('bridge.js sendAuthError 物理封死无 room token 的跨群直发与主会话串群', async () => {
+  const { section, source, loadBlock } = await import('./source-fixture.mjs');
+  const src = source('bridge.js');
+  const block = section(src, 'const sendAuthError =', 'const roleGroupsReady =');
+  const makeAuth = ({ headers = {}, allowOwnerCrossRoomSend = false, validTokenFor = {} } = {}) =>
+    loadBlock(block, 'sendAuthError', {
+      req: { headers },
+      cfg: { socialV2: { allowOwnerCrossRoomSend } },
+      currentMode: 'reserved2',
+      tokenMatches: true,
+      isDshSuperagentMode: () => true,
+      v2SessionAllowed: () => true,
+      canonicalV2Key: (k) => k,
+      resolveOwnerIdV2: () => '340354763',
+      agentTokenOk: (k, t) => validTokenFor[k] === t,
+    });
+
+  // 1. 合法群子会话带本群真实 token -> 放行
+  assert.equal(
+    makeAuth({ headers: { 'x-agent-call': '1', 'x-caller-key': 'group:751537649' }, validTokenFor: { 'group:751537649': 'tok-g' } })('group:751537649', 'tok-g'),
+    '',
+  );
+  // 2. 主会话伪造 x-caller-key=group:751537649 但无 token -> 硬拦
+  assert.match(
+    makeAuth({ headers: { 'x-agent-call': '1', 'x-caller-key': 'group:751537649' } })('group:751537649', ''),
+    /禁止无会话令牌跨房间发送/,
+  );
+  // 3. 主会话带自己 private token 却往群里发 -> 硬拦
+  assert.match(
+    makeAuth({ headers: { 'x-agent-call': '1', 'x-caller-key': 'private:340354763' }, validTokenFor: { 'private:340354763': 'tok-owner' } })('group:751537649', 'tok-owner'),
+    /agent token 无效/,
+  );
+  // 4. 主会话（无 x-agent-call）默认仍禁止跨群直发，显式开开关才放行
+  assert.match(
+    makeAuth({ headers: { 'x-caller-key': 'private:340354763' } })('group:751537649', ''),
+    /禁止跨会话或越权发送/,
+  );
+  assert.equal(
+    makeAuth({ headers: { 'x-caller-key': 'private:340354763' }, allowOwnerCrossRoomSend: true })('group:751537649', ''),
+    '',
+  );
+  // 5. 控制台管理端直接调用（无 x-agent-call、无 x-caller-key）-> 照常放行
+  assert.equal(makeAuth({ headers: {} })('group:751537649', ''), '');
+});

@@ -23318,6 +23318,12 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (currentMode !== 'reserved2') return '';
           if (isDshSuperagentMode(cfg) && tokenMatches) {
             if (!v2SessionAllowed(key)) return '目标不在当前模式允许范围内';
+            const allowCrossRoom = cfg.socialV2?.allowOwnerCrossRoomSend === true;
+            // 智能体/MCP 调用（带 x-agent-call）在 dsh-superagent 模式下必须携带目标房间真实的
+            // x-agent-token，防止主会话/私聊伪造 x-caller-key 或借全局 x-console-token 跨群直发。
+            if (req.headers['x-agent-call'] !== undefined && !allowCrossRoom) {
+              return '禁止无会话令牌跨房间发送：群聊/私聊发言必须携带对应房间的 x-agent-token。';
+            }
             const callerKey = String(req.headers['x-caller-key'] ?? '').trim();
             if (callerKey) {
               const canonicalCaller = canonicalV2Key(callerKey) || callerKey;
@@ -23325,7 +23331,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               const ownerId = resolveOwnerIdV2();
               const ownerKey = ownerId ? `private:${ownerId}` : '';
               const callerIsOwner = canonicalCaller === 'console:owner' || (ownerKey && canonicalCaller === ownerKey);
-              if (!callerIsOwner && canonicalTarget !== canonicalCaller) {
+              if (canonicalTarget !== canonicalCaller && !(callerIsOwner && allowCrossRoom)) {
                 return '禁止跨会话或越权发送';
               }
             }
