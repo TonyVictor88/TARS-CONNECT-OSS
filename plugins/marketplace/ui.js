@@ -1,10 +1,9 @@
 'use strict';
 
 // SPDX-License-Identifier: MIT
-// Dark OLED plugin marketplace: browse categories, check compatibility & permissions,
-// toggle installed plugins via write gate, and install plugin ZIP packages with SHA-256 display.
-// Implements TARS plugin UI contract: async render(ctx) -> Element, update(ctx, host).
-// Zero innerHTML, zero bare hex, zero empty catch blocks.
+// Dark OLED plugin marketplace: DSH-style structured blocks, clear install/enable/uninstall guidance,
+// category filter tabs, summary KPIs, and unmistakable native .tool-btn action controls.
+// Strictly uses existing TARS classes & CSS color tokens (zero bare hex, zero numeric rgba, zero innerHTML).
 
 import { postWithWriteGate } from '../_shared/write-client.js';
 
@@ -13,6 +12,24 @@ function el(tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined && text !== null) node.textContent = String(text);
   return node;
+}
+
+function makeActionBtn(label, variant, fn) {
+  const cls = variant ? ('tool-btn ' + variant) : 'tool-btn';
+  const btn = el('span', cls, label);
+  btn.setAttribute('role', 'button');
+  btn.tabIndex = 0;
+  btn.style.cursor = 'pointer';
+  btn.style.userSelect = 'none';
+  if (typeof fn === 'function') {
+    btn.addEventListener('click', (e) => fn(e));
+    btn.addEventListener('keydown', (e) => {
+      if (!e || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      fn(e);
+    });
+  }
+  return btn;
 }
 
 function bytesToBase64(bytes) {
@@ -30,54 +47,153 @@ async function sha256Hex(bytes) {
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function makeBlock(title, rightText) {
+  const block = el('div', 'block');
+  const head = el('div', 'block-head');
+  head.style.justifyContent = 'space-between';
+  head.style.gap = '10px';
+  head.style.flexWrap = 'wrap';
+  head.appendChild(el('div', 'block-title', title));
+  let rightEl = null;
+  if (rightText !== undefined) {
+    rightEl = el('span', 'block-sub', rightText);
+    head.appendChild(rightEl);
+  }
+  const body = el('div', 'block-body');
+  block.appendChild(head);
+  block.appendChild(body);
+  return { block, head, body, rightEl };
+}
+
+function buildKpiCard(label, value, toneClass) {
+  const card = el('div', 'kpi-card' + (toneClass ? ' ' + toneClass : ''));
+  card.appendChild(el('div', 'kpi-label', label));
+  const num = el('div', 'kpi-num', String(value));
+  card.appendChild(num);
+  return { card, num };
+}
+
+function openHash(hash) {
+  try {
+    if (typeof location !== 'undefined') location.hash = hash;
+  } catch { /* ignore navigation restrictions */ }
+}
+
+const PROTECTED_IDS = new Set(['plugins', 'marketplace', 'contract']);
+const PAGE_HASH_MAP = {
+  chat: '#chat',
+  vivian: '#vivian',
+  bridge: '#bridge',
+  snowluma: '#snowluma',
+  see: '#see',
+  'wd-tagger': '#wd-tagger',
+  tts: '#tts',
+  archive: '#archive',
+  'safety-supervisor': '#safety-supervisor',
+  marketplace: '#marketplace',
+  contract: '#help',
+  mood: '#mood',
+  guardian: '#guardian',
+};
+
 function buildMarketplace(ctx) {
   const wrap = el('div', 'market-panel blocks');
   wrap.style.display = 'flex';
   wrap.style.flexDirection = 'column';
-  wrap.style.gap = '12px';
+  wrap.style.gap = '14px';
 
-  const bar = el('div', 'block');
-  bar.style.padding = '12px';
-  bar.style.display = 'flex';
-  bar.style.flexWrap = 'wrap';
-  bar.style.gap = '8px';
-  bar.style.alignItems = 'center';
+  // Block 1: Overview KPIs + clear 3-step guide
+  const guideBlk = makeBlock('市场概览与操作指引', '注册表加载中…');
+  const kpiRow = el('div', 'kpi-row');
+  const kpiEnabled = buildKpiCard('已启用', '—', 'state-ok');
+  const kpiDisabled = buildKpiCard('未启用', '—', 'state-degraded');
+  const kpiAvailable = buildKpiCard('未安装', '—', '');
+  const kpiCore = buildKpiCard('核心组件', '—', '');
+  kpiRow.appendChild(kpiEnabled.card);
+  kpiRow.appendChild(kpiDisabled.card);
+  kpiRow.appendChild(kpiAvailable.card);
+  kpiRow.appendChild(kpiCore.card);
+  guideBlk.body.appendChild(kpiRow);
+
+  const guideTable = el('div', 'readout');
+  guideTable.style.marginTop = '12px';
+  [
+    ['启用 / 停用', '已安装插件直接点卡片底部「启用」或「停用」按钮，经写门校验后立即生效。'],
+    ['安装插件', '点上方「安装插件 ZIP」或未安装卡片上的「导入 ZIP 安装」，自动校验 SHA-256 与权限后装入。'],
+    ['卸载移除', '停用后移出 plugins/<id>/ 目录并在左侧「插件」页点重扫即可卸载；核心组件受保护不可停用。'],
+  ].forEach(([k, v]) => {
+    const r = el('div', 'readout-row');
+    const name = el('span', 'ro-name', k);
+    name.style.whiteSpace = 'nowrap';
+    name.style.flex = '0 0 100px';
+    const val = el('span', 'ro-addr', v);
+    val.style.flex = '1 1 auto';
+    val.style.whiteSpace = 'normal';
+    r.appendChild(name);
+    r.appendChild(val);
+    guideTable.appendChild(r);
+  });
+  guideBlk.body.appendChild(guideTable);
+
+  // Block 2: Filter toolbar + prominent primary actions
+  const toolBlk = makeBlock('筛选与安装', '');
+  const topRow = el('div', '');
+  topRow.style.display = 'flex';
+  topRow.style.flexWrap = 'wrap';
+  topRow.style.alignItems = 'center';
+  topRow.style.gap = '10px';
 
   const search = el('input', 'tars-input');
   search.type = 'search';
   search.placeholder = '搜索插件 id / 名称 / 描述…';
+  search.style.flex = '1 1 240px';
   search.style.minWidth = '200px';
 
-  const catSelect = el('select', 'tars-input');
-  catSelect.appendChild(Object.assign(el('option', '', '全部分类'), { value: 'all' }));
-
-  const refreshBtn = el('button', 'btn-mini', '刷新');
   const installInput = document.createElement('input');
   installInput.type = 'file';
   installInput.accept = '.zip,application/zip';
   installInput.style.display = 'none';
-  const installBtn = el('button', 'btn-mini', '安装插件 ZIP');
-  const note = el('span', 'muted', '加载中…');
 
-  bar.appendChild(search);
-  bar.appendChild(catSelect);
-  bar.appendChild(refreshBtn);
-  bar.appendChild(installBtn);
-  bar.appendChild(installInput);
-  bar.appendChild(note);
+  const installBtn = makeActionBtn('安装插件 ZIP', 'is-active', () => { installInput.click(); });
+  const refreshBtn = makeActionBtn('刷新列表', '', () => { void load(ctx); });
+  const manageBtn = makeActionBtn('插件管理 / 重扫', '', () => { openHash('#plugins'); });
 
-  const list = el('div', '');
-  list.style.display = 'grid';
-  list.style.gridTemplateColumns = 'repeat(auto-fill, minmax(260px, 1fr))';
-  list.style.gap = '10px';
+  topRow.appendChild(search);
+  topRow.appendChild(installBtn);
+  topRow.appendChild(refreshBtn);
+  topRow.appendChild(manageBtn);
+  topRow.appendChild(installInput);
 
-  wrap.appendChild(bar);
-  wrap.appendChild(list);
+  const tabRow = el('div', '');
+  tabRow.style.display = 'flex';
+  tabRow.style.flexWrap = 'wrap';
+  tabRow.style.gap = '8px';
+  tabRow.style.marginTop = '12px';
 
-  let categoriesLoaded = false;
+  const note = el('div', 'setting-hint', '正在读取注册表…');
+  note.style.marginTop = '10px';
+
+  toolBlk.body.appendChild(topRow);
+  toolBlk.body.appendChild(tabRow);
+  toolBlk.body.appendChild(note);
+
+  // Container for categorized section blocks
+  const sectionsHost = el('div', 'blocks');
+  sectionsHost.style.display = 'flex';
+  sectionsHost.style.flexDirection = 'column';
+  sectionsHost.style.gap = '14px';
+
+  wrap.appendChild(guideBlk.block);
+  wrap.appendChild(toolBlk.block);
+  wrap.appendChild(sectionsHost);
+
+  let selectedCat = 'all';
+  let allCategories = [];
+  let fullItems = [];
 
   const togglePlugin = async (item, btnEl) => {
     const nextEnabled = !item.enabled;
+    note.textContent = (nextEnabled ? '正在启用 ' : '正在停用 ') + item.name + '…';
     const res = await postWithWriteGate(ctx, {
       pluginId: item.id,
       family: 'enabled',
@@ -89,14 +205,13 @@ function buildMarketplace(ctx) {
       busyText: nextEnabled ? '启用中…' : '停用中…',
     });
     if (res.ok) {
-      note.textContent = item.id + (nextEnabled ? ' 已启用' : ' 已停用');
+      note.textContent = item.name + (nextEnabled ? ' 已启用，可在左侧栏或「打开页面」进入。' : ' 已停用。如需彻底卸载请移出 plugins/' + item.id + '/ 后在「插件」页重扫。');
       await load(ctx);
     } else {
-      note.textContent = res.error || (item.id + ' 切换失败');
+      note.textContent = '操作失败：' + (res.error || (item.id + ' 切换失败'));
     }
   };
 
-  installBtn.addEventListener('click', () => { installInput.click(); });
   installInput.addEventListener('change', async () => {
     const file = installInput.files && installInput.files[0];
     installInput.value = '';
@@ -118,7 +233,7 @@ function buildMarketplace(ctx) {
       });
       if (res.ok) {
         const installedId = res.data && res.data.id ? res.data.id : file.name;
-        note.textContent = '安装成功：' + installedId + (digest ? ' · sha256:' + digest.slice(0, 12) : '');
+        note.textContent = '安装成功：' + installedId + (digest ? ' · sha256:' + digest.slice(0, 12) : '') + '。可在下方点击「启用」。';
         await load(ctx);
       } else {
         note.textContent = '安装失败：' + (res.error || 'unknown');
@@ -128,6 +243,179 @@ function buildMarketplace(ctx) {
     }
   });
 
+  const renderTabs = () => {
+    tabRow.replaceChildren();
+    const counts = new Map();
+    fullItems.forEach((it) => counts.set(it.category, (counts.get(it.category) || 0) + 1));
+
+    const defs = [{ id: 'all', name: '全部分类 (' + fullItems.length + ')' }];
+    allCategories.forEach((c) => {
+      defs.push({ id: c.id, name: c.name + ' (' + (counts.get(c.id) || 0) + ')' });
+    });
+
+    defs.forEach((d) => {
+      const btn = makeActionBtn(d.name, d.id === selectedCat ? 'is-active' : '', () => {
+        selectedCat = d.id;
+        renderTabs();
+        renderSections();
+      });
+      tabRow.appendChild(btn);
+    });
+  };
+
+  const renderCard = (item) => {
+    const card = el('div', '');
+    card.dataset.wf = 'frame';
+    card.style.border = '1px solid var(--wf-border, var(--line))';
+    card.style.padding = '14px';
+    card.style.display = 'flex';
+    card.style.flexDirection = 'column';
+    card.style.justifyContent = 'space-between';
+    card.style.gap = '10px';
+    card.style.minWidth = '0';
+
+    // Header: LED + Name + Status badge
+    const head = el('div', '');
+    head.style.display = 'flex';
+    head.style.alignItems = 'center';
+    head.style.justifyContent = 'space-between';
+    head.style.gap = '8px';
+
+    const left = el('div', '');
+    left.style.display = 'flex';
+    left.style.alignItems = 'center';
+    left.style.gap = '8px';
+    left.style.minWidth = '0';
+
+    const ledCls = item.installed
+      ? (item.enabled ? 'led state-ok is-lit' : 'led state-degraded')
+      : 'led';
+    left.appendChild(el('span', ledCls));
+    const title = el('span', '', item.name);
+    title.style.fontSize = '14px';
+    title.style.color = 'var(--fg)';
+    left.appendChild(title);
+
+    const statusText = item.installed
+      ? (item.enabled ? (item.core ? '已启用 · 核心' : '已启用') : '未启用')
+      : '未安装';
+    const statusEl = el('span', 'block-sub', statusText);
+    statusEl.style.whiteSpace = 'nowrap';
+    head.appendChild(left);
+    head.appendChild(statusEl);
+
+    // Meta line: id · Tier · compat
+    const compatLabel = item.compat && !item.compat.compatible ? '不兼容' : '兼容';
+    const meta = el('div', 'setting-hint', item.id + ' · Tier ' + item.tier + ' · ' + compatLabel);
+
+    // Description
+    const desc = el('div', '', item.description || '暂无说明');
+    desc.style.fontSize = '12.5px';
+    desc.style.lineHeight = '1.5';
+    desc.style.color = 'var(--fg-2, var(--fg))';
+
+    // Permissions line
+    const permText = (item.permissions || []).length ? item.permissions.join(', ') : '无特殊权限';
+    const perms = el('div', 'setting-hint', '权限：' + permText);
+    perms.style.wordBreak = 'break-all';
+
+    const body = el('div', '');
+    body.style.display = 'flex';
+    body.style.flexDirection = 'column';
+    body.style.gap = '6px';
+    body.appendChild(head);
+    body.appendChild(meta);
+    body.appendChild(desc);
+    body.appendChild(perms);
+
+    // Action bar with unmistakable native .tool-btn buttons
+    const foot = el('div', '');
+    foot.style.display = 'flex';
+    foot.style.flexWrap = 'wrap';
+    foot.style.alignItems = 'center';
+    foot.style.gap = '8px';
+    foot.style.paddingTop = '8px';
+    foot.style.borderTop = '1px solid var(--line)';
+
+    const isProtected = Boolean(item.core) || PROTECTED_IDS.has(item.id);
+    if (item.installed) {
+      if (item.enabled && isProtected) {
+        const lockBtn = el('span', 'tool-btn', '核心受保护');
+        lockBtn.setAttribute('aria-disabled', 'true');
+        lockBtn.style.opacity = '0.6';
+        foot.appendChild(lockBtn);
+      } else {
+        const toggleBtn = makeActionBtn(
+          item.enabled ? '停用' : '启用',
+          item.enabled ? 'tool-btn-warn' : 'is-active',
+          () => { void togglePlugin(item, toggleBtn); },
+        );
+        foot.appendChild(toggleBtn);
+      }
+      const targetHash = PAGE_HASH_MAP[item.id];
+      if (item.enabled && targetHash && item.id !== 'marketplace') {
+        foot.appendChild(makeActionBtn('打开页面', '', () => { openHash(targetHash); }));
+      }
+      if (!isProtected) {
+        foot.appendChild(makeActionBtn('卸载指引', '', () => {
+          note.textContent = '卸载 ' + item.name + '：先停用，再移除 plugins/' + item.id + '/ 目录，最后到「插件」页重扫。';
+        }));
+      }
+    } else {
+      foot.appendChild(makeActionBtn('导入 ZIP 安装', 'is-active', () => { installInput.click(); }));
+      foot.appendChild(el('span', 'setting-hint', '支持官方独立包'));
+    }
+
+    card.appendChild(body);
+    card.appendChild(foot);
+    return card;
+  };
+
+  const renderSections = () => {
+    const q = (search.value || '').trim().toLowerCase();
+    const filtered = fullItems.filter((it) => {
+      if (selectedCat !== 'all' && it.category !== selectedCat) return false;
+      if (!q) return true;
+      const hay = [it.id, it.name, it.description, it.category].join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+
+    toolBlk.rightEl.textContent = '显示 ' + filtered.length + ' / ' + fullItems.length + ' 项';
+    sectionsHost.replaceChildren();
+
+    if (!filtered.length) {
+      const emptyBlk = makeBlock('无匹配结果', '0 项');
+      emptyBlk.body.appendChild(el('div', 'setting-hint', '没有符合当前关键词或分类的插件，请调整筛选条件。'));
+      sectionsHost.appendChild(emptyBlk.block);
+      return;
+    }
+
+    const grouped = new Map();
+    filtered.forEach((it) => {
+      const arr = grouped.get(it.category) || [];
+      arr.push(it);
+      grouped.set(it.category, arr);
+    });
+
+    const catOrder = allCategories.length
+      ? allCategories
+      : Array.from(grouped.keys()).map((id) => ({ id, name: id }));
+
+    catOrder.forEach((cat) => {
+      const items = grouped.get(cat.id);
+      if (!items || !items.length) return;
+      const onCount = items.filter((x) => x.installed && x.enabled).length;
+      const blk = makeBlock(cat.name, onCount + ' / ' + items.length + ' 已启用');
+      const grid = el('div', '');
+      grid.style.display = 'grid';
+      grid.style.gridTemplateColumns = 'repeat(auto-fill, minmax(320px, 1fr))';
+      grid.style.gap = '12px';
+      items.forEach((item) => grid.appendChild(renderCard(item)));
+      blk.body.appendChild(grid);
+      sectionsHost.appendChild(blk.block);
+    });
+  };
+
   const load = async (activeCtx) => {
     const c = activeCtx || ctx;
     if (!c || !c.api || typeof c.api.get !== 'function') {
@@ -135,64 +423,33 @@ function buildMarketplace(ctx) {
       return;
     }
     try {
-      const cat = catSelect.value || 'all';
-      const q = (search.value || '').trim();
-      const url = '/api/marketplace/index?category=' + encodeURIComponent(cat) + '&q=' + encodeURIComponent(q);
-      const data = await c.api.get(url);
+      const data = await c.api.get('/api/marketplace/index?category=all&q=');
       if (!data || data.ok === false) {
         note.textContent = (data && data.error) || '读取注册表失败';
         return;
       }
-      if (!categoriesLoaded && Array.isArray(data.categories)) {
-        categoriesLoaded = true;
-        for (const catItem of data.categories) {
-          catSelect.appendChild(Object.assign(el('option', '', catItem.name), { value: catItem.id }));
-        }
-      }
-      const items = Array.isArray(data.items) ? data.items : [];
-      note.textContent = '共 ' + items.length + ' 项 · 更新于 ' + (data.updatedAt || '-');
-      list.replaceChildren();
-      for (const item of items) {
-        const card = el('div', 'block');
-        card.style.padding = '12px';
-        card.style.display = 'flex';
-        card.style.flexDirection = 'column';
-        card.style.gap = '6px';
-        card.appendChild(el('div', 'block-head', item.name + '  [Tier ' + item.tier + ']'));
-        const badges = [];
-        badges.push(item.installed ? (item.enabled ? '已启用' : '已安装') : '未安装');
-        if (item.core) badges.push('核心');
-        if (item.compat && !item.compat.compatible) badges.push('不兼容');
-        card.appendChild(el('div', 'muted', item.id + ' · ' + item.category + ' · ' + badges.join(' / ')));
-        card.appendChild(el('div', '', item.description || ''));
-        card.appendChild(el('div', 'muted', '权限: ' + ((item.permissions || []).join(', ') || '无')));
+      allCategories = Array.isArray(data.categories) ? data.categories : [];
+      fullItems = Array.isArray(data.items) ? data.items : [];
 
-        const footer = el('div', '');
-        footer.style.display = 'flex';
-        footer.style.gap = '8px';
-        footer.style.marginTop = '4px';
-        if (item.installed) {
-          const btn = el('button', 'btn-mini', item.enabled ? '停用' : '启用');
-          if (item.id === 'plugins' && item.enabled) btn.disabled = true;
-          btn.addEventListener('click', () => { void togglePlugin(item, btn); });
-          footer.appendChild(btn);
-        } else {
-          footer.appendChild(el('span', 'muted', '可通过上方「安装插件 ZIP」导入独立包'));
-        }
-        card.appendChild(footer);
-        list.appendChild(card);
-      }
-      if (!items.length) {
-        list.appendChild(el('div', 'muted', '没有匹配的插件'));
-      }
+      const enabledN = fullItems.filter((x) => x.installed && x.enabled).length;
+      const disabledN = fullItems.filter((x) => x.installed && !x.enabled).length;
+      const availN = fullItems.filter((x) => !x.installed).length;
+      const coreN = fullItems.filter((x) => x.core).length;
+      kpiEnabled.num.textContent = String(enabledN);
+      kpiDisabled.num.textContent = String(disabledN);
+      kpiAvailable.num.textContent = String(availN);
+      kpiCore.num.textContent = String(coreN);
+      guideBlk.rightEl.textContent = '共 ' + fullItems.length + ' 项 · 更新于 ' + (data.updatedAt || '-');
+      note.textContent = '提示：点「停用」立即关闭但不删文件；彻底卸载请移出 plugins/<id>/ 后到「插件」管理页重扫。';
+
+      renderTabs();
+      renderSections();
     } catch (err) {
       note.textContent = '加载失败：' + (err && err.message ? err.message : String(err));
     }
   };
 
-  refreshBtn.addEventListener('click', () => { void load(ctx); });
-  catSelect.addEventListener('change', () => { void load(ctx); });
-  search.addEventListener('input', () => { void load(ctx); });
+  search.addEventListener('input', () => { renderSections(); });
 
   const inst = { load };
   wrap.__marketInst = inst;
