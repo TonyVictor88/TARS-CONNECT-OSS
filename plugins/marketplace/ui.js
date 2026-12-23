@@ -347,7 +347,7 @@ function buildMarketplace(ctx) {
       } else {
         const toggleBtn = makeActionBtn(
           item.enabled ? '停用' : '启用',
-          item.enabled ? 'tool-btn-warn' : 'is-active',
+          item.enabled ? '' : 'is-active',
           () => { void togglePlugin(item, toggleBtn); },
         );
         foot.appendChild(toggleBtn);
