@@ -34,10 +34,11 @@
   --rule-glow-led: 0 0 6px rgba(var(--led-rgb), calc(var(--glow-strength) * 4.75));
   --hover: rgba(255,255,255,.03);
   --focus: #2E3C44;
-  /* W85 侧栏 Rail 选中徽章：内缩胶囊留白；px 值只在这里定义，规则体只走 var()。 */
+  /* W85 侧栏 Rail 选中徽章：内缩正方形留白；px 值只在这里定义，规则体只走 var()。 */
   --rail-active-radius: 0;
   --rail-active-inset-y: 5px;
   --rail-active-inset-x: 6px;
+  --rail-active-size: 40px;
   /* LED 青蓝板（提亮后对底 #07090A 对比度：--led 9.25:1 / --led-hi ≈17.6:1）：主青蓝 / 峰值白心 / 未激活暗青蓝（只做装饰线与底纹，不当文字色） */
   --led: #6CBBD8;
   --led-hi: #E6F3F8;
@@ -409,6 +410,7 @@ body {
 .nav-group-head {
   display: flex;
   align-items: center;
+  flex: none;
   gap: 6px;
   width: 100%;
   height: 25px;
@@ -473,6 +475,7 @@ body {
   position: relative;
   display: flex;
   align-items: center;
+  flex: none;
   gap: 10px;
   width: 100%;
   height: var(--nav-row-h);
@@ -2377,9 +2380,10 @@ html[data-conn="offline"] #offline-overlay:not([hidden]) .offline-btn-primary {
 .app.is-rail #brand-version { display: none; }
 .app.is-rail .side-item {
   display: flex;
+  align-items: center;
   justify-content: center;
   gap: 0;
-  padding: 0 6px;
+  padding: 0;
 }
 .app.is-rail .side-item.is-collapsed-hidden { display: flex; }
 .app.is-rail .side-title,
@@ -2388,32 +2392,37 @@ html[data-conn="offline"] #offline-overlay:not([hidden]) .offline-btn-primary {
 .app.is-rail .nav-alert-dot {
   position: absolute;
   top: 6px;
-  right: 6px;
+  right: 10px;
   margin-left: 0;
 }
 .app.is-rail .side-foot { justify-content: center; padding: 8px 6px; }
 .app.is-rail .side-foot-entry { justify-content: center; width: 100%; height: 44px; padding: 0; }
 .app.is-rail .side-foot-entry-icon svg { width: 22px; height: 22px; }
 html body .app.is-rail .side-item.is-active { background: transparent; box-shadow: none; }
-/* W85：Rail 态不用全宽游标块，改成单行内缩圆角徽章；留白由 inset 变量控制，不动行高。 */
+/* W85：Rail 态不用全宽游标块，改成居中正方形徽章，与图标与展开按钮尺寸严格一致。 */
 html .app.is-rail .side-cursor { display: none; }
 .app.is-rail .side-item.is-active::after {
   content: "";
   position: absolute;
-  top: var(--rail-active-inset-y);
-  right: var(--rail-active-inset-x);
-  bottom: var(--rail-active-inset-y);
-  left: var(--rail-active-inset-x);
+  top: 50%;
+  left: 50%;
+  width: var(--rail-active-size);
+  height: var(--rail-active-size);
+  transform: translate(-50%, -50%);
   z-index: 0;
   border-radius: var(--rail-active-radius);
   background: var(--led);
-  box-shadow: none;
+  box-shadow: var(--side-glow-idle);
   pointer-events: none;
 }
+html[data-led="off"] .app.is-rail .side-item.is-active::after { box-shadow: none; }
 .app.is-rail .side-item.is-active > svg,
-.app.is-rail .side-item.is-active > .side-title,
-.app.is-rail .side-item.is-active > .nav-alert-dot {
+.app.is-rail .side-item.is-active > .side-title {
   position: relative;
+  z-index: 1;
+}
+.app.is-rail .side-item.is-active > .nav-alert-dot {
+  position: absolute;
   z-index: 1;
 }
 .app.is-rail .help-menu { min-width: 220px; }
