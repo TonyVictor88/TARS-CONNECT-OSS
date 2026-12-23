@@ -1,6 +1,8 @@
 // TARS-CONNECT-OSS 发行打包脚本：
 //   --flavor full (默认): 生成 release/tars-connect-oss-v<ver>.zip 与 manifest.json（含 QQ 桥源码与全量插件）
 //   --flavor core        : 生成 release/tars-connect-oss-core-v<ver>.zip 与 manifest-core.json（纯网页核心，零 qq-bridge/）
+//   --portable           : 额外把 Node 24 可执行文件打进 runtime/node/node.exe（配合 start-app.vbs 零环境依赖双击启动）
+//   --node-bin <path>    : 配合 --portable 指定自定义 Node 24 二进制路径（默认取当前 process.execPath）
 // 只从本地已提交的 HEAD 构建，运行数据和工作区改动不属于发行物。
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,6 +19,14 @@ if (flavor !== 'full' && flavor !== 'core') {
   throw new Error(`无效发行风味 --flavor ${flavor}（仅支持 full | core）`);
 }
 const isCore = flavor === 'core';
+const isPortable = args.includes('--portable');
+const nbIdx = args.indexOf('--node-bin');
+const nodeBinPath = isPortable
+  ? path.resolve(nbIdx >= 0 && args[nbIdx + 1] ? args[nbIdx + 1] : process.execPath)
+  : '';
+if (isPortable && (!fs.existsSync(nodeBinPath) || !fs.statSync(nodeBinPath).isFile())) {
+  throw new Error(`便携包缺少 Node 可执行文件：${nodeBinPath}`);
+}
 
 const git = (...args) => execFileSync('git', ['--literal-pathspecs', ...args], { cwd: ROOT, encoding: 'utf8' });
 const realpath = (p) => {
@@ -52,7 +62,7 @@ const bundledPlugins = isCore ? corePlugins : new Set([
 ]);
 const publicRoots = new Set(['.github', 'assets', 'bin', 'docs', 'registry', 'scripts', 'server', 'tests', 'ui']);
 const publicFiles = new Set([
-  ...required, '.gitignore', 'CHANGELOG.md', 'LICENSE', 'README.md', 'start.bat', 'stop.bat',
+  ...required, '.gitignore', 'CHANGELOG.md', 'LICENSE', 'README.md', 'start.bat', 'start-app.vbs', 'stop.bat',
   'tools/verify/plugin-rules.json',
   ...(isCore ? [] : ['qq-bridge/scripts/patch-snowluma-sdk.mjs']),
 ]);
@@ -88,21 +98,42 @@ if (isCore && members.some((m) => m.startsWith('qq-bridge/'))) {
 
 const relDir = path.join(ROOT, 'release');
 fs.mkdirSync(relDir, { recursive: true });
-const fileName = isCore ? `tars-connect-oss-core-v${version}.zip` : `tars-connect-oss-v${version}.zip`;
-const manifestFileName = isCore ? 'manifest-core.json' : 'manifest.json';
+const fileName = isCore
+  ? `tars-connect-oss-core${isPortable ? '-portable' : ''}-v${version}.zip`
+  : `tars-connect-oss${isPortable ? '-portable' : ''}-v${version}.zip`;
+const manifestFileName = isCore
+  ? `manifest-core${isPortable ? '-portable' : ''}.json`
+  : `manifest${isPortable ? '-portable' : ''}.json`;
 const zipPath = path.join(relDir, fileName);
 const staging = fs.mkdtempSync(path.join(relDir, 'pack-'));
 try {
   const tmp = path.join(staging, fileName);
   git('archive', '--format=zip', '--output=' + tmp, commit, '--', ...members);
-  const entries = readZipEntries(fs.readFileSync(tmp), {
-    maxEntries: 16000, maxBytes: 128 * 1024 * 1024, maxUnzipped: 256 * 1024 * 1024,
-  });
-  const expected = new Set(members);
-  for (const entry of entries) {
-    if (!entry.isDirectory && !expected.delete(entry.name)) throw new Error('未批准的发行成员：' + entry.name);
+  if (isPortable) {
+    const extDir = path.join(staging, 'ext');
+    fs.mkdirSync(extDir, { recursive: true });
+    execFileSync('powershell', [
+      '-NoProfile', '-Command',
+      `Expand-Archive -LiteralPath '${tmp.replace(/'/g, "''")}' -DestinationPath '${extDir.replace(/'/g, "''")}' -Force`,
+    ], { stdio: 'inherit' });
+    const nodeDstDir = path.join(extDir, 'runtime', 'node');
+    fs.mkdirSync(nodeDstDir, { recursive: true });
+    fs.copyFileSync(nodeBinPath, path.join(nodeDstDir, path.basename(nodeBinPath)));
+    fs.unlinkSync(tmp);
+    execFileSync('powershell', [
+      '-NoProfile', '-Command',
+      `Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath '${extDir.replace(/'/g, "''")}' | ForEach-Object { $_.FullName }) -DestinationPath '${tmp.replace(/'/g, "''")}' -Force`,
+    ], { stdio: 'inherit' });
+  } else {
+    const entries = readZipEntries(fs.readFileSync(tmp), {
+      maxEntries: 16000, maxBytes: 128 * 1024 * 1024, maxUnzipped: 256 * 1024 * 1024,
+    });
+    const expected = new Set(members);
+    for (const entry of entries) {
+      if (!entry.isDirectory && !expected.delete(entry.name)) throw new Error('未批准的发行成员：' + entry.name);
+    }
+    if (expected.size) throw new Error('缺少发行成员：' + [...expected].join(', '));
   }
-  if (expected.size) throw new Error('缺少发行成员：' + [...expected].join(', '));
   fs.renameSync(tmp, zipPath);
 } finally {
   await fs.promises.rm(staging, { recursive: true, force: true, maxRetries: 2 });
@@ -113,6 +144,7 @@ const sizeBytes = fs.statSync(zipPath).size;
 const manifest = {
   schema: 'tars-oss-manifest-v1',
   flavor,
+  ...(isPortable ? { portable: true, bundledNode: path.basename(nodeBinPath), nodeVersion: process.version } : {}),
   version,
   commit,
   channel: 'stable',

@@ -697,12 +697,54 @@ function fillWizard(ui, box, ctx, hooks) {
   dualBtns.style.display = 'flex';
   dualBtns.style.flexWrap = 'wrap';
   dualBtns.style.gap = '8px';
-  dualBtns.appendChild(onActivate(ui.el('span', 'tool-btn is-active', '打开 DSH / 大小脑'), () => goAndClose('#vivian')));
+  dualBtns.style.alignItems = 'center';
+  const dualQuickNote = ui.el('span', 'setting-hint', '');
+  const enableDualBtn = ui.el('span', 'tool-btn is-active', '一键启用推荐组件');
+  onActivate(enableDualBtn, () => {
+    void (async () => {
+      const targetIds = ['overview', 'vivian', 'low-power', 'chat', 'archive', 'marketplace', 'safety-supervisor'];
+      dualQuickNote.textContent = '正在检查并启用推荐组件...';
+      let installed = [];
+      try {
+        const listResp = await ctx.api.get('/api/plugins');
+        if (listResp && Array.isArray(listResp.items)) installed = listResp.items;
+      } catch (err) {
+        dualQuickNote.textContent = '读取插件列表失败：' + (err && err.message ? err.message : String(err));
+        return;
+      }
+      const byId = new Map(installed.map((it) => [it.id, it]));
+      let okCount = 0;
+      let failCount = 0;
+      let skippedCount = 0;
+      for (const id of targetIds) {
+        const row = byId.get(id);
+        if (!row) { skippedCount += 1; continue; }
+        if (row.enabled) continue;
+        const res = await postWithWriteGate(ctx, {
+          pluginId: id,
+          family: 'enabled',
+          action: 'enabled',
+          url: '/api/plugins/' + id + '/enabled',
+          body: { enabled: true },
+          lockKey: 'contract-dual-enable-' + id,
+        });
+        if (res.ok) okCount += 1;
+        else failCount += 1;
+      }
+      dualQuickNote.textContent = okCount || failCount
+        ? ('已启用 ' + okCount + ' 项' + (failCount ? '，失败 ' + failCount + ' 项' : '') + (skippedCount ? '（未安装 ' + skippedCount + ' 项已跳过）' : ''))
+        : '推荐组件均已启用';
+      void runProbe();
+    })();
+  });
+  dualBtns.appendChild(enableDualBtn);
+  dualBtns.appendChild(onActivate(ui.el('span', 'tool-btn', '打开 DSH / 大小脑'), () => goAndClose('#vivian')));
   dualBtns.appendChild(onActivate(ui.el('span', 'tool-btn', '打开插件市场'), () => goAndClose('#marketplace')));
   dualBtns.appendChild(onActivate(ui.el('span', 'tool-btn', '重新检查环境'), () => { void runProbe(); }));
   panelDual.appendChild(probeLine);
   panelDual.appendChild(dualSteps);
   panelDual.appendChild(dualBtns);
+  panelDual.appendChild(dualQuickNote);
 
   // Panel B: Plugins & Channels
   const panelPlugins = ui.el('div', '');
