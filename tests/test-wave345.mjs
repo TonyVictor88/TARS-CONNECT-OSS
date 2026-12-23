@@ -22,7 +22,7 @@ test('Wave 3: registry index loads, filters by category/query, checks compat and
 
   const cognition = queryRegistry(reg, { category: 'cognition' });
   assert.ok(cognition.some(p => p.id === 'archive'));
-  assert.ok(cognition.some(p => p.id === 'safety-supervisor'));
+  assert.ok(cognition.some(p => p.id === 'gate'));
   assert.ok(cognition.some(p => p.id === 'marketplace'));
   assert.ok(cognition.some(p => p.id === 'contract'));
 

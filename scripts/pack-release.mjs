@@ -51,13 +51,13 @@ const required = isCore
 
 const corePlugins = new Set([
   '_shared', '_template', 'archive', 'chat', 'console', 'contract',
-  'marketplace', 'monitor', 'overview', 'plugins', 'safety-supervisor',
+  'gate', 'marketplace', 'monitor', 'overview', 'plugins',
   'settings', 'timeline',
 ]);
 const bundledPlugins = isCore ? corePlugins : new Set([
   '_shared', '_template', 'anywhere', 'archive', 'bridge', 'chat', 'console', 'contract', 'gate',
   'guardian', 'handoff', 'low-power', 'marketplace', 'monitor', 'mood', 'overview',
-  'plugins', 'safety-supervisor', 'see', 'settings', 'snowluma', 'timeline', 'tts',
+  'plugins', 'see', 'settings', 'snowluma', 'timeline', 'tts',
   'vivian', 'wd-tagger',
 ]);
 const publicRoots = new Set(['.github', 'assets', 'bin', 'docs', 'registry', 'scripts', 'server', 'tests', 'ui']);

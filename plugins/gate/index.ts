@@ -309,10 +309,21 @@ export default {
         const sup = guardActive(res);
         if (!sup) return;
         const body = await readJsonBody(req);
-        const resDec = sup.decideProposal(
-          String(body.proposalId || ''),
-          (body.decision as 'approved' | 'rejected' | 'false_positive') || 'rejected',
-        );
+        const proposalId = String(body.proposalId || body.id || '').trim();
+        const decisionMap: Record<string, 'approved' | 'rejected' | 'false_positive'> = {
+          approve: 'approved',
+          approved: 'approved',
+          reject: 'rejected',
+          rejected: 'rejected',
+          false_positive: 'false_positive',
+        };
+        const rawDecision = typeof body.decision === 'string' ? body.decision.trim().toLowerCase() : '';
+        const decision = decisionMap[rawDecision] ?? null;
+        if (!proposalId || !decision) {
+          ctx.json(res, 400, { ok: false, error: 'proposal_id_and_decision_required' });
+          return;
+        }
+        const resDec = sup.decideProposal(proposalId, decision);
         ctx.json(res, resDec.ok ? 200 : 404, resDec);
       },
       { readOnly: false, timeoutMs: 6000 },

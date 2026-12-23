@@ -89,7 +89,7 @@ const PAGE_HASH_MAP = {
   'wd-tagger': '#wd-tagger',
   tts: '#tts',
   archive: '#archive',
-  'safety-supervisor': '#safety-supervisor',
+  gate: '#gate',
   marketplace: '#marketplace',
   contract: '#help',
   mood: '#mood',

@@ -164,11 +164,17 @@ export async function runDoctor({
       try {
         const table = objectFile(file(activeRules));
         if (!table.coreActionPaths?.length || !table.coreSegments?.length) throw new Error('规则为空');
-        const { loadPlugins } = await import('../server/plugins/loader.ts');
+        const { loadPlugins, findDuplicatePluginCapabilities } = await import('../server/plugins/loader.ts');
         const { summary, runtimeError, items } = loadPlugins();
         valid = enabledPluginsReady(items) && !summary.broken && !runtimeError;
         detail = '清单数 ' + summary.total + '，启用 ' + summary.enabled + '，损坏 ' + summary.broken
           + '，启用项异常 ' + items.filter(p => p.enabled && p.status !== 'ok').length;
+        const dups = findDuplicatePluginCapabilities(items);
+        add('plugin_duplicates', false, dups.length === 0,
+          dups.length === 0
+            ? '未发现重名、重路由或同域重复插件'
+            : '发现重复插件能力：' + dups.map(d => `${d.kind}:${d.key}(${d.plugins.join(',')})`).join('；'),
+          '新增插件前请先查重，合并重叠入口后再上线');
       } catch { detail = '插件规则或加载器无法装载'; }
     }
     add('plugin_scan', true, valid, detail, '检查版本匹配的规则、清单与运行状态。扫描不会执行 register');

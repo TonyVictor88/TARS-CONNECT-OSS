@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { saveLiteConfig, readLiteConfigSummary } from '../server/routes/onboarding-api.ts';
-import { isRetiredOfficialPluginDir, RETIRED_OFFICIAL_PLUGINS } from '../server/plugins/loader.ts';
+import { isRetiredOfficialPluginDir, RETIRED_OFFICIAL_PLUGINS, findDuplicatePluginCapabilities, loadPlugins } from '../server/plugins/loader.ts';
 import { OpenAICompatRuntime } from '../server/runtime/openai-compat-runtime.ts';
 import { runSandboxedCli } from '../server/runtime/cli-subprocess-runner.ts';
 import { WorldStateBlackboard } from '../server/runtime/world-blackboard.ts';
@@ -155,21 +155,35 @@ test('MAIN-02: migrateLegacyToSave validates ALL source files before mutating ta
   assert.equal(fs.existsSync(path.join(savesRoot, 'mig')), false);
 });
 
-test('V040-02/03/12: safety-supervisor declares actions, marketplace uses import, registry matches manifests', () => {
-  const safetyManifest = JSON.parse(fs.readFileSync(new URL('../plugins/safety-supervisor/manifest.json', import.meta.url), 'utf8'));
-  const actionIds = new Set((safetyManifest.actions || []).map((a) => a.id));
-  assert.ok(actionIds.has('policy') && actionIds.has('proposal') && actionIds.has('rollback'));
+test('V040-02/03/12: gate unifies safety-supervisor, marketplace uses import, registry matches manifests, zero duplicate plugins', () => {
+  const gateManifest = JSON.parse(fs.readFileSync(new URL('../plugins/gate/manifest.json', import.meta.url), 'utf8'));
+  const gateRoutes = new Set((gateManifest.routes || []).map((r) => `${r.method} ${r.path}`));
+  assert.ok(gateRoutes.has('POST /api/safety-supervisor/proposal-decision'));
+  assert.ok(gateRoutes.has('POST /api/safety-supervisor/rollback'));
+  assert.equal(fs.existsSync(new URL('../plugins/safety-supervisor', import.meta.url)), false);
+  assert.ok(RETIRED_OFFICIAL_PLUGINS['safety-supervisor']);
 
   const marketUi = fs.readFileSync(new URL('../plugins/marketplace/ui.js', import.meta.url), 'utf8');
   assert.match(marketUi, /action:\s*'import'/);
 
   const reg = JSON.parse(fs.readFileSync(new URL('../registry/index.json', import.meta.url), 'utf8'));
-  for (const id of ['bridge', 'see', 'archive', 'mood', 'tts']) {
+  for (const id of ['bridge', 'see', 'archive', 'mood', 'tts', 'gate']) {
     const entry = reg.plugins.find((p) => p.id === id);
+    assert.ok(entry, `registry missing ${id}`);
     const man = JSON.parse(fs.readFileSync(new URL(`../plugins/${id}/manifest.json`, import.meta.url), 'utf8'));
     assert.equal(entry.version, man.version, `${id} version mismatch`);
     assert.deepEqual([...entry.permissions].sort(), [...man.permissions].sort(), `${id} permissions mismatch`);
   }
+
+  // 插件查重门禁：拦截重名、重路由与同域重复插件（如过去的 safety-supervisor ↔ gate）。
+  const dups = findDuplicatePluginCapabilities([
+    { id: 'gate', name: '安全与动作闸', routes: [{ method: 'GET', path: '/api/safety-supervisor/status' }] },
+    { id: 'safety-supervisor', name: '安全中心', routes: [{ method: 'GET', path: '/api/safety/status' }] },
+  ]);
+  assert.ok(dups.some((d) => d.kind === 'domain' && d.key === 'safety'));
+
+  const repoDups = findDuplicatePluginCapabilities(loadPlugins().items);
+  assert.deepEqual(repoDups, [], `发现重复插件能力: ${JSON.stringify(repoDups)}`);
 });
 
 test('N01/N02/N07/V041-02: reject stays rejected, URL path case kept, missing slot snapshot throws, onboarding version is 1.1.0', async (t) => {

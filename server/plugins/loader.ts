@@ -881,7 +881,13 @@ function finalizeStatus(records: PluginRecord[]): void {
 /* 已退役的官方旧插件（仅当 ID + 版本 + 全部文件 SHA-256 严格一致时退出导航） */
 /* ------------------------------------------------------------------ */
 
-export const RETIRED_OFFICIAL_PLUGINS: Readonly<Record<string, { version: string; files: Readonly<Record<string, string>> }>> = {
+export interface RetiredOfficialPluginSpec {
+  version: string;
+  files: Readonly<Record<string, string>>;
+  variants?: ReadonlyArray<{ version: string; files: Readonly<Record<string, string>> }>;
+}
+
+export const RETIRED_OFFICIAL_PLUGINS: Readonly<Record<string, RetiredOfficialPluginSpec>> = {
   onboarding: {
     version: '1.1.0',
     files: {
@@ -898,28 +904,127 @@ export const RETIRED_OFFICIAL_PLUGINS: Readonly<Record<string, { version: string
       'ui.js': '83ca003c7deec0aacc642607467d2221308e94b41554243ee962062935f61e84',
     },
   },
+  'safety-supervisor': {
+    version: '1.0.0',
+    files: {
+      'index.ts': 'd55b010c3d07a01a18717a752b6ce264a890cf9c7c9209bbc96c3b9be532d5e8',
+      'manifest.json': '142463dade34fe01a3bef020ed039b4d928cd87df24c5c02ead05ba1c74349ec',
+      'ui.js': 'c314ee70c93ac50cd133fb20796544d90ebf4adf6116743b663190771586b80b',
+    },
+    variants: [
+      {
+        // v0.4.0 official
+        version: '1.0.0',
+        files: {
+          'index.ts': 'fb2d2b10961413a9815fd297d249bb8eca5b0b892c3dd8772e36c6a3506e12d2',
+          'manifest.json': 'e6c0f3ffa093125179b835a95b2c9d4e5c8544e6c488cb9d2c69f28cdb294795',
+          'ui.js': 'ea88e81953cdd48fffddfb861fba9c9231cac921a54f70c22372af3ca9c97e84',
+        },
+      },
+      {
+        // v0.4.1 official
+        version: '1.0.0',
+        files: {
+          'index.ts': 'fb2d2b10961413a9815fd297d249bb8eca5b0b892c3dd8772e36c6a3506e12d2',
+          'manifest.json': 'e6c0f3ffa093125179b835a95b2c9d4e5c8544e6c488cb9d2c69f28cdb294795',
+          'ui.js': 'c314ee70c93ac50cd133fb20796544d90ebf4adf6116743b663190771586b80b',
+        },
+      },
+    ],
+  },
 };
+
+function matchesRetiredVariant(dirPath: string, dirName: string, variant: { version: string; files: Readonly<Record<string, string>> }): boolean {
+  const entries = readdirSync(dirPath, { withFileTypes: true }).map((d) => d.name).sort();
+  const expected = Object.keys(variant.files).sort();
+  if (entries.length !== expected.length || entries.some((n, i) => n !== expected[i])) return false;
+  for (const name of expected) {
+    const full = join(dirPath, name);
+    if (!lstatSync(full).isFile()) return false;
+    const raw = readFileSync(full);
+    const rawSha = createHash('sha256').update(raw).digest('hex');
+    const lfSha = createHash('sha256').update(Buffer.from(raw.toString('utf8').replace(/\r\n/g, '\n'), 'utf8')).digest('hex');
+    if (rawSha !== variant.files[name] && lfSha !== variant.files[name]) return false;
+  }
+  const manifest = JSON.parse(readFileSync(join(dirPath, 'manifest.json'), 'utf8')) as { id?: unknown; version?: unknown };
+  return manifest.id === dirName && manifest.version === variant.version;
+}
 
 export function isRetiredOfficialPluginDir(dirPath: string, dirName: string): boolean {
   const spec = RETIRED_OFFICIAL_PLUGINS[dirName];
   if (!spec) return false;
   try {
-    const entries = readdirSync(dirPath, { withFileTypes: true }).map((d) => d.name).sort();
-    const expected = Object.keys(spec.files).sort();
-    if (entries.length !== expected.length || entries.some((n, i) => n !== expected[i])) return false;
-    for (const name of expected) {
-      const full = join(dirPath, name);
-      if (!lstatSync(full).isFile()) return false;
-      const raw = readFileSync(full);
-      const rawSha = createHash('sha256').update(raw).digest('hex');
-      const lfSha = createHash('sha256').update(Buffer.from(raw.toString('utf8').replace(/\r\n/g, '\n'), 'utf8')).digest('hex');
-      if (rawSha !== spec.files[name] && lfSha !== spec.files[name]) return false;
-    }
-    const manifest = JSON.parse(readFileSync(join(dirPath, 'manifest.json'), 'utf8')) as { id?: unknown; version?: unknown };
-    return manifest.id === dirName && manifest.version === spec.version;
+    const candidates = [{ version: spec.version, files: spec.files }, ...(spec.variants ?? [])];
+    return candidates.some((variant) => matchesRetiredVariant(dirPath, dirName, variant));
   } catch {
     return false;
   }
+}
+
+export interface PluginDuplicateIssue {
+  kind: 'name' | 'route' | 'domain';
+  key: string;
+  plugins: string[];
+}
+
+function normalizePluginLabel(name: string): string {
+  return String(name ?? '').trim().toLowerCase().replace(/[\s·\-_()（）]/g, '');
+}
+
+function normalizeApiDomain(routePath: string): string {
+  const m = /^\/api\/([a-z0-9-]+)/i.exec(String(routePath ?? '').trim());
+  if (!m) return '';
+  return m[1].toLowerCase().replace(/-(?:supervisor|manager|panel|center|view|ui)$/, '');
+}
+
+/**
+ * 纯查重函数：检查多个插件之间是否存在重复显示名、重复 API 路由或重叠的业务域前缀。
+ * 新增/审核插件时强制运行，防止再出现 safety-supervisor ↔ gate 或 saves ↔ archive 这类重复页。
+ */
+export function findDuplicatePluginCapabilities(records: ReadonlyArray<{
+  id: string;
+  name?: string;
+  routes?: ReadonlyArray<{ method?: string; path?: string }>;
+}>): PluginDuplicateIssue[] {
+  const issues: PluginDuplicateIssue[] = [];
+  const byName = new Map<string, Set<string>>();
+  const byRoute = new Map<string, Set<string>>();
+  const byDomain = new Map<string, Set<string>>();
+
+  for (const rec of records) {
+    if (!rec || !rec.id) continue;
+    const normName = normalizePluginLabel(rec.name ?? '');
+    if (normName) {
+      if (!byName.has(normName)) byName.set(normName, new Set());
+      byName.get(normName)!.add(rec.id);
+    }
+    for (const r of rec.routes ?? []) {
+      const p = String(r?.path ?? '').trim();
+      const method = String(r?.method ?? 'GET').toUpperCase();
+      if (!p) continue;
+      const routeKey = `${method} ${p}`;
+      if (!byRoute.has(routeKey)) byRoute.set(routeKey, new Set());
+      byRoute.get(routeKey)!.add(rec.id);
+
+      const dom = normalizeApiDomain(p);
+      // plugins / services / mirror 是多插件共用的通用基础设施前缀（例如 monitor 与 snowluma 各镜像不同端口）。
+      if (dom && dom !== 'plugins' && dom !== 'services' && dom !== 'mirror') {
+        if (!byDomain.has(dom)) byDomain.set(dom, new Set());
+        byDomain.get(dom)!.add(rec.id);
+      }
+    }
+  }
+
+  for (const [key, set] of byName) {
+    if (set.size > 1) issues.push({ kind: 'name', key, plugins: [...set].sort() });
+  }
+  for (const [key, set] of byRoute) {
+    if (set.size > 1) issues.push({ kind: 'route', key, plugins: [...set].sort() });
+  }
+  for (const [key, set] of byDomain) {
+    if (set.size > 1) issues.push({ kind: 'domain', key, plugins: [...set].sort() });
+  }
+  return issues;
 }
 
 /* ------------------------------------------------------------------ */

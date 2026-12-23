@@ -702,7 +702,7 @@ function fillWizard(ui, box, ctx, hooks) {
   const enableDualBtn = ui.el('span', 'tool-btn is-active', '一键启用推荐组件');
   onActivate(enableDualBtn, () => {
     void (async () => {
-      const targetIds = ['overview', 'vivian', 'low-power', 'chat', 'archive', 'marketplace', 'safety-supervisor'];
+      const targetIds = ['overview', 'vivian', 'low-power', 'chat', 'archive', 'marketplace', 'gate'];
       dualQuickNote.textContent = '正在检查并启用推荐组件...';
       let installed = [];
       try {

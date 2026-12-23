@@ -109,15 +109,15 @@
       "description": "整合历史批次备份与 .tars-save 四层存档槽、BM25 / 可选 ONNX 检索及 S/L 快照回滚。"
     },
     {
-      "id": "safety-supervisor",
-      "name": "安全中心",
+      "id": "gate",
+      "name": "安全与动作闸",
       "category": "cognition",
-      "version": "1.0.0",
+      "version": "2.0.0",
       "tier": 1,
       "core": true,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
-      "permissions": ["api:register:get", "api:register:post", "ui:render"],
-      "description": "安全监工状态、审计事件、记忆检疫提案与回滚控制。"
+      "permissions": ["api:register:get", "legacy:proxy:get", "ui:render", "api:register:post"],
+      "description": "统一安全与动作闸面板（已并入原安全中心）：动作开关、一键全封、四态熔断、审计事件、记忆检疫与回滚。"
     },
     {
       "id": "marketplace",
