@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readLiteConfigSummary, saveLiteConfig } from '../plugins/onboarding/index.ts';
+import { readLiteConfigSummary, saveLiteConfig } from '../server/routes/onboarding-api.ts';
 import { packOfficialPlugins } from '../scripts/pack-plugins.mjs';
 import { sha256File } from '../scripts/updater.mjs';
 

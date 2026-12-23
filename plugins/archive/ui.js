@@ -799,6 +799,9 @@ export default {
       (sw, label) => toggleFeature(ctx, state, sw, label),
     );
 
+    const saveSec = buildTarsSaveSection(ui, ctx);
+    root.appendChild(saveSec);
+
     state.lastSig = sigOf(r, items);
     return root;
   },
@@ -1043,4 +1046,189 @@ async function toggleFeature(ctx, state, sw, label) {
     label.textContent = '错误：' + (res.error || 'feature_disabled');
     sw.setAttribute('aria-checked', String(prev));
   }
+}
+
+/* ---------- .tars-save 四层记忆与存档槽（合并原独立 saves 插件） ---------- */
+function saveToolBtn(ui, label, onClick) {
+  const btn = ui.el('span', 'tool-btn', label);
+  btn.setAttribute('role', 'button');
+  btn.tabIndex = 0;
+  btn.addEventListener('click', onClick);
+  btn.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onClick();
+    }
+  });
+  return btn;
+}
+
+async function savePostJson(url, body) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  return res.json();
+}
+
+function buildTarsSaveSection(ui, ctx) {
+  const box = ui.el('div', 'block');
+  box.style.marginTop = '14px';
+  box.style.padding = '12px';
+  box.appendChild(ui.el('div', 'block-head', '.tars-save 四层记忆与存档槽（换脑不失忆 · S/L 快照）'));
+
+  const row1 = ui.el('div', '');
+  row1.style.display = 'flex';
+  row1.style.flexWrap = 'wrap';
+  row1.style.gap = '8px';
+  row1.style.alignItems = 'center';
+  row1.style.marginTop = '8px';
+
+  const slotSelect = ui.el('select', 'tars-input');
+  const slotIdInput = ui.el('input', 'tars-input');
+  slotIdInput.placeholder = '新槽位 ID (小写)';
+  const agentInput = ui.el('input', 'tars-input');
+  agentInput.placeholder = '伙伴名称';
+  const note = ui.el('span', 'muted', '加载中…');
+
+  const row2 = ui.el('div', '');
+  row2.style.display = 'flex';
+  row2.style.flexWrap = 'wrap';
+  row2.style.gap = '8px';
+  row2.style.alignItems = 'center';
+  row2.style.marginTop = '8px';
+  const memInput = ui.el('input', 'tars-input');
+  memInput.placeholder = '输入记忆内容或搜索词…';
+  memInput.style.minWidth = '240px';
+  const memList = ui.el('div', '');
+  memList.style.marginTop = '8px';
+  memList.style.display = 'flex';
+  memList.style.flexDirection = 'column';
+  memList.style.gap = '4px';
+
+  const snapList = ui.el('div', '');
+  snapList.style.marginTop = '8px';
+  snapList.style.display = 'flex';
+  snapList.style.flexDirection = 'column';
+  snapList.style.gap = '6px';
+
+  let activeSlot = 'default';
+
+  const loadSnapshots = async () => {
+    try {
+      const targetSlot = slotSelect.value || activeSlot;
+      if (!targetSlot) return;
+      const data = await ctx.api.get('/api/saves/snapshots?slotId=' + encodeURIComponent(targetSlot));
+      snapList.replaceChildren();
+      const items = data && Array.isArray(data.snapshots) ? data.snapshots : [];
+      if (!items.length) {
+        snapList.appendChild(ui.el('div', 'muted', '暂无 .tars-save 快照'));
+        return;
+      }
+      for (const s of items.slice(0, 12)) {
+        const sr = ui.el('div', '');
+        sr.style.display = 'flex';
+        sr.style.gap = '8px';
+        sr.style.alignItems = 'center';
+        sr.appendChild(ui.el('span', 'muted', s.snapshotId + ' · ' + (s.label || 'manual')));
+        sr.appendChild(saveToolBtn(ui, '读档回滚 (L)', () => {
+          void (async () => {
+            try {
+              const res = await savePostJson('/api/saves/restore', { slotId: targetSlot, snapshotId: s.snapshotId });
+              note.textContent = res && res.ok ? '已回滚至 ' + s.snapshotId : ((res && res.error) || '回滚失败');
+              await loadSnapshots();
+            } catch (err) {
+              note.textContent = '回滚异常：' + (err && err.message ? err.message : String(err));
+            }
+          })();
+        }));
+        snapList.appendChild(sr);
+      }
+    } catch (err) {
+      note.textContent = '快照读取失败：' + (err && err.message ? err.message : String(err));
+    }
+  };
+
+  const loadSlots = async () => {
+    try {
+      const data = await ctx.api.get('/api/saves/slots');
+      if (!data || data.ok === false) {
+        note.textContent = (data && data.error) || '读取槽位失败';
+        return;
+      }
+      activeSlot = data.activeSlotId || 'default';
+      slotSelect.replaceChildren();
+      const slots = Array.isArray(data.slots) ? data.slots : [];
+      for (const s of slots) {
+        const opt = Object.assign(ui.el('option', '', s.slotId + ' · ' + s.agentName + (s.slotId === activeSlot ? ' [当前]' : '')), { value: s.slotId });
+        if (s.slotId === activeSlot) opt.selected = true;
+        slotSelect.appendChild(opt);
+      }
+      note.textContent = slots.length ? ('当前槽位：' + activeSlot) : '暂无 .tars-save 存档槽，可在此新建';
+      await loadSnapshots();
+    } catch (err) {
+      note.textContent = '加载失败：' + (err && err.message ? err.message : String(err));
+    }
+  };
+
+  row1.appendChild(slotSelect);
+  row1.appendChild(saveToolBtn(ui, '设为当前', () => {
+    if (!slotSelect.value) return;
+    void savePostJson('/api/saves/active', { slotId: slotSelect.value }).then((res) => {
+      note.textContent = res && res.ok ? '已切换至 ' + slotSelect.value : ((res && res.error) || '切换失败');
+      return loadSlots();
+    }).catch((err) => { note.textContent = '切换异常：' + (err && err.message ? err.message : String(err)); });
+  }));
+  row1.appendChild(slotIdInput);
+  row1.appendChild(agentInput);
+  row1.appendChild(saveToolBtn(ui, '新建槽位', () => {
+    const slotId = (slotIdInput.value || '').trim();
+    const agentName = (agentInput.value || '').trim() || 'AI 伙伴';
+    if (!slotId) { note.textContent = '请输入新槽位 ID'; return; }
+    void savePostJson('/api/saves/slots', { slotId, agentName }).then((res) => {
+      note.textContent = res && res.ok ? '已新建 ' + slotId : ((res && res.error) || '创建失败');
+      slotIdInput.value = '';
+      return loadSlots();
+    }).catch((err) => { note.textContent = '创建异常：' + (err && err.message ? err.message : String(err)); });
+  }));
+  row1.appendChild(note);
+
+  row2.appendChild(memInput);
+  row2.appendChild(saveToolBtn(ui, '记住', () => {
+    const content = (memInput.value || '').trim();
+    if (!content) return;
+    void savePostJson('/api/saves/remember', { slotId: slotSelect.value || activeSlot, scope: 'public', content }).then((res) => {
+      note.textContent = res && res.ok ? '已写入记忆' : ((res && res.error) || '写入失败');
+      memInput.value = '';
+    }).catch((err) => { note.textContent = '写入异常：' + (err && err.message ? err.message : String(err)); });
+  }));
+  row2.appendChild(saveToolBtn(ui, '检索', () => {
+    const query = (memInput.value || '').trim();
+    void savePostJson('/api/saves/search', { slotId: slotSelect.value || activeSlot, query, topK: 8 }).then((res) => {
+      memList.replaceChildren();
+      const hits = res && Array.isArray(res.hits) ? res.hits : [];
+      if (!hits.length) {
+        memList.appendChild(ui.el('div', 'muted', '无命中'));
+        return;
+      }
+      for (const h of hits) {
+        memList.appendChild(ui.el('div', 'muted', '[' + (res.mode || 'bm25') + ' ' + Number(h.score || 0).toFixed(2) + '] ' + (h.entry && h.entry.content)));
+      }
+    }).catch((err) => { note.textContent = '检索异常：' + (err && err.message ? err.message : String(err)); });
+  }));
+  row2.appendChild(saveToolBtn(ui, '新建快照 (S)', () => {
+    void savePostJson('/api/saves/snapshots', { slotId: slotSelect.value || activeSlot, label: 'manual' }).then((res) => {
+      note.textContent = res && res.ok ? '已保存快照' : ((res && res.error) || '快照失败');
+      return loadSnapshots();
+    }).catch((err) => { note.textContent = '快照异常：' + (err && err.message ? err.message : String(err)); });
+  }));
+
+  slotSelect.addEventListener('change', () => { void loadSnapshots(); });
+  box.appendChild(row1);
+  box.appendChild(row2);
+  box.appendChild(memList);
+  box.appendChild(snapList);
+  void loadSlots();
+  return box;
 }

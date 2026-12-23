@@ -98,15 +98,15 @@
       "description": "语音合成服务管理与显存让位控制。"
     },
     {
-      "id": "saves",
-      "name": "记忆与存档（.tars-save）",
+      "id": "archive",
+      "name": "存档与记忆（.tars-save）",
       "category": "cognition",
       "version": "1.0.0",
       "tier": 1,
       "core": true,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
-      "description": "四层存档槽管理、纯 BM25 / ONNX 混合检索、检疫审批与 S/L 快照回滚。"
+      "description": "整合历史批次备份与 .tars-save 四层存档槽、BM25 / 可选 ONNX 检索及 S/L 快照回滚。"
     },
     {
       "id": "safety-supervisor",
@@ -128,18 +128,18 @@
       "core": true,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "ui:render"],
-      "description": "五大分类官方插件注册表浏览、兼容检查与权限透明展示。"
+      "description": "五大分类官方插件注册表浏览、兼容徽章、一键启停与本地插件 ZIP 校验安装。"
     },
     {
-      "id": "onboarding",
-      "name": "首次启动向导",
+      "id": "contract",
+      "name": "引导与设置",
       "category": "cognition",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "tier": 1,
       "core": true,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "ui:render"],
-      "description": "4 步硬件与 CLI 体检向导，推荐运行风味并引导建槽或开聊。"
+      "description": "内置 4 步首次启动向导（可随时重开）、契约参考与全局设置。"
     },
     {
       "id": "mood",

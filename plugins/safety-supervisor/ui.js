@@ -2,6 +2,7 @@
 
 // SPDX-License-Identifier: MIT
 // safety-supervisor UI panel (dark OLED industrial style, W214/W38 compliant).
+// Implements TARS plugin UI contract: async render(ctx) -> Element, update(ctx, host).
 // Zero innerHTML, zero bare hex colors, zero empty catch blocks.
 
 import { postWithWriteGate } from '../_shared/write-client.js';
@@ -13,21 +14,24 @@ function el(tag, className, text) {
   return node;
 }
 
-function buildPanel(ctx, host) {
-  const wrap = el('div', 'safety-panel');
+function buildPanel(ctx) {
+  const wrap = el('div', 'safety-panel blocks');
   wrap.style.display = 'flex';
   wrap.style.flexDirection = 'column';
   wrap.style.gap = '12px';
 
-  const summaryCard = el('div', 'card');
-  summaryCard.appendChild(el('div', 'card-title', '安全监工状态'));
+  const summaryCard = el('div', 'block');
+  summaryCard.style.padding = '12px';
+  summaryCard.appendChild(el('div', 'block-head', '安全监工状态'));
   const summaryBody = el('div', 'muted', '加载中…');
+  summaryBody.style.marginTop = '6px';
   summaryCard.appendChild(summaryBody);
 
   const toolbar = el('div', '');
   toolbar.style.display = 'flex';
   toolbar.style.gap = '8px';
-  toolbar.style.marginTop = '8px';
+  toolbar.style.marginTop = '10px';
+  toolbar.style.alignItems = 'center';
   const refreshBtn = el('button', 'btn-mini', '刷新');
   const toggleBtn = el('button', 'btn-mini', '切换开关');
   const statusNote = el('span', 'muted', '');
@@ -36,26 +40,29 @@ function buildPanel(ctx, host) {
   toolbar.appendChild(statusNote);
   summaryCard.appendChild(toolbar);
 
-  const propCard = el('div', 'card');
-  propCard.appendChild(el('div', 'card-title', '记忆检疫与清理提案'));
+  const propCard = el('div', 'block');
+  propCard.style.padding = '12px';
+  propCard.appendChild(el('div', 'block-head', '记忆检疫与清理提案'));
   const propList = el('div', '');
   propList.style.display = 'flex';
   propList.style.flexDirection = 'column';
   propList.style.gap = '8px';
+  propList.style.marginTop = '6px';
   propCard.appendChild(propList);
 
-  const evtCard = el('div', 'card');
-  evtCard.appendChild(el('div', 'card-title', '近期审计事件'));
+  const evtCard = el('div', 'block');
+  evtCard.style.padding = '12px';
+  evtCard.appendChild(el('div', 'block-head', '近期审计事件'));
   const evtList = el('div', '');
   evtList.style.display = 'flex';
   evtList.style.flexDirection = 'column';
   evtList.style.gap = '4px';
+  evtList.style.marginTop = '6px';
   evtCard.appendChild(evtList);
 
   wrap.appendChild(summaryCard);
   wrap.appendChild(propCard);
   wrap.appendChild(evtCard);
-  host.replaceChildren(wrap);
 
   let currentEnabled = true;
 
@@ -71,7 +78,7 @@ function buildPanel(ctx, host) {
       busyText: '处理中…',
     });
     statusNote.textContent = res.ok ? '已处理提案' : (res.error || '处理失败');
-    await refresh();
+    await refresh(ctx);
   };
 
   const renderProposals = (items) => {
@@ -115,16 +122,17 @@ function buildPanel(ctx, host) {
     }
   };
 
-  const refresh = async () => {
-    if (!ctx || !ctx.api || typeof ctx.api.get !== 'function') {
+  const refresh = async (activeCtx) => {
+    const c = activeCtx || ctx;
+    if (!c || !c.api || typeof c.api.get !== 'function') {
       summaryBody.textContent = '接口通道未就绪';
       return;
     }
     try {
       const [st, props, evts] = await Promise.all([
-        ctx.api.get('/api/safety/status'),
-        ctx.api.get('/api/safety/proposals'),
-        ctx.api.get('/api/safety/events?limit=20'),
+        c.api.get('/api/safety/status'),
+        c.api.get('/api/safety/proposals'),
+        c.api.get('/api/safety/events?limit=20'),
       ]);
       if (st && st.ok !== false) {
         currentEnabled = Boolean(st.policy && st.policy.enabled);
@@ -141,7 +149,7 @@ function buildPanel(ctx, host) {
     }
   };
 
-  refreshBtn.addEventListener('click', () => { void refresh(); });
+  refreshBtn.addEventListener('click', () => { void refresh(ctx); });
   toggleBtn.addEventListener('click', async () => {
     const res = await postWithWriteGate(ctx, {
       pluginId: 'safety-supervisor',
@@ -154,26 +162,22 @@ function buildPanel(ctx, host) {
       busyText: '切换中…',
     });
     statusNote.textContent = res.ok ? '策略已更新' : (res.error || '更新失败');
-    await refresh();
+    await refresh(ctx);
   });
 
-  void refresh();
-  return { refresh };
+  const inst = { refresh };
+  wrap.__safetyInst = inst;
+  return { wrap, inst };
 }
 
-const INSTANCES = new WeakMap();
-
 export default {
-  render(ctx, host) {
-    const inst = buildPanel(ctx, host);
-    INSTANCES.set(host, inst);
+  async render(ctx) {
+    const { wrap, inst } = buildPanel(ctx);
+    await inst.refresh(ctx);
+    return wrap;
   },
-  update(ctx, host) {
-    const inst = INSTANCES.get(host);
-    if (inst) {
-      void inst.refresh();
-    } else {
-      INSTANCES.set(host, buildPanel(ctx, host));
-    }
+  async update(ctx, host) {
+    const inst = host && host.__safetyInst;
+    if (inst) await inst.refresh(ctx);
   },
 };

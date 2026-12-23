@@ -29,8 +29,8 @@ const required = [
 ];
 const bundledPlugins = new Set([
   '_shared', '_template', 'anywhere', 'archive', 'bridge', 'chat', 'console', 'contract', 'gate',
-  'guardian', 'handoff', 'low-power', 'marketplace', 'monitor', 'mood', 'onboarding', 'overview',
-  'plugins', 'safety-supervisor', 'saves', 'see', 'settings', 'snowluma', 'timeline', 'tts',
+  'guardian', 'handoff', 'low-power', 'marketplace', 'monitor', 'mood', 'overview',
+  'plugins', 'safety-supervisor', 'see', 'settings', 'snowluma', 'timeline', 'tts',
   'vivian', 'wd-tagger',
 ]);
 const publicRoots = new Set(['.github', 'assets', 'bin', 'docs', 'registry', 'scripts', 'server', 'tests', 'ui']);

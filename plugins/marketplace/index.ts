@@ -6,7 +6,7 @@ import { checkEntryCompatibility, loadRegistry, queryRegistry } from '../../serv
 export const pageMeta = {
   title: '插件市场',
   sub: '五大分类注册表 · 兼容与权限透明审查',
-  icon: 'grid',
+  icon: 'puzzle',
   stage: 'now',
   featureIds: [],
 };

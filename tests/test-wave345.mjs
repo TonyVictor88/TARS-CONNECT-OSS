@@ -12,7 +12,7 @@ import { parseNdjsonLines, runSandboxedCli } from '../server/runtime/cli-subproc
 import { GeminiCliRuntime } from '../server/runtime/gemini-cli-runtime.ts';
 import { createMcpMemoryDispatcher } from '../server/runtime/mcp-memory-server.ts';
 import { TarsSaveBus } from '../server/memory/tars-save.ts';
-import { probeOnboardingEnv } from '../plugins/onboarding/index.ts';
+import { probeOnboardingEnv } from '../server/routes/onboarding-api.ts';
 
 test('Wave 3: registry index loads, filters by category/query, checks compat and SHA-256', () => {
   const reg = loadRegistry();
@@ -21,9 +21,10 @@ test('Wave 3: registry index loads, filters by category/query, checks compat and
   assert.ok(reg.plugins.length >= 10);
 
   const cognition = queryRegistry(reg, { category: 'cognition' });
-  assert.ok(cognition.some(p => p.id === 'saves'));
+  assert.ok(cognition.some(p => p.id === 'archive'));
   assert.ok(cognition.some(p => p.id === 'safety-supervisor'));
   assert.ok(cognition.some(p => p.id === 'marketplace'));
+  assert.ok(cognition.some(p => p.id === 'contract'));
 
   const tts = reg.plugins.find(p => p.id === 'tts');
   assert.equal(checkEntryCompatibility(tts, { platform: 'win32', nodeMajor: 24, gpuVramMb: 2048 }).compatible, false);

@@ -1,34 +1,26 @@
 // SPDX-License-Identifier: MIT
-// Read/write backend for the 4-step onboarding wizard:
-// environment probe + safe Lite chat config writer (never echoes apiKey back on GET).
+// Core onboarding API mounted under /api/onboarding/* (used by the merged wizard inside contract).
+// Never echoes apiKey back on GET.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { join, dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 export const LITE_CONFIG_FILE = join(REPO_ROOT, 'user-data', 'lite-chat.json');
 
-export const pageMeta = {
-  title: '首次向导',
-  sub: '4 步环境体检 · Lite 直连配置 · 建档与一键启用插件',
-  icon: 'compass',
-  stage: 'now',
-  featureIds: [],
-};
-
-type Ctx = {
-  addRoute: (
-    method: 'GET' | 'POST',
-    path: string,
-    handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>,
-    opts?: { readOnly?: boolean },
-  ) => void;
-  json: (res: ServerResponse, status: number, body: unknown) => void;
-};
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body, null, 2);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+    'cache-control': 'no-cache',
+  });
+  res.end(payload);
+}
 
 function hasCommand(name: string): boolean {
   try {
@@ -112,38 +104,54 @@ export function saveLiteConfig(input: Record<string, unknown>, filePath = LITE_C
   return readLiteConfigSummary(filePath);
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown> | null> {
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += buf.length;
-    if (size > 64 * 1024) throw new Error('body_too_large');
-    chunks.push(buf);
+  try {
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
+      if (size > 64 * 1024) {
+        req.resume();
+        return null;
+      }
+      chunks.push(buf);
+    }
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
   }
-  const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid_json');
-  return parsed as Record<string, unknown>;
 }
 
-export default {
-  register(ctx: Ctx) {
-    ctx.addRoute('GET', '/api/onboarding/probe', (_req, res) => {
-      ctx.json(res, 200, probeOnboardingEnv());
-    }, { readOnly: true });
-
-    ctx.addRoute('GET', '/api/onboarding/lite-config', (_req, res) => {
-      ctx.json(res, 200, { ok: true, ...readLiteConfigSummary() });
-    }, { readOnly: true });
-
-    ctx.addRoute('POST', '/api/onboarding/lite-config', async (req, res) => {
-      try {
-        const body = await readJson(req);
-        const summary = saveLiteConfig(body);
-        ctx.json(res, 200, { ok: true, ...summary });
-      } catch (err) {
-        ctx.json(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+export function createOnboardingApiHandler(options?: { liteConfigFile?: string }) {
+  const liteFile = options?.liteConfigFile ?? LITE_CONFIG_FILE;
+  return async function handleOnboardingApi(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<boolean> {
+    if (!pathname.startsWith('/api/onboarding/')) return false;
+    if (req.method === 'GET' && pathname === '/api/onboarding/probe') {
+      sendJson(res, 200, probeOnboardingEnv());
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/onboarding/lite-config') {
+      sendJson(res, 200, { ok: true, ...readLiteConfigSummary(liteFile) });
+      return true;
+    }
+    if (req.method === 'POST' && pathname === '/api/onboarding/lite-config') {
+      const body = await readJsonBody(req);
+      if (!body) {
+        sendJson(res, 400, { ok: false, error: 'invalid_json_object' });
+        return true;
       }
-    }, { readOnly: false });
-  },
-};
+      try {
+        sendJson(res, 200, { ok: true, ...saveLiteConfig(body, liteFile) });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return true;
+    }
+    sendJson(res, 404, { ok: false, error: 'onboarding_route_not_found' });
+    return true;
+  };
+}

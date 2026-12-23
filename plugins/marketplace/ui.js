@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 // Dark OLED plugin marketplace: browse categories, check compatibility & permissions,
 // toggle installed plugins via write gate, and install plugin ZIP packages with SHA-256 display.
+// Implements TARS plugin UI contract: async render(ctx) -> Element, update(ctx, host).
 // Zero innerHTML, zero bare hex, zero empty catch blocks.
 
 import { postWithWriteGate } from '../_shared/write-client.js';
@@ -29,13 +30,14 @@ async function sha256Hex(bytes) {
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function buildMarketplace(ctx, host) {
-  const wrap = el('div', 'market-panel');
+function buildMarketplace(ctx) {
+  const wrap = el('div', 'market-panel blocks');
   wrap.style.display = 'flex';
   wrap.style.flexDirection = 'column';
   wrap.style.gap = '12px';
 
-  const bar = el('div', 'card');
+  const bar = el('div', 'block');
+  bar.style.padding = '12px';
   bar.style.display = 'flex';
   bar.style.flexWrap = 'wrap';
   bar.style.gap = '8px';
@@ -71,7 +73,6 @@ function buildMarketplace(ctx, host) {
 
   wrap.appendChild(bar);
   wrap.appendChild(list);
-  host.replaceChildren(wrap);
 
   let categoriesLoaded = false;
 
@@ -89,7 +90,7 @@ function buildMarketplace(ctx, host) {
     });
     if (res.ok) {
       note.textContent = item.id + (nextEnabled ? ' 已启用' : ' 已停用');
-      await load();
+      await load(ctx);
     } else {
       note.textContent = res.error || (item.id + ' 切换失败');
     }
@@ -118,7 +119,7 @@ function buildMarketplace(ctx, host) {
       if (res.ok) {
         const installedId = res.data && res.data.id ? res.data.id : file.name;
         note.textContent = '安装成功：' + installedId + (digest ? ' · sha256:' + digest.slice(0, 12) : '');
-        await load();
+        await load(ctx);
       } else {
         note.textContent = '安装失败：' + (res.error || 'unknown');
       }
@@ -127,8 +128,9 @@ function buildMarketplace(ctx, host) {
     }
   });
 
-  const load = async () => {
-    if (!ctx || !ctx.api || typeof ctx.api.get !== 'function') {
+  const load = async (activeCtx) => {
+    const c = activeCtx || ctx;
+    if (!c || !c.api || typeof c.api.get !== 'function') {
       note.textContent = '接口通道未就绪';
       return;
     }
@@ -136,31 +138,31 @@ function buildMarketplace(ctx, host) {
       const cat = catSelect.value || 'all';
       const q = (search.value || '').trim();
       const url = '/api/marketplace/index?category=' + encodeURIComponent(cat) + '&q=' + encodeURIComponent(q);
-      const data = await ctx.api.get(url);
+      const data = await c.api.get(url);
       if (!data || data.ok === false) {
         note.textContent = (data && data.error) || '读取注册表失败';
         return;
       }
       if (!categoriesLoaded && Array.isArray(data.categories)) {
         categoriesLoaded = true;
-        for (const c of data.categories) {
-          catSelect.appendChild(Object.assign(el('option', '', c.name), { value: c.id }));
+        for (const catItem of data.categories) {
+          catSelect.appendChild(Object.assign(el('option', '', catItem.name), { value: catItem.id }));
         }
       }
       const items = Array.isArray(data.items) ? data.items : [];
       note.textContent = '共 ' + items.length + ' 项 · 更新于 ' + (data.updatedAt || '-');
       list.replaceChildren();
       for (const item of items) {
-        const card = el('div', 'card');
+        const card = el('div', 'block');
+        card.style.padding = '12px';
         card.style.display = 'flex';
         card.style.flexDirection = 'column';
         card.style.gap = '6px';
-        const head = el('div', '', item.name + '  [Tier ' + item.tier + ']');
+        card.appendChild(el('div', 'block-head', item.name + '  [Tier ' + item.tier + ']'));
         const badges = [];
         badges.push(item.installed ? (item.enabled ? '已启用' : '已安装') : '未安装');
         if (item.core) badges.push('核心');
         if (item.compat && !item.compat.compatible) badges.push('不兼容');
-        card.appendChild(head);
         card.appendChild(el('div', 'muted', item.id + ' · ' + item.category + ' · ' + badges.join(' / ')));
         card.appendChild(el('div', '', item.description || ''));
         card.appendChild(el('div', 'muted', '权限: ' + ((item.permissions || []).join(', ') || '无')));
@@ -188,22 +190,23 @@ function buildMarketplace(ctx, host) {
     }
   };
 
-  refreshBtn.addEventListener('click', () => { void load(); });
-  catSelect.addEventListener('change', () => { void load(); });
-  search.addEventListener('input', () => { void load(); });
-  void load();
-  return { load };
+  refreshBtn.addEventListener('click', () => { void load(ctx); });
+  catSelect.addEventListener('change', () => { void load(ctx); });
+  search.addEventListener('input', () => { void load(ctx); });
+
+  const inst = { load };
+  wrap.__marketInst = inst;
+  return { wrap, inst };
 }
 
-const INSTANCES = new WeakMap();
-
 export default {
-  render(ctx, host) {
-    INSTANCES.set(host, buildMarketplace(ctx, host));
+  async render(ctx) {
+    const { wrap, inst } = buildMarketplace(ctx);
+    await inst.load(ctx);
+    return wrap;
   },
-  update(ctx, host) {
-    const inst = INSTANCES.get(host);
-    if (inst) void inst.load();
-    else INSTANCES.set(host, buildMarketplace(ctx, host));
+  async update(ctx, host) {
+    const inst = host && host.__marketInst;
+    if (inst) await inst.load(ctx);
   },
 };

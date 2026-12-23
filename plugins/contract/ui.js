@@ -513,6 +513,7 @@ function makeBlock(ui, title) {
 /* ---- 折叠页栏（accordion）：六节标题行可点，role=button + aria-expanded + aria-controls，键盘可达 ---- */
 
 const SECTIONS = [
+  { id: 'wizard', title: '首次启动向导' },
   { id: 'quick', title: '快速开始' },
   { id: 'gate', title: '路由与写门' },
   { id: 'schema', title: '契约参考' },
@@ -520,6 +521,242 @@ const SECTIONS = [
   { id: 'install', title: '打包与安装' },
   { id: 'settings', title: '设置' },
 ];
+
+const ONBOARD_DONE_KEY = 'tars.onboarding.done';
+
+function isOnboardingDone() {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(ONBOARD_DONE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setOnboardingDone(done) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (done) localStorage.setItem(ONBOARD_DONE_KEY, '1');
+    else localStorage.removeItem(ONBOARD_DONE_KEY);
+  } catch { /* ignore storage restrictions */ }
+}
+
+async function wizardPostJson(url, body) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  return res.json();
+}
+
+function fillWizard(ui, box, ctx) {
+  const wrap = ui.el('div', '');
+  wrap.style.display = 'flex';
+  wrap.style.flexDirection = 'column';
+  wrap.style.gap = '10px';
+
+  const makeStep = (title) => {
+    const s = ui.el('div', '');
+    s.style.border = '1px solid var(--line)';
+    s.style.padding = '10px';
+    s.appendChild(ui.el('div', '', title));
+    return s;
+  };
+
+  const s1 = makeStep('1. 环境与 CLI 自动体检');
+  const probeBody = ui.el('div', 'muted', '体检中…');
+  probeBody.style.marginTop = '4px';
+  const reprobeBtn = ui.el('button', 'btn-mini', '重新体检');
+  reprobeBtn.style.marginTop = '6px';
+  s1.appendChild(probeBody);
+  s1.appendChild(reprobeBtn);
+
+  const s2 = makeStep('2. 推荐运行风味与 Lite 直连配置');
+  const flavorBody = ui.el('div', 'muted', '等待体检结果…');
+  flavorBody.style.marginTop = '4px';
+  const cfgRow = ui.el('div', '');
+  cfgRow.style.display = 'flex';
+  cfgRow.style.flexWrap = 'wrap';
+  cfgRow.style.gap = '8px';
+  cfgRow.style.marginTop = '6px';
+  const baseUrlInput = ui.el('input', 'tars-input');
+  baseUrlInput.placeholder = 'OpenAI 兼容 baseUrl';
+  baseUrlInput.style.minWidth = '220px';
+  const modelInput = ui.el('input', 'tars-input');
+  modelInput.placeholder = '模型名';
+  const apiKeyInput = ui.el('input', 'tars-input');
+  apiKeyInput.type = 'password';
+  apiKeyInput.placeholder = 'API Key（本地可留空）';
+  const saveCfgBtn = ui.el('button', 'btn-mini', '保存 Lite 配置');
+  const cfgNote = ui.el('span', 'muted', '');
+  cfgRow.appendChild(baseUrlInput);
+  cfgRow.appendChild(modelInput);
+  cfgRow.appendChild(apiKeyInput);
+  cfgRow.appendChild(saveCfgBtn);
+  cfgRow.appendChild(cfgNote);
+  s2.appendChild(flavorBody);
+  s2.appendChild(cfgRow);
+
+  const s3 = makeStep('3. 创建并激活 .tars-save 存档槽');
+  const slotRow = ui.el('div', '');
+  slotRow.style.display = 'flex';
+  slotRow.style.flexWrap = 'wrap';
+  slotRow.style.gap = '8px';
+  slotRow.style.marginTop = '6px';
+  const slotInput = ui.el('input', 'tars-input');
+  slotInput.value = 'default';
+  const agentInput = ui.el('input', 'tars-input');
+  agentInput.value = 'AI 伙伴';
+  const createSlotBtn = ui.el('button', 'btn-mini', '创建并激活');
+  const slotNote = ui.el('span', 'muted', '');
+  slotRow.appendChild(slotInput);
+  slotRow.appendChild(agentInput);
+  slotRow.appendChild(createSlotBtn);
+  slotRow.appendChild(slotNote);
+  s3.appendChild(slotRow);
+
+  const s4 = makeStep('4. 勾选启用插件');
+  const pluginBox = ui.el('div', '');
+  pluginBox.style.display = 'grid';
+  pluginBox.style.gridTemplateColumns = 'repeat(auto-fill, minmax(220px, 1fr))';
+  pluginBox.style.gap = '6px';
+  pluginBox.style.marginTop = '6px';
+  const applyRow = ui.el('div', '');
+  applyRow.style.display = 'flex';
+  applyRow.style.gap = '8px';
+  applyRow.style.marginTop = '8px';
+  applyRow.style.alignItems = 'center';
+  const applyBtn = ui.el('button', 'btn-mini', '应用勾选');
+  const doneBtn = ui.el('button', 'btn-mini', isOnboardingDone() ? '恢复首次自动展开' : '完成向导（下次不再自动展开）');
+  const applyNote = ui.el('span', 'muted', '');
+  applyRow.appendChild(applyBtn);
+  applyRow.appendChild(doneBtn);
+  applyRow.appendChild(applyNote);
+  s4.appendChild(pluginBox);
+  s4.appendChild(applyRow);
+
+  wrap.appendChild(s1);
+  wrap.appendChild(s2);
+  wrap.appendChild(s3);
+  wrap.appendChild(s4);
+  box.appendChild(wrap);
+
+  const FLAVOR_LABELS = {
+    'local-api': '本地推理 API（检测到 Ollama / OpenAI 兼容服务）',
+    'external-cli': 'Tier 2 外部 CLI 沙箱（检测到本地已安装 CLI）',
+    'lite-cloud-api': 'Lite 零桥直连模式（任意 OpenAI 兼容云端 API）',
+  };
+
+  let checkboxes = [];
+
+  const runProbe = async () => {
+    try {
+      const [r, lc, mk] = await Promise.all([
+        ctx.api.get('/api/onboarding/probe'),
+        ctx.api.get('/api/onboarding/lite-config'),
+        ctx.api.get('/api/marketplace/index').catch(() => null),
+      ]);
+      if (r && r.ok !== false) {
+        const c = r.clis || {};
+        const found = Object.keys(c).filter((k) => c[k]);
+        probeBody.textContent = '系统: ' + r.platform + '/' + r.arch
+          + ' · Node: ' + r.nodeVersion
+          + ' · 内存: ' + r.totalMemGb + ' GB'
+          + ' · CPU: ' + r.cpus + ' 核'
+          + ' · 已检测工具: ' + (found.length ? found.join(', ') : '无');
+        flavorBody.textContent = '推荐：' + (FLAVOR_LABELS[r.recommendedFlavor] || r.recommendedFlavor);
+      }
+      if (lc && lc.ok !== false) {
+        baseUrlInput.value = lc.baseUrl || '';
+        modelInput.value = lc.model || '';
+        agentInput.value = lc.agentName || 'AI 伙伴';
+        slotInput.value = lc.saveSlot || 'default';
+        cfgNote.textContent = lc.configured ? ('已配置' + (lc.hasApiKey ? '（含密钥）' : '')) : '未配置';
+      }
+      if (mk && Array.isArray(mk.items)) {
+        pluginBox.replaceChildren();
+        checkboxes = [];
+        for (const item of mk.items) {
+          if (!item.installed || item.id === 'plugins') continue;
+          const label = ui.el('label', '');
+          label.style.display = 'flex';
+          label.style.gap = '6px';
+          label.style.alignItems = 'center';
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = Boolean(item.enabled);
+          label.appendChild(cb);
+          label.appendChild(ui.el('span', '', item.name + ' (' + item.id + ')'));
+          pluginBox.appendChild(label);
+          checkboxes.push({ id: item.id, initial: Boolean(item.enabled), cb });
+        }
+      }
+    } catch (err) {
+      probeBody.textContent = '体检异常：' + (err && err.message ? err.message : String(err));
+    }
+  };
+
+  saveCfgBtn.addEventListener('click', () => {
+    void wizardPostJson('/api/onboarding/lite-config', {
+      baseUrl: baseUrlInput.value.trim(),
+      model: modelInput.value.trim(),
+      apiKey: apiKeyInput.value.trim(),
+      agentName: agentInput.value.trim() || 'AI 伙伴',
+      saveSlot: slotInput.value.trim() || 'default',
+    }).then((res) => {
+      apiKeyInput.value = '';
+      cfgNote.textContent = res && res.ok ? '已保存（不回显密钥）' : ((res && res.error) || '保存失败');
+    }).catch((err) => { cfgNote.textContent = '保存异常：' + (err && err.message ? err.message : String(err)); });
+  });
+
+  createSlotBtn.addEventListener('click', () => {
+    const slotId = slotInput.value.trim() || 'default';
+    const agentName = agentInput.value.trim() || 'AI 伙伴';
+    void (async () => {
+      try {
+        const created = await wizardPostJson('/api/saves/slots', { slotId, agentName });
+        const active = await wizardPostJson('/api/saves/active', { slotId });
+        slotNote.textContent = active && active.ok
+          ? ('已激活槽位 ' + slotId + (created && created.ok ? '（新建）' : '（复用既有）'))
+          : ((active && active.error) || '激活失败');
+      } catch (err) {
+        slotNote.textContent = '建槽异常：' + (err && err.message ? err.message : String(err));
+      }
+    })();
+  });
+
+  applyBtn.addEventListener('click', () => {
+    void (async () => {
+      const changed = checkboxes.filter((x) => x.cb.checked !== x.initial);
+      if (!changed.length) { applyNote.textContent = '没有改动'; return; }
+      let okCount = 0;
+      let failCount = 0;
+      for (const item of changed) {
+        const res = await postWithWriteGate(ctx, {
+          pluginId: item.id,
+          family: 'enabled',
+          action: 'enabled',
+          url: '/api/plugins/' + item.id + '/enabled',
+          body: { enabled: item.cb.checked },
+          lockKey: 'contract-onboard-' + item.id,
+        });
+        if (res.ok) { item.initial = item.cb.checked; okCount += 1; }
+        else { failCount += 1; }
+      }
+      applyNote.textContent = '已应用：成功 ' + okCount + ' 项，失败 ' + failCount + ' 项';
+    })();
+  });
+
+  doneBtn.addEventListener('click', () => {
+    const nextDone = !isOnboardingDone();
+    setOnboardingDone(nextDone);
+    doneBtn.textContent = nextDone ? '恢复首次自动展开' : '完成向导（下次不再自动展开）';
+    applyNote.textContent = nextDone ? '已标记向导完成，后续可随时在「引导与设置」中再次打开' : '已恢复首次打开时自动展开';
+  });
+
+  reprobeBtn.addEventListener('click', () => { void runProbe(); });
+  return { runProbe };
+}
 
 let currentAccordion = null;
 
@@ -874,8 +1111,15 @@ export default {
     /* ⑤ 设置：共用 _shared 单实现面板（与 #settings 薄壳同一份） */
     state.settingsHandle = await renderSettingsPanel(ctx, state.refs.settingsBox);
 
-    /* 深链展开：#help/<name>，默认快速开始 */
-    openSection(sectionFromHash() || 'quick');
+    /* 0 首次启动向导：合入引导与设置，首次打开默认展开，后续可随时点击重开 */
+    const wizardSec = currentAccordion && currentAccordion.sections && currentAccordion.sections.wizard;
+    if (wizardSec && wizardSec.body) {
+      const wiz = fillWizard(ui, wizardSec.body, ctx);
+      void wiz.runProbe();
+    }
+
+    /* 深链展开：#help/<name>；首次未完成向导时默认展开 wizard，完成后默认 quick */
+    openSection(sectionFromHash() || (isOnboardingDone() ? 'quick' : 'wizard'));
 
     return root;
   },
