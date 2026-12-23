@@ -73,11 +73,12 @@ function cmdExists(name) {
 
 const consoleFiles = [
   'server/index.ts', 'server/config.ts', 'server/instance.ts', 'scripts/stop-console.mjs', 'server/plugins/loader.ts', 'server/plugins/runtime.ts',
-  'plugins/gate/manifest.json', 'qq-bridge/src/action-gate.js', 'ui/index.html',
-  'qq-bridge/config.example.json', 'user-data/persona/instructions.example.md',
+  'server/core/action-gate-constants.ts', 'plugins/contract/manifest.json', 'ui/index.html',
+  'user-data/persona/instructions.example.md',
 ];
 const bridgeFiles = [
   'qq-bridge/package.json', 'qq-bridge/src/bridge.js', 'qq-bridge/src/whalelife-adapter.mjs',
+  'qq-bridge/src/action-gate.js', 'qq-bridge/config.example.json',
   'qq-bridge/scripts/patch-snowluma-sdk.mjs',
   'qq-bridge/src/core/document-store.mjs',
 ];
