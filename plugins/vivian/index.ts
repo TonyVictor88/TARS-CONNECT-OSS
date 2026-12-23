@@ -1505,6 +1505,7 @@ export default {
         cwd: vivianRoot,
         env: buildEnv({}),
         logFile: outLog,
+        breakawayFromJob: true,
       });
       const pid = typeof child.pid === 'number' ? child.pid : null;
       if (pid !== null) writeJsonFile(pidFile, { pid, startedAt: new Date().toISOString(), source: 'managed' });

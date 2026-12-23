@@ -431,6 +431,8 @@ export type HiddenSpawnOptions = {
   logFile?: string;
   /** 默认 true（任务 A 规格）；遇 PT-511 互斥坑时可传 false 覆盖。 */
   detached?: boolean;
+  /** Spawn via WMI Win32_Process.Create to escape parent Windows Job Objects (falls back to WScript.Shell.Run). */
+  breakawayFromJob?: boolean;
 };
 
 /**
@@ -499,6 +501,8 @@ export type HiddenWrapOptions = {
   /** stdout/stderr 追加到此日志文件；不给则 bat 内不做重定向。 */
   logFile?: string;
   detached?: boolean;
+  /** Spawn via WMI Win32_Process.Create to escape parent Windows Job Objects (falls back to WScript.Shell.Run). */
+  breakawayFromJob?: boolean;
 };
 
 /**
@@ -549,13 +553,31 @@ export function spawnHiddenWrap(
   }
   const cmdLine = `cmd /s /c "${inner}"`;
 
+  const escCmd = cmdLine.replace(/"/g, '""');
+  const escCwd = opts.cwd ? opts.cwd.replace(/"/g, '""') : '';
   const vbsLines = [
     'Option Explicit',
     'Dim sh',
     'Set sh = CreateObject("WScript.Shell")',
   ];
-  if (opts.cwd) vbsLines.push(`sh.CurrentDirectory = "${opts.cwd.replace(/"/g, '""')}"`);
-  vbsLines.push(`sh.Run "${cmdLine.replace(/"/g, '""')}", 0, False`);
+  if (opts.cwd) vbsLines.push(`sh.CurrentDirectory = "${escCwd}"`);
+  if (opts.breakawayFromJob) {
+    vbsLines.push(
+      'On Error Resume Next',
+      'Dim wmi, si, wmiPid, wmiRc',
+      'Set wmi = GetObject("winmgmts:\\\\.\\root\\cimv2:Win32_Process")',
+      'Set si = GetObject("winmgmts:\\\\.\\root\\cimv2:Win32_ProcessStartup").SpawnInstance_',
+      'si.ShowWindow = 0',
+      `wmiRc = wmi.Create("${escCmd}", ${opts.cwd ? `"${escCwd}"` : 'Null'}, si, wmiPid)`,
+      'If Err.Number <> 0 Or wmiRc <> 0 Then',
+      '  Err.Clear',
+      '  On Error GoTo 0',
+      `  sh.Run "${escCmd}", 0, False`,
+      'End If',
+    );
+  } else {
+    vbsLines.push(`sh.Run "${escCmd}", 0, False`);
+  }
   writeFileSync(vbsPath, vbsLines.join('\r\n') + '\r\n', 'utf8');
 
   return spawnHidden(WSCRIPT_EXE, ['//B', '//Nologo', vbsPath], {
