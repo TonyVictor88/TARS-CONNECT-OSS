@@ -11,7 +11,7 @@ function fixture(t) {
   t.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
   const root = path.join(tmp, '中文 应用');
   for (const f of ['package.json', 'server/data/local/runtime-paths.ts', 'server/data/local/paths.ts',
-    'server/config.ts', 'server/routes/gate.ts', 'qq-bridge/src/action-gate.js']) {
+    'server/config.ts', 'server/routes/gate.ts', 'server/core/action-gate-constants.ts']) {
     fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
     fs.copyFileSync(path.resolve(import.meta.dirname, '..', f), path.join(root, f));
   }
@@ -36,6 +36,7 @@ test('TARS-003 module root is independent of cwd and archive overrides', async t
 test('TARS-003 actual server/config export routes gate writes to this copy only', async t => {
   const { root, load } = fixture(t);
   const file = path.join(root, 'qq-bridge/config.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   const cfg = JSON.parse(fs.readFileSync(new URL('../qq-bridge/config.example.json', import.meta.url)));
   fs.writeFileSync(file, JSON.stringify(cfg));
   const hooks = registerHooks({ resolve(spec, ctx, next) {

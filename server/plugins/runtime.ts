@@ -1545,7 +1545,9 @@ export function ensureRegisteredState(records: PluginRecord[]): AutoRegisterRepo
     if (rec.status === 'broken') continue;
     if (Object.prototype.hasOwnProperty.call(pluginsObj, rec.id)) continue;
     const manifest = rec.manifest;
-    const defaultEnabled = !(isPlainObject(manifest) && manifest.defaultEnabled === false);
+    const defaultEnabled = isPlainObject(manifest) && typeof manifest.defaultEnabled === 'boolean'
+      ? manifest.defaultEnabled
+      : false;
     pluginsObj[rec.id] = { enabled: defaultEnabled, updatedAt: new Date().toISOString() };
     report.added.push({ id: rec.id, enabled: defaultEnabled });
     changed = true;

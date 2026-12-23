@@ -34,7 +34,7 @@ import {
 import { handleSettingsGet, handleSettingsPost } from './routes/settings.ts';
 import { handleGatePost } from './routes/gate.ts';
 import { handleGuardianAdopt } from './routes/guardian.ts';
-import { isGuardianActive } from '../plugins/guardian/index.ts';
+import { isPluginRuntimeFlagActive } from './core/plugin-runtime-flags.ts';
 import { handleBridgeRestart, handleBridgeHide, handleBridgeService, handleBridgeOrchestrator } from './routes/bridge-ops.ts';
 import { createMemoryApiHandler } from './routes/memory-api.ts';
 import { createSavesApiHandler } from './routes/saves-api.ts';
@@ -779,7 +779,7 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
         res.end(JSON.stringify({ ok: false, error: 'method_not_allowed', allow: 'POST' }, null, 2));
         return;
       }
-      if (!isGuardianActive()) {
+      if (!isPluginRuntimeFlagActive('guardian')) {
         sendJson(res, 403, { ok: false, error: 'plugin_disabled', pluginId: 'guardian' });
         return;
       }
@@ -1103,7 +1103,7 @@ process.on('unhandledRejection', (reason) => {
 async function boot(): Promise<void> {
   try {
     const migration = await migrateDefaults(DEFAULT_TRUE_IDS);
-    if (migration.preservedDisabled.length) {
+    if (migration.preservedDisabled?.length) {
       console.log(`[features] 保留原有关闭设置 ${migration.preservedDisabled.join(', ')}，如需启用请在控制台复核`);
     }
     const loaded = loadPlugins();

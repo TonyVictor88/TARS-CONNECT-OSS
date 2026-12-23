@@ -37,7 +37,7 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { TARS_CONNECT_ROOT } from '../data/local/paths.ts';
 // 价目表真源与桥共用一份（qq-bridge/src/model-prices.js），不在此处另抄一份单价
-import { DEFAULT_PRICE_TABLE, ratesAt, costOfBuckets } from '../../qq-bridge/src/model-prices.js';
+import { DEFAULT_PRICE_TABLE, ratesAt, costOfBuckets } from '../core/model-prices.ts';
 
 /** 桥 3100 本机回环基址（出站边界只此一处）。 */
 const BRIDGE_BASE = 'http://127.0.0.1:3100';

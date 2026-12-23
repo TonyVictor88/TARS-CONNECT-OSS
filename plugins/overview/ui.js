@@ -490,6 +490,247 @@ function buildDshEntry(ui, services) {
   return box;
 }
 
+/* ---------- A 精密读数（KPI + 刻度条 + 延迟读数） & C 现场操作（消息链路节点） ---------- */
+
+const CHAIN_DEFS = [
+  { id: 'snowluma', label: 'SnowLuma', match: (s) => s.id === 'snowluma' || /snowluma/i.test(s.label || '') },
+  { id: 'qq-bridge', label: 'QQ 桥', match: (s) => s.id === 'qq-bridge' || (s.id === 'bridge') || (/bridge|qq\s*桥/i.test((s.id || '') + ' ' + (s.label || '')) && !/dsh/i.test(s.id || '')) },
+  { id: 'dsh-web', label: 'DSH 主脑', match: (s) => s.id === 'dsh-web' || (/dsh/i.test((s.id || '') + ' ' + (s.label || '')) && !/tts|voice|语音/i.test((s.id || '') + ' ' + (s.label || ''))) },
+  { id: 'tts', label: '语音合成', match: (s) => s.id === 'tts' || /breeze|tts/i.test((s.id || '') + ' ' + (s.label || '')) },
+];
+
+function toneClassOf(state) {
+  if (state === 'err' || state === 'down') return 'state-down';
+  if (state === 'warn' || state === 'degraded') return 'state-degraded';
+  return 'state-ok';
+}
+
+function strokeVarOf(svcState) {
+  if (svcState === 'down') return 'var(--bad)';
+  if (svcState === 'degraded') return 'var(--warn)';
+  if (svcState === 'ok') return 'var(--led)';
+  return 'var(--fg-3)';
+}
+
+function pad2(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '—';
+  return v < 10 && v >= 0 ? '0' + v : String(v);
+}
+
+function buildPrecisionDeck(ui, state, summary, services, plSum) {
+  const deck = ui.el('div', 'ov-precision-deck');
+  deck.style.display = 'grid';
+  deck.style.gridTemplateColumns = 'repeat(auto-fit, minmax(240px, 1fr))';
+  deck.style.gap = '20px';
+  deck.style.alignItems = 'stretch';
+
+  const makeCounterCard = (label) => {
+    const card = ui.el('div', 'kpi-card');
+    card.style.justifyContent = 'space-between';
+    card.style.gap = '10px';
+    const lbl = ui.el('div', 'kpi-label', label);
+    const numWrap = ui.el('div', 'kpi-num');
+    numWrap.style.display = 'flex';
+    numWrap.style.alignItems = 'baseline';
+    numWrap.style.gap = '6px';
+    const big = ui.el('span', '', '—');
+    const den = ui.el('span', '', '/ —');
+    den.style.fontSize = '0.45em';
+    den.style.color = 'var(--fg-3)';
+    den.style.textShadow = 'none';
+    numWrap.appendChild(big);
+    numWrap.appendChild(den);
+    const meterSlot = ui.el('div', '');
+    card.appendChild(lbl);
+    card.appendChild(numWrap);
+    card.appendChild(meterSlot);
+    return { card, big, den, meterSlot };
+  };
+
+  const svcCard = makeCounterCard('服务正常');
+  const plCard = makeCounterCard('插件启用');
+
+  const latCard = ui.el('div', 'kpi-card');
+  latCard.style.justifyContent = 'space-between';
+  latCard.style.gap = '10px';
+  latCard.appendChild(ui.el('div', 'kpi-label', '响应延迟'));
+  const latRows = ui.el('div', 'readout');
+  latCard.appendChild(latRows);
+
+  deck.appendChild(svcCard.card);
+  deck.appendChild(plCard.card);
+  deck.appendChild(latCard);
+
+  state.precision = { svcCard, plCard, latRows };
+  updatePrecisionDeck(ui, state, summary, services, plSum);
+  return deck;
+}
+
+function updatePrecisionDeck(ui, state, summary, services, plSum) {
+  const p = state.precision;
+  if (!p) return;
+  const hSev = healthSeverity(services, summary);
+  p.svcCard.card.className = 'kpi-card ' + toneClassOf(hSev.state);
+  p.svcCard.big.textContent = pad2(summary.ok || 0);
+  p.svcCard.den.textContent = '/ ' + pad2(summary.total || 0);
+  if (state.meters.health && state.meters.health.row && state.meters.health.row.parentElement === p.svcCard.meterSlot) {
+    applyMeter(state.meters.health, ratioPct(summary.ok || 0, summary.total || 0), summary.ok || 0, summary.total || 0, state.meters.health.unit, hSev.state, hSev.reason);
+  } else {
+    state.meters.health = buildMeter(ui, {
+      label: '健康', pct: ratioPct(summary.ok || 0, summary.total || 0),
+      num: summary.ok || 0, den: summary.total || 0, tone: hSev.state, reason: hSev.reason,
+    });
+    state.meters.health.row.style.flexWrap = 'wrap';
+    if (state.meters.health.row.firstElementChild) {
+      state.meters.health.row.firstElementChild.style.whiteSpace = 'nowrap';
+      state.meters.health.row.firstElementChild.style.flex = '0 0 auto';
+    }
+    p.svcCard.meterSlot.replaceChildren(state.meters.health.row);
+  }
+
+  if (plSum && plSum.total != null) {
+    const pBroken = plSum.broken || 0;
+    const pSev = severityOf(plSum.total, pBroken, 0);
+    const pReason = pBroken > 0 ? 'broken ' + pBroken : '';
+    p.plCard.card.className = 'kpi-card ' + toneClassOf(pSev.state);
+    p.plCard.big.textContent = pad2(plSum.enabled || 0);
+    p.plCard.den.textContent = '/ ' + pad2(plSum.total || 0);
+    if (state.meters.plugin && state.meters.plugin.row && state.meters.plugin.row.parentElement === p.plCard.meterSlot) {
+      applyMeter(state.meters.plugin, ratioPct(plSum.enabled || 0, plSum.total), plSum.enabled || 0, plSum.total, state.meters.plugin.unit, pSev.state, pReason);
+    } else {
+      state.meters.plugin = buildMeter(ui, {
+        label: '启用', pct: ratioPct(plSum.enabled || 0, plSum.total),
+        num: plSum.enabled || 0, den: plSum.total, tone: pSev.state, reason: pReason,
+      });
+      state.meters.plugin.row.style.flexWrap = 'wrap';
+      if (state.meters.plugin.row.firstElementChild) {
+        state.meters.plugin.row.firstElementChild.style.whiteSpace = 'nowrap';
+        state.meters.plugin.row.firstElementChild.style.flex = '0 0 auto';
+      }
+      p.plCard.meterSlot.replaceChildren(state.meters.plugin.row);
+    }
+  } else {
+    p.plCard.big.textContent = '—';
+    p.plCard.den.textContent = '/ —';
+  }
+
+  const responding = orderedSvc(services).filter((s) => s && s.latencyMs != null && Number.isFinite(Number(s.latencyMs)));
+  p.latRows.replaceChildren();
+  if (responding.length) {
+    const picks = responding.slice(0, 3);
+    picks.forEach((s) => {
+      const row = ui.el('div', 'readout-row');
+      const name = String(s.label || s.id).replace(/（.*?）/g, '').trim();
+      row.appendChild(ui.el('span', 'ro-name', name));
+      row.appendChild(ui.el('span', 'ro-lat', Math.round(Number(s.latencyMs)) + ' ms'));
+      p.latRows.appendChild(row);
+    });
+  } else {
+    const row = ui.el('div', 'readout-row');
+    row.appendChild(ui.el('span', 'ro-name', '状态'));
+    row.appendChild(ui.el('span', 'ro-lat', '—'));
+    p.latRows.appendChild(row);
+  }
+}
+
+function resolveChainNodes(services) {
+  return CHAIN_DEFS.map((def, idx) => {
+    const svc = services.find((s) => s && def.match(s)) || null;
+    return {
+      key: def.id,
+      step: '0' + (idx + 1),
+      label: (svc && (svc.label || svc.id)) || def.label,
+      svc,
+      state: svc ? (svc.state || 'unknown') : 'missing',
+    };
+  });
+}
+
+function renderChainTopology(ui, state, services) {
+  const host = state.chainBox;
+  if (!host) return;
+  const nodes = resolveChainNodes(services);
+  if (!state.selectedChainKey || !nodes.some((n) => n.key === state.selectedChainKey)) {
+    const broken = nodes.find((n) => n.state === 'down' || n.state === 'degraded');
+    state.selectedChainKey = (broken || nodes[0]).key;
+  }
+
+  const layout = ui.el('div', '');
+  layout.style.display = 'grid';
+  layout.style.gridTemplateColumns = 'minmax(0, 1.8fr) minmax(220px, 1fr)';
+  layout.style.gap = '16px';
+  layout.style.alignItems = 'start';
+
+  const flow = ui.el('div', '');
+  flow.style.display = 'flex';
+  flow.style.alignItems = 'center';
+  flow.style.gap = '8px';
+  flow.style.flexWrap = 'wrap';
+
+  nodes.forEach((n, idx) => {
+    if (idx > 0) {
+      const arrow = ui.el('span', 'block-sub', '→');
+      arrow.style.color = strokeVarOf(n.state);
+      flow.appendChild(arrow);
+    }
+    const card = ui.el('div', 'tool-btn');
+    if (n.key === state.selectedChainKey) card.classList.add('is-active');
+    card.setAttribute('role', 'button');
+    card.tabIndex = 0;
+    card.style.height = 'auto';
+    card.style.padding = '8px 12px';
+    card.style.display = 'flex';
+    card.style.flexDirection = 'column';
+    card.style.alignItems = 'flex-start';
+    card.style.gap = '4px';
+    card.style.minWidth = '118px';
+    const top = ui.el('div', '');
+    top.style.display = 'flex';
+    top.style.alignItems = 'center';
+    top.style.gap = '6px';
+    const led = ui.el('span', 'led ' + stateClass(n.svc ? n.svc.state : 'down'));
+    top.appendChild(led);
+    top.appendChild(ui.el('span', '', n.label));
+    const sub = ui.el('span', '', n.step + ' · ' + (n.svc ? stateText(n.svc.state) : '未接入'));
+    sub.style.fontSize = '11px';
+    sub.style.opacity = '0.8';
+    card.appendChild(top);
+    card.appendChild(sub);
+    const pick = () => {
+      state.selectedChainKey = n.key;
+      renderChainTopology(ui, state, state.lastServices || services);
+    };
+    card.addEventListener('click', pick);
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); }
+    });
+    flow.appendChild(card);
+  });
+
+  const sel = nodes.find((n) => n.key === state.selectedChainKey) || nodes[0];
+  const detail = ui.el('div', 'readout');
+  const rows = [
+    ['节点', sel.label],
+    ['状态', sel.svc ? stateText(sel.svc.state) : '未接入'],
+    ['地址', sel.svc ? serviceAddress(sel.svc) : '—'],
+    ['延迟', sel.svc ? serviceLatency(sel.svc) : '—'],
+    ['详情', (sel.svc && sel.svc.detail) || '—'],
+  ];
+  rows.forEach(([k, v]) => {
+    const r = ui.el('div', 'readout-row');
+    r.appendChild(ui.el('span', 'ro-name', k));
+    const val = ui.el('span', 'ro-addr', String(v));
+    val.title = String(v);
+    r.appendChild(val);
+    detail.appendChild(r);
+  });
+
+  layout.appendChild(flow);
+  layout.appendChild(detail);
+  host.replaceChildren(layout);
+}
+
 function buildKpis(ui, summary) {
   return [
     ui.kpiCard(summary.ok, '正常', 'state-ok'),
@@ -790,37 +1031,20 @@ export default {
       ctx.setSub('全局状态 · ' + summary.total + ' 项服务');
     }
 
-    /* 块 1：服务概览（KPI + 两条占比刻度） */
-    const overviewBlock = makeBlock(ui, root, '服务概览');
-    state.kpiBox = ui.el('div', 'kpi-row');
-    buildKpis(ui, summary).forEach((card) => state.kpiBox.appendChild(card));
-    overviewBlock.body.appendChild(state.kpiBox);
-
-    state.meterBox = ui.el('div', 'meter-box');
+    /* 块 1：精密读数总览（A 方案排版：服务正常 + 插件启用 + 响应延迟折线，严格沿用既有发光色令牌） */
     const services = Array.isArray(ov.services) ? ov.services : [];
     const pl = ctx.data && ctx.data.plugins;
     const plSum = pl && pl.summary;
-    /* 健康比颜色只看常驻（healthSeverity），首帧与 update 同一函数；按需/外部停着不判色。 */
-    const hSev = healthSeverity(services, summary);
-    const hState = hSev.state;
-    const hReason = hSev.reason;
-    const pBroken = plSum ? (plSum.broken || 0) : 0;
-    const pSev = severityOf(plSum ? plSum.total : 0, pBroken, 0);
-    const pState = pSev.state;
-    const pReason = pBroken > 0 ? 'broken ' + pBroken : '';
-    if (plSum && plSum.total != null) {
-      state.meters.plugin = buildMeter(ui, {
-        label: '插件启用比', pct: ratioPct(plSum.enabled || 0, plSum.total),
-        num: plSum.enabled || 0, den: plSum.total, tone: pState, reason: pReason,
-      });
-      state.meterBox.appendChild(state.meters.plugin.row);
-    }
-    state.meters.health = buildMeter(ui, {
-      label: '服务健康比', pct: ratioPct(summary.ok || 0, summary.total || 0),
-      num: summary.ok || 0, den: summary.total || 0, tone: hState, reason: hReason,
-    });
-    state.meterBox.appendChild(state.meters.health.row);
-    overviewBlock.body.appendChild(state.meterBox);
+    state.lastServices = services;
+    const overviewBlock = makeBlock(ui, root, '运行总览');
+    overviewBlock.body.appendChild(buildPrecisionDeck(ui, state, summary, services, plSum));
+    state.kpiBox = overviewBlock.body;
+
+    /* 块 1a：消息链路（C 方案拓扑参考：节点状态 + 右侧详情，严格沿用既有发光色令牌） */
+    const chainBlock = makeBlock(ui, root, '消息链路');
+    state.chainBox = ui.el('div');
+    chainBlock.body.appendChild(state.chainBox);
+    renderChainTopology(ui, state, services);
 
     /* 块 1b：机器人块（只读；独立拉 /api/system/bot；vivian 行复用上面 /api/overview 的 services，不再打 /api/vivian/status）。
        探测失败 / 异常先挂横幅（不改原有降级渲染逻辑）；正常返回清横幅。 */
@@ -931,6 +1155,11 @@ export default {
     }
     const pl = ctx.data && ctx.data.plugins;
     const plSum = pl && pl.summary;
+    st.lastServices = services;
+
+    /* 精密读数与延迟折线每轮刷新，节点复用不跳动。 */
+    updatePrecisionDeck(ctx.ui, st, summary, services, plSum);
+    renderChainTopology(ctx.ui, st, services);
 
     /* 探测明细按 id 就地 upsert：行与单元格引用复用，延迟/时间/状态只改文本，节点身份不变；
        不依赖结构签名，每轮都刷新文本，不会整表 replaceChildren 来回横跳。 */
@@ -942,30 +1171,7 @@ export default {
       st.svcRows.clear();
     }
 
-    const sig = sigOf(summary, services, plSum);
-    if (sig === st.lastSig) return;
-
-    const scroller = closestScroller(host);
-    const prevTop = scroller.scrollTop;
-    st.lastSig = sig;
-
-    st.kpiBox.replaceChildren();
-    buildKpis(ctx.ui, summary).forEach((card) => st.kpiBox.appendChild(card));
-
-    /* 刻度条就地刷新：只换 is-on/is-warn/is-err 类与数值文本，不重建整条；颜色由分档函数决定。
-       复用缓存刻度条前先验 isConnected，脱离文档则跳过（下次 render 重建）。 */
-    if (st.meters.health && st.meters.health.row && st.meters.health.row.isConnected) {
-      const uSev = healthSeverity(services, summary);
-      applyMeter(st.meters.health, ratioPct(summary.ok || 0, summary.total || 0), summary.ok || 0, summary.total || 0, st.meters.health.unit, uSev.state, uSev.reason);
-    }
-    if (st.meters.plugin && st.meters.plugin.row && st.meters.plugin.row.isConnected && plSum && plSum.total != null) {
-      const uBroken = plSum.broken || 0;
-      const uSev = severityOf(plSum.total, uBroken, 0);
-      const uReason = uBroken > 0 ? 'broken ' + uBroken : '';
-      applyMeter(st.meters.plugin, ratioPct(plSum.enabled || 0, plSum.total), plSum.enabled || 0, plSum.total, st.meters.plugin.unit, uSev.state, uReason);
-    }
-
-    scroller.scrollTop = prevTop;
+    st.lastSig = sigOf(summary, services, plSum);
   },
 };
 

@@ -32,7 +32,7 @@ import { readFile, copyFile, rm } from 'node:fs/promises';
 import { openSync, fsyncSync, closeSync, writeFileSync, readFileSync, existsSync, renameSync, constants } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { EXPLICIT_CONSENT } from '../../qq-bridge/src/action-gate.js';
+import { EXPLICIT_CONSENT } from '../core/action-gate-constants.ts';
 import { BRIDGE_CONFIG } from '../config.ts';
 import { probeTcp } from '../probe.ts';
 import { handleWrite } from '../plugins/write-gate.ts';

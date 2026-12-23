@@ -540,43 +540,6 @@ function setOnboardingDone(done) {
   } catch { /* ignore storage restrictions */ }
 }
 
-function styleActionBtn(el, primary) {
-  el.setAttribute('role', 'button');
-  el.style.display = 'inline-flex';
-  el.style.alignItems = 'center';
-  el.style.justifyContent = 'center';
-  el.style.minHeight = '28px';
-  el.style.padding = '0 12px';
-  el.style.fontSize = '12px';
-  el.style.lineHeight = '1';
-  el.style.whiteSpace = 'nowrap';
-  el.style.cursor = 'pointer';
-  el.style.borderRadius = '2px';
-  el.style.userSelect = 'none';
-  if (primary) {
-    el.style.background = 'var(--led)';
-    el.style.color = 'var(--bg)';
-    el.style.border = '1px solid var(--led)';
-    el.style.fontWeight = '600';
-  } else {
-    el.style.background = 'var(--bg)';
-    el.style.color = 'var(--led)';
-    el.style.border = '1px solid var(--led)';
-  }
-  return el;
-}
-
-function styleInput(el) {
-  el.style.minHeight = '30px';
-  el.style.padding = '4px 10px';
-  el.style.background = 'var(--bg)';
-  el.style.color = 'var(--ink)';
-  el.style.border = '1px solid var(--line)';
-  el.style.borderRadius = '2px';
-  el.style.fontSize = '12px';
-  return el;
-}
-
 async function wizardPostJson(url, body) {
   const res = await fetch(url, {
     method: 'POST',
@@ -587,39 +550,17 @@ async function wizardPostJson(url, body) {
 }
 
 function fillWizard(ui, box, ctx, hooks) {
-  const wrap = ui.el('div', '');
-  wrap.style.display = 'flex';
-  wrap.style.flexDirection = 'column';
-  wrap.style.gap = '12px';
+  const wrap = ui.el('div', 'blocks');
+  wrap.style.gap = '10px';
 
   const makeStep = (no, title) => {
-    const s = ui.el('div', '');
-    s.style.border = '1px solid var(--line)';
-    s.style.background = 'var(--panel)';
-    s.style.padding = '12px 14px';
-    const head = ui.el('div', '');
-    head.style.display = 'flex';
-    head.style.alignItems = 'center';
-    head.style.gap = '8px';
-    head.style.marginBottom = '6px';
-    const badge = ui.el('span', '', String(no));
-    badge.style.display = 'inline-flex';
-    badge.style.alignItems = 'center';
-    badge.style.justifyContent = 'center';
-    badge.style.width = '20px';
-    badge.style.height = '20px';
-    badge.style.fontSize = '11px';
-    badge.style.fontWeight = '600';
-    badge.style.background = 'var(--led)';
-    badge.style.color = 'var(--bg)';
-    const label = ui.el('span', '', title);
-    label.style.color = 'var(--ink)';
-    label.style.fontWeight = '600';
-    label.style.fontSize = '13px';
-    head.appendChild(badge);
-    head.appendChild(label);
+    const s = ui.el('div', 'block');
+    const head = ui.el('div', 'block-head');
+    head.appendChild(ui.el('div', 'block-title', no + ' · ' + title));
+    const body = ui.el('div', 'block-body');
     s.appendChild(head);
-    return s;
+    s.appendChild(body);
+    return { s, body };
   };
 
   const s1 = makeStep(1, '环境与 CLI 自动体检');
@@ -629,45 +570,38 @@ function fillWizard(ui, box, ctx, hooks) {
   s1Row.style.justifyContent = 'space-between';
   s1Row.style.gap = '10px';
   s1Row.style.flexWrap = 'wrap';
-  const probeBody = ui.el('div', '', '体检中…');
-  probeBody.style.color = 'var(--ink)';
-  probeBody.style.fontSize = '12px';
+  const probeBody = ui.el('div', 'setting-hint', '体检中…');
   probeBody.style.flex = '1 1 280px';
-  const reprobeBtn = styleActionBtn(onActivate(ui.el('span', 'wizard-btn', '重新体检'), () => { void runProbe(); }), false);
+  const reprobeBtn = onActivate(ui.el('span', 'tool-btn', '重新体检'), () => { void runProbe(); });
   s1Row.appendChild(probeBody);
   s1Row.appendChild(reprobeBtn);
-  s1.appendChild(s1Row);
+  s1.body.appendChild(s1Row);
 
   const s2 = makeStep(2, '推荐运行风味与 Lite 直连配置');
-  const flavorBody = ui.el('div', 'muted', '等待体检结果…');
-  flavorBody.style.fontSize = '12px';
+  const flavorBody = ui.el('div', 'setting-hint', '等待体检结果…');
   const cfgRow = ui.el('div', '');
   cfgRow.style.display = 'flex';
   cfgRow.style.flexWrap = 'wrap';
   cfgRow.style.alignItems = 'center';
   cfgRow.style.gap = '8px';
   cfgRow.style.marginTop = '8px';
-  const baseUrlInput = styleInput(ui.el('input', 'tars-input'));
+  const baseUrlInput = ui.el('input', 'tars-input');
   baseUrlInput.placeholder = 'OpenAI 兼容 baseUrl';
-  baseUrlInput.style.minWidth = '210px';
   baseUrlInput.style.flex = '1 1 210px';
-  const modelInput = styleInput(ui.el('input', 'tars-input'));
+  const modelInput = ui.el('input', 'tars-input');
   modelInput.placeholder = '模型名';
-  modelInput.style.minWidth = '140px';
-  const apiKeyInput = styleInput(ui.el('input', 'tars-input'));
+  const apiKeyInput = ui.el('input', 'tars-input');
   apiKeyInput.type = 'password';
   apiKeyInput.placeholder = 'API Key（本地可留空）';
-  apiKeyInput.style.minWidth = '160px';
-  const saveCfgBtn = styleActionBtn(ui.el('span', 'wizard-btn', '保存 Lite 配置'), false);
-  const cfgNote = ui.el('span', 'muted', '');
-  cfgNote.style.fontSize = '12px';
+  const saveCfgBtn = ui.el('span', 'tool-btn', '保存 Lite 配置');
+  const cfgNote = ui.el('span', 'setting-hint', '');
   cfgRow.appendChild(baseUrlInput);
   cfgRow.appendChild(modelInput);
   cfgRow.appendChild(apiKeyInput);
   cfgRow.appendChild(saveCfgBtn);
   cfgRow.appendChild(cfgNote);
-  s2.appendChild(flavorBody);
-  s2.appendChild(cfgRow);
+  s2.body.appendChild(flavorBody);
+  s2.body.appendChild(cfgRow);
 
   const s3 = makeStep(3, '创建并激活 .tars-save 存档槽');
   const slotRow = ui.el('div', '');
@@ -675,46 +609,42 @@ function fillWizard(ui, box, ctx, hooks) {
   slotRow.style.flexWrap = 'wrap';
   slotRow.style.alignItems = 'center';
   slotRow.style.gap = '8px';
-  slotRow.style.marginTop = '4px';
-  const slotInput = styleInput(ui.el('input', 'tars-input'));
+  const slotInput = ui.el('input', 'tars-input');
   slotInput.value = 'default';
   slotInput.placeholder = '槽位 ID';
-  const agentInput = styleInput(ui.el('input', 'tars-input'));
+  const agentInput = ui.el('input', 'tars-input');
   agentInput.value = 'AI 伙伴';
   agentInput.placeholder = '伙伴名称';
-  const createSlotBtn = styleActionBtn(ui.el('span', 'wizard-btn', '创建并激活'), false);
-  const slotNote = ui.el('span', 'muted', '');
-  slotNote.style.fontSize = '12px';
+  const createSlotBtn = ui.el('span', 'tool-btn', '创建并激活');
+  const slotNote = ui.el('span', 'setting-hint', '');
   slotRow.appendChild(slotInput);
   slotRow.appendChild(agentInput);
   slotRow.appendChild(createSlotBtn);
   slotRow.appendChild(slotNote);
-  s3.appendChild(slotRow);
+  s3.body.appendChild(slotRow);
 
   const s4 = makeStep(4, '勾选启用插件');
   const pluginBox = ui.el('div', '');
   pluginBox.style.display = 'grid';
   pluginBox.style.gridTemplateColumns = 'repeat(auto-fill, minmax(220px, 1fr))';
   pluginBox.style.gap = '8px';
-  pluginBox.style.marginTop = '6px';
   const applyRow = ui.el('div', '');
   applyRow.style.display = 'flex';
   applyRow.style.flexWrap = 'wrap';
   applyRow.style.gap = '8px';
   applyRow.style.marginTop = '10px';
   applyRow.style.alignItems = 'center';
-  const applyBtn = styleActionBtn(ui.el('span', 'wizard-btn', '应用勾选'), false);
-  const applyNote = ui.el('span', 'muted', '');
-  applyNote.style.fontSize = '12px';
+  const applyBtn = ui.el('span', 'tool-btn', '应用勾选');
+  const applyNote = ui.el('span', 'setting-hint', '');
   applyRow.appendChild(applyBtn);
   applyRow.appendChild(applyNote);
-  s4.appendChild(pluginBox);
-  s4.appendChild(applyRow);
+  s4.body.appendChild(pluginBox);
+  s4.body.appendChild(applyRow);
 
-  wrap.appendChild(s1);
-  wrap.appendChild(s2);
-  wrap.appendChild(s3);
-  wrap.appendChild(s4);
+  wrap.appendChild(s1.s);
+  wrap.appendChild(s2.s);
+  wrap.appendChild(s3.s);
+  wrap.appendChild(s4.s);
   box.appendChild(wrap);
 
   const FLAVOR_LABELS = {
@@ -758,8 +688,6 @@ function fillWizard(ui, box, ctx, hooks) {
           label.style.display = 'flex';
           label.style.gap = '6px';
           label.style.alignItems = 'center';
-          label.style.fontSize = '12px';
-          label.style.color = 'var(--ink)';
           const cb = document.createElement('input');
           cb.type = 'checkbox';
           cb.checked = Boolean(item.enabled);
@@ -838,74 +766,48 @@ export function openWizardModal(ctx, uiArg) {
   const lastFocus = document.activeElement;
   const backdrop = ui.el('div', 'set-modal-backdrop');
   backdrop.id = WIZARD_BACKDROP_ID;
-  backdrop.style.padding = '20px';
 
   const dialog = ui.el('div', 'set-modal-dialog');
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-labelledby', 'tars-wizard-title');
-  dialog.style.background = 'var(--bg)';
-  dialog.style.border = '1px solid var(--line)';
-  dialog.style.width = 'min(820px, 94vw)';
+  dialog.style.width = 'min(840px, 94vw)';
   dialog.style.height = 'auto';
   dialog.style.maxHeight = '86vh';
-  dialog.style.display = 'flex';
-  dialog.style.flexDirection = 'column';
-  dialog.style.overflow = 'hidden';
 
-  const head = ui.el('div', '');
-  head.style.display = 'flex';
-  head.style.alignItems = 'center';
+  const head = ui.el('div', 'block-head');
+  head.style.padding = '12px 16px';
   head.style.justifyContent = 'space-between';
   head.style.gap = '12px';
-  head.style.padding = '14px 18px';
-  head.style.borderBottom = '1px solid var(--line)';
   const titleWrap = ui.el('div', '');
   titleWrap.style.display = 'flex';
   titleWrap.style.alignItems = 'center';
   titleWrap.style.gap = '10px';
   titleWrap.style.flexWrap = 'wrap';
-  const titleBadge = ui.el('span', '', '首次启动向导');
+  const titleBadge = ui.el('span', 'block-title', '首次启动向导');
   titleBadge.id = 'tars-wizard-title';
-  titleBadge.style.display = 'inline-flex';
-  titleBadge.style.alignItems = 'center';
-  titleBadge.style.minHeight = '24px';
-  titleBadge.style.padding = '2px 10px';
-  titleBadge.style.background = 'var(--led)';
-  titleBadge.style.color = 'var(--bg)';
-  titleBadge.style.fontWeight = '600';
-  titleBadge.style.fontSize = '13px';
-  const sub = ui.el('span', 'muted', '4 步完成环境体检、模型直连、存档槽与插件启用');
-  sub.style.fontSize = '12px';
+  const sub = ui.el('span', 'setting-hint', '4 步完成环境体检、模型直连、存档槽与插件启用');
   titleWrap.appendChild(titleBadge);
   titleWrap.appendChild(sub);
 
-  const closeBtn = styleActionBtn(ui.el('span', 'wizard-btn', '×'), false);
+  const closeBtn = ui.el('span', 'tool-btn', '×');
+  closeBtn.setAttribute('role', 'button');
   closeBtn.setAttribute('aria-label', '关闭首次启动向导');
-  closeBtn.style.minWidth = '28px';
-  closeBtn.style.padding = '0';
-  closeBtn.style.fontSize = '15px';
-  closeBtn.style.border = '1px solid var(--line)';
-  closeBtn.style.color = 'var(--ink)';
   head.appendChild(titleWrap);
   head.appendChild(closeBtn);
 
   const body = ui.el('div', '');
-  body.style.padding = '16px 18px';
+  body.style.padding = '14px 16px';
   body.style.overflowY = 'auto';
   body.style.flex = '1 1 auto';
   body.style.minHeight = '0';
 
-  const foot = ui.el('div', '');
-  foot.style.display = 'flex';
-  foot.style.alignItems = 'center';
+  const foot = ui.el('div', 'block-head');
+  foot.style.padding = '10px 16px';
   foot.style.justifyContent = 'space-between';
   foot.style.gap = '10px';
   foot.style.flexWrap = 'wrap';
-  foot.style.padding = '12px 18px';
-  foot.style.borderTop = '1px solid var(--line)';
-  const footNote = ui.el('span', 'muted', '后续可随时在「引导与设置」中点击「首次启动向导」再次打开');
-  footNote.style.fontSize = '12px';
+  const footNote = ui.el('span', 'setting-hint', '后续可随时在「引导与设置」中点击「首次启动向导」再次打开');
   const footBtns = ui.el('div', '');
   footBtns.style.display = 'flex';
   footBtns.style.gap = '8px';
@@ -923,13 +825,10 @@ export function openWizardModal(ctx, uiArg) {
     }
   };
 
-  const laterBtn = styleActionBtn(ui.el('span', 'wizard-btn', '稍后再说'), false);
-  laterBtn.style.border = '1px solid var(--line)';
-  laterBtn.style.color = 'var(--ink)';
-  const finishBtn = styleActionBtn(
-    ui.el('span', 'wizard-btn', isOnboardingDone() ? '完成并关闭' : '完成向导（不再自动弹出）'),
-    true,
-  );
+  const laterBtn = ui.el('span', 'tool-btn', '稍后再说');
+  laterBtn.setAttribute('role', 'button');
+  const finishBtn = ui.el('span', 'tool-btn is-active', isOnboardingDone() ? '完成并关闭' : '完成向导（不再自动弹出）');
+  finishBtn.setAttribute('role', 'button');
   footBtns.appendChild(laterBtn);
   footBtns.appendChild(finishBtn);
   foot.appendChild(footNote);
@@ -1052,7 +951,8 @@ function buildShell(ui) {
   headBtns.style.alignItems = 'center';
   headBtns.style.gap = '8px';
   headBtns.style.flexWrap = 'wrap';
-  const openWizardBtn = styleActionBtn(ui.el('span', 'wizard-btn', '首次启动向导'), true);
+  const openWizardBtn = ui.el('span', 'tool-btn is-active', '首次启动向导');
+  openWizardBtn.setAttribute('role', 'button');
   openWizardBtn.title = '打开首次启动向导弹窗';
   const copyAll = ui.el('span', 'tool-btn', '复制全部 JSON');
   copyAll.title = '复制契约规范全文';

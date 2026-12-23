@@ -32,6 +32,8 @@ async function readJsonBody(req: IncomingMessage, res: ServerResponse): Promise<
   return null;
 }
 
+const LOOPBACK_PUBLIC_CALLER: CallerContext = { channel: 'console', roomType: 'public' };
+
 export function createMemoryApiHandler(store = new VectorMemoryStore()) {
   return async function handleMemoryApi(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<boolean> {
     if (req.method === 'GET' && pathname === '/api/memory/health') {
@@ -42,7 +44,8 @@ export function createMemoryApiHandler(store = new VectorMemoryStore()) {
       const body = await readJsonBody(req, res);
       if (!body) return true;
       const query = String(body.query ?? '');
-      const caller = (body.caller ?? { channel: 'unknown', roomType: 'public' }) as CallerContext;
+      // Do not trust caller identity from request body; legacy /api/memory/* operates in public loopback scope.
+      const caller = LOOPBACK_PUBLIC_CALLER;
       const topK = typeof body.topK === 'number' ? body.topK : 5;
       const resData = await store.query({ query, caller, topK });
       sendJson(res, 200, { ok: true, ...resData });
@@ -51,7 +54,7 @@ export function createMemoryApiHandler(store = new VectorMemoryStore()) {
     if (req.method === 'POST' && pathname === '/api/memory/upsert') {
       const body = await readJsonBody(req, res);
       if (!body) return true;
-      const caller = (body.caller ?? { channel: 'unknown', roomType: 'public' }) as CallerContext;
+      const caller = LOOPBACK_PUBLIC_CALLER;
       try {
         const rec = await store.upsert({
           id: String(body.id ?? `mem-${Date.now()}-${randomUUID()}`),

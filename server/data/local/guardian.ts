@@ -362,6 +362,12 @@ export function startSupervisor(): void {
   timer.unref();
 }
 
+export function stopSupervisor(): void {
+  if (!timer) return;
+  clearInterval(timer);
+  timer = null;
+}
+
 async function tickAll(): Promise<void> {
   for (const id of TARGET_IDS) {
     try {

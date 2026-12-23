@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createChannelGroupRegistry } from '../../qq-bridge/src/channel-groups.mjs';
+import { createChannelGroupRegistry } from '../core/channel-groups.ts';
 
 export function createChannelGroupsHandler(registry = createChannelGroupRegistry()) {
   return function handleChannelGroups(req: IncomingMessage, res: ServerResponse, pathname: string): boolean {
