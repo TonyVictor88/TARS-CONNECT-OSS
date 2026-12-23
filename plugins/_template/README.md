@@ -9,12 +9,13 @@ node tools\verify\plugin-check.mjs --id <你的插件 id>   # 单插件
 node tools\verify\plugin-check.mjs --all                # 全仓回归（含 _template）
 ```
 
-**五条照错就装不上的坑（2026-11-23 现网实测）**：
+**六条照错就装不上/不许合并的硬规则（2026-11-23 现网实测 + 2026-12-23 查重红线）**：
 1. `actions[].path` **必须 `/api/...`** 开头（写相对路径 → 离线 FAIL、在线 broken）；
 2. `actions[].readOnly` **只允许省略或 `false`**，写 `true` 直接拒载；只读走路由级 `readOnly`；
 3. `index.ts` 必须 `export const pageMeta`（title/sub/icon/stage/featureIds），缺了校验 FAIL；
 4. `index.ts` **不是可选**，缺文件插件注册即 broken；
 5. **视觉红线（v1.6）**：`ui.js` / 自有 `.css` 禁渐变、禁外部 `box-shadow`、`border-radius >2px` 直接 FAIL；硬编码色彩 WARN（详见 §视觉红线）。
+6. **强制查重红线（2026-12-23）**：**严禁新建与现有插件重名、重 API 路由或同业务域重叠的插件**（如过去的 `saves ↔ archive`、`onboarding ↔ contract`、`safety-supervisor ↔ gate`）。开工前必先扫 `plugins/` 与 `registry/index.json`；能并入现有插件的必须并入。上线前必跑 `node scripts/doctor.mjs --json --source --offline`，要求 `plugin_duplicates: ok`（校验函数：`findDuplicatePluginCapabilities` in `server/plugins/loader.ts`），CI 单测同步拦截。
 
 上线要**先取 token**（`POST /api/tokens`，TTL 600s、单次有效；`pluginId` 必须等于目标写端点的插件 id，`rescan` 例外绑定 `plugins`），再 `POST /api/plugins/rescan` → `POST /api/plugins/<id>/enabled {"enabled":true}`。
 
