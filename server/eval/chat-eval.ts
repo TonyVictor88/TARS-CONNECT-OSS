@@ -65,6 +65,25 @@ export interface EvalComparison {
   reason: string;
 }
 
+export function buildChatCompletionsRequestUrl(raw: string): string {
+  const cleaned = String(raw || '').trim().replace(/\/+$/, '');
+  if (!cleaned) return '';
+  try {
+    const u = new URL(cleaned);
+    let p = u.pathname.replace(/\/+$/, '');
+    if (!p.toLowerCase().endsWith('/chat/completions')) {
+      p = `${p}/chat/completions`;
+    }
+    u.pathname = p;
+    return u.toString();
+  } catch {
+    const [base, qs] = cleaned.split('?', 2);
+    const low = base.toLowerCase();
+    const full = low.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+    return qs !== undefined ? `${full}?${qs}` : full;
+  }
+}
+
 export function normalizeChatCompletionsEndpoint(raw: string): string {
   const cleaned = String(raw || '').trim().replace(/\/+$/, '');
   if (!cleaned) return '';
@@ -77,7 +96,8 @@ export function normalizeChatCompletionsEndpoint(raw: string): string {
     }
     return `${origin}${p.toLowerCase()}`;
   } catch {
-    const low = cleaned.toLowerCase();
+    const [base] = cleaned.split('?', 2);
+    const low = base.toLowerCase();
     return low.endsWith('/chat/completions') ? low : `${low}/chat/completions`;
   }
 }
@@ -163,9 +183,16 @@ function isRulesOnlyJudge(judge: EvalEndpointRef | { mode: 'rules-only' } | unde
   return Boolean(judge && 'mode' in judge && judge.mode === 'rules-only');
 }
 
+function hasCompleteJudgeScores(report: EvalReport): boolean {
+  if (report.judgeComplete === false || (report.judgeErrorCount ?? 0) > 0) return false;
+  if (!Array.isArray(report.results) || report.results.length === 0) return false;
+  return report.results.every((r) => typeof r.judgeScore === 'number' && Number.isFinite(r.judgeScore));
+}
+
 /**
  * Compare candidate EvalReport against baseline to emit a keep/rollback/inconclusive gate verdict.
- * Blocks false 'keep' when scoring modes differ, case sets mismatch, or independent judge failed.
+ * Blocks false 'keep' or 'rollback' when scoring modes differ, case sets mismatch, or independent judge failed
+ * (including legacy reports lacking judgeComplete where per-case judgeScore is missing).
  */
 export function compareEvalReports(
   baseline: EvalReport,
@@ -191,7 +218,7 @@ export function compareEvalReports(
       reason: 'scoring_mode_mismatch',
     };
   }
-  if (!candRulesOnly && (candidate.judgeComplete === false || (candidate.judgeErrorCount ?? 0) > 0)) {
+  if (!candRulesOnly && !hasCompleteJudgeScores(candidate)) {
     return {
       decision: 'inconclusive',
       baselineScore: baseline.averageScore,
@@ -204,7 +231,7 @@ export function compareEvalReports(
       reason: 'judge_incomplete',
     };
   }
-  if (!baseRulesOnly && (baseline.judgeComplete === false || (baseline.judgeErrorCount ?? 0) > 0)) {
+  if (!baseRulesOnly && !hasCompleteJudgeScores(baseline)) {
     return {
       decision: 'inconclusive',
       baselineScore: baseline.averageScore,

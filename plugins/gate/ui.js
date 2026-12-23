@@ -204,13 +204,16 @@ function renderSafetyProposals(ctx, ui, bodies, items, lastFeedback = '', pendin
             const isProposalConflict = !!(res && (res.errorCode === 'proposal_already_decided' || (res.error && String(res.error).includes('proposal_already_decided'))));
             if (isProposalConflict) {
               const conflictMsg = `该提案（${p.id}）已被其他窗口裁决，已刷新最新状态`;
+              const mySeq = stObj ? ((stObj.safetySeq = (stObj.safetySeq || 0) + 1)) : 0;
               if (stObj) stObj.lastFeedback = conflictMsg;
               feedback.textContent = conflictMsg;
               try {
                 const snap = await fetchSafetySnapshot(ctx);
+                if (stObj && mySeq !== stObj.safetySeq) return;
                 if (stObj) stObj.safetySig = safetySignature(snap);
                 paintSafetySnapshot(ctx, ui, bodies, snap, conflictMsg, curLimit);
               } catch (err) {
+                if (stObj && mySeq !== stObj.safetySeq) return;
                 feedback.textContent = `${conflictMsg}，但刷新失败：${String(err?.message || err)}`;
               }
               return;
@@ -223,14 +226,17 @@ function renderSafetyProposals(ctx, ui, bodies, items, lastFeedback = '', pendin
           }
           const stObj = getGateStateFromBodies(bodies);
           const curLimit = stObj ? stObj.pendingLimit : pendingLimit;
+          const mySeq = stObj ? ((stObj.safetySeq = (stObj.safetySeq || 0) + 1)) : 0;
           const msg = res.data && res.data.idempotent ? `提案 ${p.id} 已按相同决定处理` : `已${btnLabel}提案 ${p.id}`;
           if (stObj) stObj.lastFeedback = msg;
           feedback.textContent = msg;
           try {
             const snap = await fetchSafetySnapshot(ctx);
+            if (stObj && mySeq !== stObj.safetySeq) return;
             if (stObj) stObj.safetySig = safetySignature(snap);
             paintSafetySnapshot(ctx, ui, bodies, snap, msg, curLimit);
           } catch (err) {
+            if (stObj && mySeq !== stObj.safetySeq) return;
             feedback.textContent = `${msg}，但刷新失败：${String(err?.message || err)}`;
           }
         };

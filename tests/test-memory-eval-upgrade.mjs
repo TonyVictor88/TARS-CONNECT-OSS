@@ -7,6 +7,7 @@ import { TarsSaveBus, computeDynamicMemoryFactor } from '../server/memory/tars-s
 import { createIdleCompactionRunner, evaluateIdleCompaction } from '../server/memory/idle-compaction.ts';
 import {
   assertIndependentJudge,
+  buildChatCompletionsRequestUrl,
   buildEvalReport,
   compareEvalReports,
   scoreEvalCase,
@@ -156,11 +157,17 @@ test('10-case Eval suite catches IQ3_S dog-thief failure, accepts AD-Q4_K_M, and
   assert.deepEqual(verdict.regressedCases, ['dog_thief_86yo']);
   assert.equal(compareEvalReports(regressed, base).decision, 'keep');
 
-  // Judge failure / scoring mode mismatch / case set mismatch must be inconclusive (never keep!)
+  // Request URL builder preserves path case and query string while assertIndependentJudge normalizes case
+  assert.equal(
+    buildChatCompletionsRequestUrl('https://Example.COM/ModelA/v1?api-version=2026-01'),
+    'https://example.com/ModelA/v1/chat/completions?api-version=2026-01',
+  );
+
+  // Judge failure / legacy baseline missing judgeScore / scoring mode mismatch / case set mismatch must be inconclusive (never keep or rollback!)
   const judgedBase = buildEvalReport(
     { url: 'http://a/v1', model: 'm1' },
     { url: 'http://b/v1', model: 'j1' },
-    [goodRes],
+    [{ ...goodRes, judgeScore: 0.8 }],
     undefined,
     { judgeComplete: true, judgeErrorCount: 0 },
   );
@@ -171,7 +178,18 @@ test('10-case Eval suite catches IQ3_S dog-thief failure, accepts AD-Q4_K_M, and
     undefined,
     { judgeComplete: false, judgeErrorCount: 1 },
   );
+  const legacyIncompleteBase = {
+    schema: 'tars-chat-eval-report-v1',
+    target: { url: 'http://a/v1', model: 'm1' },
+    judge: { url: 'http://b/v1', model: 'j1' },
+    createdAt: new Date().toISOString(),
+    totalCases: 1,
+    passedCases: 1,
+    averageScore: 1,
+    results: [goodRes], // missing judgeScore, missing judgeComplete
+  };
   assert.equal(compareEvalReports(judgedBase, judgedFailed).decision, 'inconclusive');
+  assert.equal(compareEvalReports(legacyIncompleteBase, judgedBase).decision, 'inconclusive');
   assert.equal(compareEvalReports(judgedBase, base).decision, 'inconclusive');
   const subsetCand = buildEvalReport({ url: 'u', model: 'm2' }, { mode: 'rules-only' }, [goodRes, scoreEvalCase(followCase, '翻车了，偷狗贼哪是养宠物，那是准备下锅的')]);
   assert.equal(compareEvalReports(base, subsetCand).decision, 'inconclusive');

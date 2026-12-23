@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.4.2 (2026-12-23)
+稳定收口与生态闭环版本：完成多轮独立复测全部阻断与体验问题修复，上线动态记忆引用加权、空闲两阶段整理入口、10 用例独立裁判 Eval 门禁与透明化插件市场注册表。
+
+- **安全与动作闸 / 独立监管（`ddd2f52` → `c88a582` → `90b2240`）**：
+  - 区分 `bridge_config_missing` 与 `config_corrupt`，缺失配置显示中性提示「未找到 QQ 桥配置（未连接）」。
+  - `decideProposal()` 严格按待审状态原子提交：先写盘成功再更新内存与豁免（防止 `EBUSY` 写失败后重试误报 `idempotent: true`）；同决幂等 `200`，异决返回 **HTTP `409`**（区分 `rejected` 与 `false_positive`）；`ui/app.js` + `write-client.js` 独立透传 `httpStatus` 与 `errorCode`。
+  - 监管区轮询与动作闸签名解耦，停留页面自动刷新新事件与提案；裁决刷新与定时轮询共用单调 `safetySeq` 序号丢弃迟到响应；左侧离线提示改为独立 `.block.gate-offline-note`，修复展开第 13 条后自动折叠的问题。
+  - 修复窄屏（`1300×820`）提案长文按钮重叠与 `setup.ps1` 失败重试标记（`logs/.setup-pending`）。
+- **记忆引擎与评测门禁（`d3b3efe` → `90b2240` → `8760fb3`）**：
+  - `TarsSaveBus` 新增 `citeCount` / `lastCitedAt`、`computeDynamicMemoryFactor()` 与带锁 `recordCitation()`；`plugins/chat` 在 Lite 回复成功后自动累加引用计数；`/api/saves/search` 支持可选 `recordCitations`，新增 `POST /api/saves/cite` 与 `POST /api/saves/idle-compact`（两阶段：先快照固化、后压缩）。
+  - 新增 `eval/chat-eval-suite-v1.json`（10 用例零提示中文群聊套件）与 `scripts/run-chat-eval.mjs`；强制独立裁判，拦截 `/v1` 与 `/v1/chat/completions` 等价端点自评；保留请求 URL 路径大小写与查询参数；裁判缺分、旧报告逐题缺 `judgeScore`、评分模式或用例集合不一致一律输出 `inconclusive`（退出码 `2`）。
+- **界面对齐与插件市场分包（`fd75b54` → `8760fb3`）**：
+  - 修复侧栏 `.side-item` / `.nav-group-head` 在短窗口下被 flex 挤压重叠的问题，缩进态选中徽章改为居中 `40×40` 正方形（红点贴右上角不挤偏图标）。
+  - `registry/index.json` 与 `plugins/marketplace` 新增透明的 `installMode`（`direct` / `bundled` / `protected`）与 `riskTier`（`low` / `medium` / `high`）；**不放宽 `ZIP_IMPORT_ALLOWLIST`**，将 `tts.css` / `archive.css` 迁入 `assets/`，官方直装 ZIP 范围提升至 **9 / 13**（`see` / `wd-tagger` / `vivian` 标为 `bundled`，`contract` 维持 `protected`）。
+- **边界说明**：误报豁免集合目前仅驻留运行期内存；完整版含 Python sidecar 的组件随发行包安装。
+- **验证**：GitHub Actions 全部通过（`oss-ci.yml` 85 文件 / 435+ 单测、离线 `doctor` 0 失败）。
+
 ## v0.4.1 (2026-12-23)
 稳定性与界面收口版本：修复 `v0.4.0` 新插件 UI 崩溃、精简并整合重复页面、完成核心 P0/P1 解耦与安全修复，并升级 `overview` 精密读数排版。
 

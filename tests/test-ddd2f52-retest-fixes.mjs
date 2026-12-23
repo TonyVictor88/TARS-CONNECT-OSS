@@ -82,9 +82,10 @@ test('DDD-02/03/04: gate UI decouples supervisor polling, avoids .empty-state re
   assert.match(idxSrc, /resDec\.conflict[\s\S]{0,60}409/);
   // UI handles 409 conflict refresh
   assert.match(uiSrc, /res\.status === 409/);
-  // DDD-02: update() calls refreshSafety() unconditionally after gate block
+  // DDD-02: update() calls refreshSafety() unconditionally after gate block and guards stale responses via shared safetySeq
   assert.match(uiSrc, /await refreshSafety\(\);/);
   assert.doesNotMatch(uiSrc, /if \(st\.sig === sig\) return;/);
+  assert.ok((uiSrc.match(/mySeq !== stObj\.safetySeq/g) || []).length >= 2, 'runDecision must discard stale responses via shared safetySeq');
   // DDD-03: left offline block must not use ui.emptyState / .empty-state
   assert.doesNotMatch(uiSrc, /ui\.emptyState\(/);
   assert.match(uiSrc, /gate-offline-note/);

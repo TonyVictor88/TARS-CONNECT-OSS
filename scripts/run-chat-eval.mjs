@@ -11,9 +11,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   assertIndependentJudge,
+  buildChatCompletionsRequestUrl,
   buildEvalReport,
   compareEvalReports,
-  normalizeChatCompletionsEndpoint,
   scoreEvalCase,
 } from '../server/eval/chat-eval.ts';
 
@@ -26,7 +26,7 @@ function argVal(args, flag, fallback = '') {
 }
 
 async function chatComplete({ url, model, apiKey, messages, maxTokens = 256, temperature = 0.0 }) {
-  const endpoint = normalizeChatCompletionsEndpoint(url);
+  const endpoint = buildChatCompletionsRequestUrl(url);
   const headers = { 'content-type': 'application/json' };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
   const res = await fetch(endpoint, {
