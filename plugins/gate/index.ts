@@ -324,7 +324,14 @@ export default {
           return;
         }
         const resDec = sup.decideProposal(proposalId, decision);
-        ctx.json(res, resDec.ok ? 200 : 404, resDec);
+        const statusCode = resDec.ok
+          ? 200
+          : resDec.conflict
+            ? 409
+            : resDec.error === 'invalid_decision'
+              ? 400
+              : 404;
+        ctx.json(res, statusCode, resDec);
       },
       { readOnly: false, timeoutMs: 6000 },
     );

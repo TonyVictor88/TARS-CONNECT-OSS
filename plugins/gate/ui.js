@@ -98,6 +98,36 @@ async function fetchSafetySnapshot(ctx) {
 
 const PENDING_PAGE_SIZE = 12;
 
+function getGateStateFromBodies(bodies) {
+  return bodies && bodies.root ? (bodies.root.__gateState || null) : null;
+}
+
+function safetySignature(snap) {
+  const st = (snap && snap.status) || {};
+  const policy = st.policy || {};
+  const quota = st.quota || {};
+  const counts = st.counts || {};
+  const circuit = st.circuit || {};
+  const evPart = (Array.isArray(snap && snap.events) ? snap.events : [])
+    .slice(0, 12)
+    .map((e) => `${e.id || e.ts || ''}:${e.severity || ''}:${e.decision || ''}`)
+    .join(',');
+  const prPart = (Array.isArray(snap && snap.proposals) ? snap.proposals : [])
+    .map((p) => `${p.id || ''}:${p.status || ''}:${p.resolution || ''}`)
+    .join(',');
+  return [
+    String(policy.enabled !== false),
+    String(circuit.global || 'NORMAL'),
+    String(quota.used ?? 0),
+    String(quota.max ?? 6),
+    String(counts.events ?? 0),
+    String(counts.pendingProposals ?? 0),
+    String(counts.activeLessons ?? 0),
+    evPart,
+    prPart,
+  ].join('|');
+}
+
 function renderSafetyProposals(ctx, ui, bodies, items, lastFeedback = '', pendingLimit = PENDING_PAGE_SIZE) {
   const container = bodies.proposals;
   container.replaceChildren();
@@ -169,15 +199,36 @@ function renderSafetyProposals(ctx, ui, bodies, items, lastFeedback = '', pendin
             lockKey: `gate-proposal-${p.id}`,
           });
           if (!res || !res.ok) {
+            const stObj = getGateStateFromBodies(bodies);
+            const curLimit = stObj ? stObj.pendingLimit : pendingLimit;
+            if (res && res.status === 409) {
+              const conflictMsg = `该提案（${p.id}）已被其他窗口裁决，已刷新最新状态`;
+              if (stObj) stObj.lastFeedback = conflictMsg;
+              feedback.textContent = conflictMsg;
+              try {
+                const snap = await fetchSafetySnapshot(ctx);
+                if (stObj) stObj.safetySig = safetySignature(snap);
+                paintSafetySnapshot(ctx, ui, bodies, snap, conflictMsg, curLimit);
+              } catch (err) {
+                feedback.textContent = `${conflictMsg}，但刷新失败：${String(err?.message || err)}`;
+              }
+              return;
+            }
             const errTxt = (res && res.error) ? String(res.error) : 'request_failed';
-            feedback.textContent = `裁决失败（${p.id}）：${errTxt}`;
+            const failMsg = `裁决失败（${p.id}）：${errTxt}`;
+            if (stObj) stObj.lastFeedback = failMsg;
+            feedback.textContent = failMsg;
             return;
           }
-          const msg = `已${btnLabel}提案 ${p.id}`;
+          const stObj = getGateStateFromBodies(bodies);
+          const curLimit = stObj ? stObj.pendingLimit : pendingLimit;
+          const msg = res.data && res.data.idempotent ? `提案 ${p.id} 已按相同决定处理` : `已${btnLabel}提案 ${p.id}`;
+          if (stObj) stObj.lastFeedback = msg;
           feedback.textContent = msg;
           try {
             const snap = await fetchSafetySnapshot(ctx);
-            paintSafetySnapshot(ctx, ui, bodies, snap, msg, pendingLimit);
+            if (stObj) stObj.safetySig = safetySignature(snap);
+            paintSafetySnapshot(ctx, ui, bodies, snap, msg, curLimit);
           } catch (err) {
             feedback.textContent = `${msg}，但刷新失败：${String(err?.message || err)}`;
           }
@@ -212,7 +263,10 @@ function renderSafetyProposals(ctx, ui, bodies, items, lastFeedback = '', pendin
       moreBtn.style.marginTop = '6px';
       const expand = (e) => {
         if (e) e.preventDefault();
-        renderSafetyProposals(ctx, ui, bodies, list, feedback.textContent || '', pendingLimit + PENDING_PAGE_SIZE);
+        const nextLimit = pendingLimit + PENDING_PAGE_SIZE;
+        const stObj = getGateStateFromBodies(bodies);
+        if (stObj) stObj.pendingLimit = nextLimit;
+        renderSafetyProposals(ctx, ui, bodies, list, feedback.textContent || '', nextLimit);
       };
       moreBtn.addEventListener('click', expand);
       moreBtn.addEventListener('keydown', (e) => {
@@ -544,13 +598,21 @@ export default {
 
     if (!isOnline(g)) {
       const missing = !!(g && g.error === 'bridge_config_missing');
-      shell.appendChild(ui.emptyState(
-        missing ? '未连接 QQ 桥（core 模式）' : '动作闸状态不可用',
-        'GET /api/gate',
+      /* 使用独立 .block 提示而非全局 .empty-state：防止宿主 app.js 的整页空态修复反复重挂载并折叠右侧待审列表（DDD-03）。 */
+      const offlineBlock = ui.el('section', 'block gate-offline-note');
+      const head = ui.el('div', 'block-head');
+      head.appendChild(ui.el('div', 'block-title', missing ? '未找到 QQ 桥配置（未连接）' : '动作闸状态不可用'));
+      offlineBlock.appendChild(head);
+      const body = ui.el('div', 'block-body');
+      body.appendChild(ui.el(
+        'div',
+        'block-sub',
         missing
-          ? '当前核心包不含 qq-bridge/config.json，动作闸开关已停用；右侧独立安全监管与提案审批仍可正常使用。'
+          ? '未检测到 qq-bridge/config.json，动作闸开关已停用；核心包（core）可忽略，完整包（full）请检查初始化或配置文件。右侧独立安全监管与提案审批仍可正常使用。'
           : '桥配置解析失败，请检查 qq-bridge/config.json 是否为合法 JSON 后刷新此页；右侧独立安全监管仍可使用。',
       ));
+      offlineBlock.appendChild(body);
+      shell.appendChild(offlineBlock);
     } else {
     const ag = g.actionGate;
     const bridge = g.bridge || {};
@@ -661,18 +723,30 @@ export default {
     }
 
     const safetyBodies = {
+      root,
       overview: sbOverview.body,
       events: sbEvents.body,
       proposals: sbProposals.body,
     };
+    let initialSafetySig = '';
     try {
       const snap = await fetchSafetySnapshot(ctx);
-      paintSafetySnapshot(ctx, ui, safetyBodies, snap);
+      initialSafetySig = safetySignature(snap);
+      paintSafetySnapshot(ctx, ui, safetyBodies, snap, '', PENDING_PAGE_SIZE);
     } catch (err) {
       sbOverview.body.appendChild(ui.el('div', 'block-sub', `监管加载失败：${String(err?.message || err)}`));
     }
 
-    root.__gateState = { sig: gateSignature(g), refs: { ...rootRefs, rows }, safetyBodies };
+    root.__gateState = {
+      sig: gateSignature(g),
+      refs: { ...rootRefs, rows },
+      safetyBodies,
+      safetySig: initialSafetySig,
+      safetySeq: 0,
+      safetyInFlight: false,
+      pendingLimit: PENDING_PAGE_SIZE,
+      lastFeedback: '',
+    };
     return root;
   },
 
@@ -680,55 +754,61 @@ export default {
     if (!host || !(host instanceof Element)) return;
     const st = host.__gateState;
     if (!st) return;
-    const g = await fetchGate(ctx);
-    const sig = gateSignature(g);
-    if (st.sig === sig) return;
-
-    const refs = st.refs;
-    if (!refs || !refs.rows || refs.rows.size === 0) {
-      st.sig = sig;
-      return;
-    }
-
     const ui = ctx.ui;
 
-    if (!isOnline(g)) {
-      refs.rows.forEach((rowRef, key) => {
-        if (!rowRef || !rowRef.row || !rowRef.row.isConnected) return;
-        const def = ALL_GATES.find((d) => d.key === key);
-        if (def) applyRow(rowRef, def, {}, {});
-      });
-      if (refs.noteBox) renderNotes(ui, refs.noteBox, g);
-      st.sig = sig;
-      return;
-    }
-
-    const ag = g.actionGate;
-    const bridge = g.bridge || {};
-
-    if (refs.noteBox) renderNotes(ui, refs.noteBox, g);
-
-    refs.rows.forEach((rowRef, key) => {
-      if (!rowRef || !rowRef.row || !rowRef.row.isConnected) return;
-      const def = ALL_GATES.find((d) => d.key === key);
-      if (def) applyRow(rowRef, def, ag, bridge);
-    });
-
-    /* 全锁按钮文案跟随当前 lockAll 读回态：已全封 → 解锁全部，否则 → 一键全封。 */
-    const lockRowRef = refs.rows.get('lockAll');
-    if (refs.lockBtn && lockRowRef) {
-      const locked = lockRowRef.sw.getAttribute('aria-checked') === 'true';
-      refs.lockBtn.textContent = locked ? '解锁全部' : '一键全封';
-    }
-
-    st.sig = sig;
-    if (st.safetyBodies) {
+    const refreshSafety = async () => {
+      if (!st.safetyBodies || st.safetyInFlight) return;
+      st.safetyInFlight = true;
+      const seq = (st.safetySeq || 0) + 1;
+      st.safetySeq = seq;
       try {
         const snap = await fetchSafetySnapshot(ctx);
-        paintSafetySnapshot(ctx, ui, st.safetyBodies, snap);
+        if (seq !== st.safetySeq || !host.isConnected) return;
+        const nextSig = safetySignature(snap);
+        if (nextSig !== st.safetySig) {
+          st.safetySig = nextSig;
+          paintSafetySnapshot(ctx, ui, st.safetyBodies, snap, st.lastFeedback || '', st.pendingLimit || PENDING_PAGE_SIZE);
+        }
       } catch (err) {
         console.warn('[gate/safety-supervisor] update failed:', err);
+      } finally {
+        st.safetyInFlight = false;
       }
+    };
+
+    const g = await fetchGate(ctx);
+    const sig = gateSignature(g);
+    if (st.sig !== sig) {
+      const refs = st.refs;
+      if (refs && refs.rows && refs.rows.size > 0) {
+        if (!isOnline(g)) {
+          refs.rows.forEach((rowRef, key) => {
+            if (!rowRef || !rowRef.row || !rowRef.row.isConnected) return;
+            const def = ALL_GATES.find((d) => d.key === key);
+            if (def) applyRow(rowRef, def, {}, {});
+          });
+          if (refs.noteBox) renderNotes(ui, refs.noteBox, g);
+        } else {
+          const ag = g.actionGate;
+          const bridge = g.bridge || {};
+          if (refs.noteBox) renderNotes(ui, refs.noteBox, g);
+          refs.rows.forEach((rowRef, key) => {
+            if (!rowRef || !rowRef.row || !rowRef.row.isConnected) return;
+            const def = ALL_GATES.find((d) => d.key === key);
+            if (def) applyRow(rowRef, def, ag, bridge);
+          });
+          /* 全锁按钮文案跟随当前 lockAll 读回态：已全封 → 解锁全部，否则 → 一键全封。 */
+          const lockRowRef = refs.rows.get('lockAll');
+          if (refs.lockBtn && lockRowRef) {
+            const locked = lockRowRef.sw.getAttribute('aria-checked') === 'true';
+            refs.lockBtn.textContent = locked ? '解锁全部' : '一键全封';
+          }
+        }
+      }
+      st.sig = sig;
     }
+
+    /* DDD-02：无论动作闸签名是否变化（包括缺桥/配置损坏的 offline 态），独立刷新监管事件与提案。 */
+    await refreshSafety();
   },
 };

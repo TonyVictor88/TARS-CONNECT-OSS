@@ -65,6 +65,8 @@ export interface ProposalRecord {
   sessionKey: string;
   kind: 'quarantine_memory' | 'cloud_cleanup';
   status: 'pending' | 'approved' | 'rejected';
+  resolution?: 'approved' | 'rejected' | 'false_positive';
+  decidedAt?: number;
   store: 'vivian-self' | 'socialV2' | 'meow-memory';
   entryId: string;
   action: 'sanitize' | 'demote_to_observation' | 'delete' | 'quarantine';
@@ -485,32 +487,64 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
     return { ok: true, plan };
   }
 
-  /** 锁 3：审批提案并在修改前生成带 SHA-256 的原子备份快照。 */
+  /** 锁 3：审批提案并在修改前生成带 SHA-256 的原子备份快照（按待审状态原子提交，同决幂等，异决 409 冲突）。 */
   function decideProposal(
     proposalId: string,
     decision: 'approved' | 'rejected' | 'false_positive',
-  ): { ok: boolean; error?: string; backupId?: string } {
+  ): {
+    ok: boolean;
+    error?: string;
+    conflict?: boolean;
+    idempotent?: boolean;
+    status?: ProposalRecord['status'];
+    resolution?: 'approved' | 'rejected' | 'false_positive';
+    backupId?: string;
+  } {
+    syncFromDiskIfChanged();
+    if (decision !== 'approved' && decision !== 'rejected' && decision !== 'false_positive') {
+      return { ok: false, error: 'invalid_decision' };
+    }
     const idx = proposals.findIndex((p) => p.id === proposalId);
     if (idx < 0) return { ok: false, error: 'proposal_not_found' };
     const prop = proposals[idx];
 
+    if (prop.status !== 'pending') {
+      const existingResolution = prop.resolution ?? prop.status;
+      if (existingResolution === decision) {
+        return {
+          ok: true,
+          idempotent: true,
+          status: prop.status,
+          resolution: existingResolution,
+          backupId: prop.backupId,
+        };
+      }
+      return {
+        ok: false,
+        conflict: true,
+        error: 'proposal_already_decided',
+        status: prop.status,
+        resolution: existingResolution,
+      };
+    }
+
     if (decision === 'false_positive') {
       prop.status = 'rejected';
+      prop.resolution = 'false_positive';
+      prop.decidedAt = nowFn();
       for (const r of prop.reason.split(',').map((s) => s.trim()).filter(Boolean)) {
         exemptSignatures.add(`${prop.sessionKey}:${r}`);
       }
       saveProposals();
-      return { ok: true };
+      return { ok: true, status: prop.status, resolution: prop.resolution };
     }
 
     if (decision === 'rejected') {
       prop.status = 'rejected';
+      prop.resolution = 'rejected';
+      prop.decidedAt = nowFn();
       saveProposals();
-      return { ok: true };
-    }
-
-    if (decision !== 'approved') {
-      return { ok: false, error: 'invalid_decision' };
+      return { ok: true, status: prop.status, resolution: prop.resolution };
     }
 
     let backupId: string | undefined;
@@ -547,8 +581,10 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
     }
 
     prop.status = 'approved';
+    prop.resolution = 'approved';
+    prop.decidedAt = nowFn();
     saveProposals();
-    return { ok: true, backupId };
+    return { ok: true, status: prop.status, resolution: prop.resolution, backupId };
   }
 
   /** 按 backupId 校验 SHA-256 并无损回滚。 */
