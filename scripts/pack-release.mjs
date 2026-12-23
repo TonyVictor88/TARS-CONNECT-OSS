@@ -41,6 +41,9 @@ const publicFiles = new Set([
 function publishable(name) {
   if (publicFiles.has(name)) return true;
   const parts = name.split('/');
+  if (parts[0] === 'server' && parts[1] === 'runtime' && /\.(?:ts|mjs|js|json)$/i.test(name)) {
+    return true;
+  }
   if (parts[0] === 'plugins' && parts[1] === 'snowluma' && parts.length === 3 && /^(?:index\.ts|manifest\.json|ui\.js)$/i.test(parts[2])) {
     return true;
   }
