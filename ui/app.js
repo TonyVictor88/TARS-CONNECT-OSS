@@ -3926,8 +3926,21 @@ async function boot() {
   ]);
   mountPage(true);
   if (parsed0.modal === true) openSettingsModal({ initialTab: 'appearance' });
+  else if (!offline.on) void maybeOpenOnboardingWizard();
   syncOpsAvailability();
   startPolling();
+}
+
+async function maybeOpenOnboardingWizard() {
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem('tars.onboarding.done') === '1') return;
+    const mod = await loadUi('contract');
+    if (mod && typeof mod.openWizardModal === 'function') {
+      const contractMeta = allEntries().find((e) => e && e.id === 'contract') || { id: 'contract', title: '引导与设置' };
+      const wctx = makeCtx(contractMeta);
+      mod.openWizardModal(wctx, wctx.ui);
+    }
+  } catch { /* 向导弹窗加载失败不阻塞主界面 */ }
 }
 
 /* 自测句柄：只读暴露内部状态与受控动作，供 CDP 验收；不改变插件页 ctx 形状 */

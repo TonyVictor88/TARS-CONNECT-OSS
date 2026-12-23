@@ -513,7 +513,6 @@ function makeBlock(ui, title) {
 /* ---- 折叠页栏（accordion）：六节标题行可点，role=button + aria-expanded + aria-controls，键盘可达 ---- */
 
 const SECTIONS = [
-  { id: 'wizard', title: '首次启动向导' },
   { id: 'quick', title: '快速开始' },
   { id: 'gate', title: '路由与写门' },
   { id: 'schema', title: '契约参考' },
@@ -523,8 +522,9 @@ const SECTIONS = [
 ];
 
 const ONBOARD_DONE_KEY = 'tars.onboarding.done';
+const WIZARD_BACKDROP_ID = 'tars-wizard-backdrop';
 
-function isOnboardingDone() {
+export function isOnboardingDone() {
   try {
     return typeof localStorage !== 'undefined' && localStorage.getItem(ONBOARD_DONE_KEY) === '1';
   } catch {
@@ -540,6 +540,43 @@ function setOnboardingDone(done) {
   } catch { /* ignore storage restrictions */ }
 }
 
+function styleActionBtn(el, primary) {
+  el.setAttribute('role', 'button');
+  el.style.display = 'inline-flex';
+  el.style.alignItems = 'center';
+  el.style.justifyContent = 'center';
+  el.style.minHeight = '28px';
+  el.style.padding = '0 12px';
+  el.style.fontSize = '12px';
+  el.style.lineHeight = '1';
+  el.style.whiteSpace = 'nowrap';
+  el.style.cursor = 'pointer';
+  el.style.borderRadius = '2px';
+  el.style.userSelect = 'none';
+  if (primary) {
+    el.style.background = 'var(--led)';
+    el.style.color = 'var(--bg)';
+    el.style.border = '1px solid var(--led)';
+    el.style.fontWeight = '600';
+  } else {
+    el.style.background = 'var(--bg)';
+    el.style.color = 'var(--led)';
+    el.style.border = '1px solid var(--led)';
+  }
+  return el;
+}
+
+function styleInput(el) {
+  el.style.minHeight = '30px';
+  el.style.padding = '4px 10px';
+  el.style.background = 'var(--bg)';
+  el.style.color = 'var(--ink)';
+  el.style.border = '1px solid var(--line)';
+  el.style.borderRadius = '2px';
+  el.style.fontSize = '12px';
+  return el;
+}
+
 async function wizardPostJson(url, body) {
   const res = await fetch(url, {
     method: 'POST',
@@ -549,46 +586,81 @@ async function wizardPostJson(url, body) {
   return res.json();
 }
 
-function fillWizard(ui, box, ctx) {
+function fillWizard(ui, box, ctx, hooks) {
   const wrap = ui.el('div', '');
   wrap.style.display = 'flex';
   wrap.style.flexDirection = 'column';
-  wrap.style.gap = '10px';
+  wrap.style.gap = '12px';
 
-  const makeStep = (title) => {
+  const makeStep = (no, title) => {
     const s = ui.el('div', '');
     s.style.border = '1px solid var(--line)';
-    s.style.padding = '10px';
-    s.appendChild(ui.el('div', '', title));
+    s.style.background = 'var(--panel)';
+    s.style.padding = '12px 14px';
+    const head = ui.el('div', '');
+    head.style.display = 'flex';
+    head.style.alignItems = 'center';
+    head.style.gap = '8px';
+    head.style.marginBottom = '6px';
+    const badge = ui.el('span', '', String(no));
+    badge.style.display = 'inline-flex';
+    badge.style.alignItems = 'center';
+    badge.style.justifyContent = 'center';
+    badge.style.width = '20px';
+    badge.style.height = '20px';
+    badge.style.fontSize = '11px';
+    badge.style.fontWeight = '600';
+    badge.style.background = 'var(--led)';
+    badge.style.color = 'var(--bg)';
+    const label = ui.el('span', '', title);
+    label.style.color = 'var(--ink)';
+    label.style.fontWeight = '600';
+    label.style.fontSize = '13px';
+    head.appendChild(badge);
+    head.appendChild(label);
+    s.appendChild(head);
     return s;
   };
 
-  const s1 = makeStep('1. 环境与 CLI 自动体检');
-  const probeBody = ui.el('div', 'muted', '体检中…');
-  probeBody.style.marginTop = '4px';
-  const reprobeBtn = ui.el('button', 'btn-mini', '重新体检');
-  reprobeBtn.style.marginTop = '6px';
-  s1.appendChild(probeBody);
-  s1.appendChild(reprobeBtn);
+  const s1 = makeStep(1, '环境与 CLI 自动体检');
+  const s1Row = ui.el('div', '');
+  s1Row.style.display = 'flex';
+  s1Row.style.alignItems = 'center';
+  s1Row.style.justifyContent = 'space-between';
+  s1Row.style.gap = '10px';
+  s1Row.style.flexWrap = 'wrap';
+  const probeBody = ui.el('div', '', '体检中…');
+  probeBody.style.color = 'var(--ink)';
+  probeBody.style.fontSize = '12px';
+  probeBody.style.flex = '1 1 280px';
+  const reprobeBtn = styleActionBtn(onActivate(ui.el('span', 'wizard-btn', '重新体检'), () => { void runProbe(); }), false);
+  s1Row.appendChild(probeBody);
+  s1Row.appendChild(reprobeBtn);
+  s1.appendChild(s1Row);
 
-  const s2 = makeStep('2. 推荐运行风味与 Lite 直连配置');
+  const s2 = makeStep(2, '推荐运行风味与 Lite 直连配置');
   const flavorBody = ui.el('div', 'muted', '等待体检结果…');
-  flavorBody.style.marginTop = '4px';
+  flavorBody.style.fontSize = '12px';
   const cfgRow = ui.el('div', '');
   cfgRow.style.display = 'flex';
   cfgRow.style.flexWrap = 'wrap';
+  cfgRow.style.alignItems = 'center';
   cfgRow.style.gap = '8px';
-  cfgRow.style.marginTop = '6px';
-  const baseUrlInput = ui.el('input', 'tars-input');
+  cfgRow.style.marginTop = '8px';
+  const baseUrlInput = styleInput(ui.el('input', 'tars-input'));
   baseUrlInput.placeholder = 'OpenAI 兼容 baseUrl';
-  baseUrlInput.style.minWidth = '220px';
-  const modelInput = ui.el('input', 'tars-input');
+  baseUrlInput.style.minWidth = '210px';
+  baseUrlInput.style.flex = '1 1 210px';
+  const modelInput = styleInput(ui.el('input', 'tars-input'));
   modelInput.placeholder = '模型名';
-  const apiKeyInput = ui.el('input', 'tars-input');
+  modelInput.style.minWidth = '140px';
+  const apiKeyInput = styleInput(ui.el('input', 'tars-input'));
   apiKeyInput.type = 'password';
   apiKeyInput.placeholder = 'API Key（本地可留空）';
-  const saveCfgBtn = ui.el('button', 'btn-mini', '保存 Lite 配置');
+  apiKeyInput.style.minWidth = '160px';
+  const saveCfgBtn = styleActionBtn(ui.el('span', 'wizard-btn', '保存 Lite 配置'), false);
   const cfgNote = ui.el('span', 'muted', '');
+  cfgNote.style.fontSize = '12px';
   cfgRow.appendChild(baseUrlInput);
   cfgRow.appendChild(modelInput);
   cfgRow.appendChild(apiKeyInput);
@@ -597,40 +669,44 @@ function fillWizard(ui, box, ctx) {
   s2.appendChild(flavorBody);
   s2.appendChild(cfgRow);
 
-  const s3 = makeStep('3. 创建并激活 .tars-save 存档槽');
+  const s3 = makeStep(3, '创建并激活 .tars-save 存档槽');
   const slotRow = ui.el('div', '');
   slotRow.style.display = 'flex';
   slotRow.style.flexWrap = 'wrap';
+  slotRow.style.alignItems = 'center';
   slotRow.style.gap = '8px';
-  slotRow.style.marginTop = '6px';
-  const slotInput = ui.el('input', 'tars-input');
+  slotRow.style.marginTop = '4px';
+  const slotInput = styleInput(ui.el('input', 'tars-input'));
   slotInput.value = 'default';
-  const agentInput = ui.el('input', 'tars-input');
+  slotInput.placeholder = '槽位 ID';
+  const agentInput = styleInput(ui.el('input', 'tars-input'));
   agentInput.value = 'AI 伙伴';
-  const createSlotBtn = ui.el('button', 'btn-mini', '创建并激活');
+  agentInput.placeholder = '伙伴名称';
+  const createSlotBtn = styleActionBtn(ui.el('span', 'wizard-btn', '创建并激活'), false);
   const slotNote = ui.el('span', 'muted', '');
+  slotNote.style.fontSize = '12px';
   slotRow.appendChild(slotInput);
   slotRow.appendChild(agentInput);
   slotRow.appendChild(createSlotBtn);
   slotRow.appendChild(slotNote);
   s3.appendChild(slotRow);
 
-  const s4 = makeStep('4. 勾选启用插件');
+  const s4 = makeStep(4, '勾选启用插件');
   const pluginBox = ui.el('div', '');
   pluginBox.style.display = 'grid';
   pluginBox.style.gridTemplateColumns = 'repeat(auto-fill, minmax(220px, 1fr))';
-  pluginBox.style.gap = '6px';
+  pluginBox.style.gap = '8px';
   pluginBox.style.marginTop = '6px';
   const applyRow = ui.el('div', '');
   applyRow.style.display = 'flex';
+  applyRow.style.flexWrap = 'wrap';
   applyRow.style.gap = '8px';
-  applyRow.style.marginTop = '8px';
+  applyRow.style.marginTop = '10px';
   applyRow.style.alignItems = 'center';
-  const applyBtn = ui.el('button', 'btn-mini', '应用勾选');
-  const doneBtn = ui.el('button', 'btn-mini', isOnboardingDone() ? '恢复首次自动展开' : '完成向导（下次不再自动展开）');
+  const applyBtn = styleActionBtn(ui.el('span', 'wizard-btn', '应用勾选'), false);
   const applyNote = ui.el('span', 'muted', '');
+  applyNote.style.fontSize = '12px';
   applyRow.appendChild(applyBtn);
-  applyRow.appendChild(doneBtn);
   applyRow.appendChild(applyNote);
   s4.appendChild(pluginBox);
   s4.appendChild(applyRow);
@@ -682,6 +758,8 @@ function fillWizard(ui, box, ctx) {
           label.style.display = 'flex';
           label.style.gap = '6px';
           label.style.alignItems = 'center';
+          label.style.fontSize = '12px';
+          label.style.color = 'var(--ink)';
           const cb = document.createElement('input');
           cb.type = 'checkbox';
           cb.checked = Boolean(item.enabled);
@@ -696,7 +774,7 @@ function fillWizard(ui, box, ctx) {
     }
   };
 
-  saveCfgBtn.addEventListener('click', () => {
+  onActivate(saveCfgBtn, () => {
     void wizardPostJson('/api/onboarding/lite-config', {
       baseUrl: baseUrlInput.value.trim(),
       model: modelInput.value.trim(),
@@ -709,7 +787,7 @@ function fillWizard(ui, box, ctx) {
     }).catch((err) => { cfgNote.textContent = '保存异常：' + (err && err.message ? err.message : String(err)); });
   });
 
-  createSlotBtn.addEventListener('click', () => {
+  onActivate(createSlotBtn, () => {
     const slotId = slotInput.value.trim() || 'default';
     const agentName = agentInput.value.trim() || 'AI 伙伴';
     void (async () => {
@@ -725,7 +803,7 @@ function fillWizard(ui, box, ctx) {
     })();
   });
 
-  applyBtn.addEventListener('click', () => {
+  onActivate(applyBtn, () => {
     void (async () => {
       const changed = checkboxes.filter((x) => x.cb.checked !== x.initial);
       if (!changed.length) { applyNote.textContent = '没有改动'; return; }
@@ -744,18 +822,139 @@ function fillWizard(ui, box, ctx) {
         else { failCount += 1; }
       }
       applyNote.textContent = '已应用：成功 ' + okCount + ' 项，失败 ' + failCount + ' 项';
+      if (hooks && typeof hooks.onStatus === 'function') hooks.onStatus(applyNote.textContent);
     })();
   });
 
-  doneBtn.addEventListener('click', () => {
-    const nextDone = !isOnboardingDone();
-    setOnboardingDone(nextDone);
-    doneBtn.textContent = nextDone ? '恢复首次自动展开' : '完成向导（下次不再自动展开）';
-    applyNote.textContent = nextDone ? '已标记向导完成，后续可随时在「引导与设置」中再次打开' : '已恢复首次打开时自动展开';
-  });
-
-  reprobeBtn.addEventListener('click', () => { void runProbe(); });
   return { runProbe };
+}
+
+export function openWizardModal(ctx, uiArg) {
+  const ui = uiArg || (ctx && ctx.ui);
+  if (!ui || typeof document === 'undefined') return null;
+  const existing = document.getElementById(WIZARD_BACKDROP_ID);
+  if (existing) existing.remove();
+
+  const lastFocus = document.activeElement;
+  const backdrop = ui.el('div', 'set-modal-backdrop');
+  backdrop.id = WIZARD_BACKDROP_ID;
+  backdrop.style.padding = '20px';
+
+  const dialog = ui.el('div', 'set-modal-dialog');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-labelledby', 'tars-wizard-title');
+  dialog.style.background = 'var(--bg)';
+  dialog.style.border = '1px solid var(--line)';
+  dialog.style.width = 'min(820px, 94vw)';
+  dialog.style.height = 'auto';
+  dialog.style.maxHeight = '86vh';
+  dialog.style.display = 'flex';
+  dialog.style.flexDirection = 'column';
+  dialog.style.overflow = 'hidden';
+
+  const head = ui.el('div', '');
+  head.style.display = 'flex';
+  head.style.alignItems = 'center';
+  head.style.justifyContent = 'space-between';
+  head.style.gap = '12px';
+  head.style.padding = '14px 18px';
+  head.style.borderBottom = '1px solid var(--line)';
+  const titleWrap = ui.el('div', '');
+  titleWrap.style.display = 'flex';
+  titleWrap.style.alignItems = 'center';
+  titleWrap.style.gap = '10px';
+  titleWrap.style.flexWrap = 'wrap';
+  const titleBadge = ui.el('span', '', '首次启动向导');
+  titleBadge.id = 'tars-wizard-title';
+  titleBadge.style.display = 'inline-flex';
+  titleBadge.style.alignItems = 'center';
+  titleBadge.style.minHeight = '24px';
+  titleBadge.style.padding = '2px 10px';
+  titleBadge.style.background = 'var(--led)';
+  titleBadge.style.color = 'var(--bg)';
+  titleBadge.style.fontWeight = '600';
+  titleBadge.style.fontSize = '13px';
+  const sub = ui.el('span', 'muted', '4 步完成环境体检、模型直连、存档槽与插件启用');
+  sub.style.fontSize = '12px';
+  titleWrap.appendChild(titleBadge);
+  titleWrap.appendChild(sub);
+
+  const closeBtn = styleActionBtn(ui.el('span', 'wizard-btn', '×'), false);
+  closeBtn.setAttribute('aria-label', '关闭首次启动向导');
+  closeBtn.style.minWidth = '28px';
+  closeBtn.style.padding = '0';
+  closeBtn.style.fontSize = '15px';
+  closeBtn.style.border = '1px solid var(--line)';
+  closeBtn.style.color = 'var(--ink)';
+  head.appendChild(titleWrap);
+  head.appendChild(closeBtn);
+
+  const body = ui.el('div', '');
+  body.style.padding = '16px 18px';
+  body.style.overflowY = 'auto';
+  body.style.flex = '1 1 auto';
+  body.style.minHeight = '0';
+
+  const foot = ui.el('div', '');
+  foot.style.display = 'flex';
+  foot.style.alignItems = 'center';
+  foot.style.justifyContent = 'space-between';
+  foot.style.gap = '10px';
+  foot.style.flexWrap = 'wrap';
+  foot.style.padding = '12px 18px';
+  foot.style.borderTop = '1px solid var(--line)';
+  const footNote = ui.el('span', 'muted', '后续可随时在「引导与设置」中点击「首次启动向导」再次打开');
+  footNote.style.fontSize = '12px';
+  const footBtns = ui.el('div', '');
+  footBtns.style.display = 'flex';
+  footBtns.style.gap = '8px';
+  footBtns.style.alignItems = 'center';
+
+  const close = () => {
+    document.removeEventListener('keydown', onKey);
+    if (backdrop.parentElement) backdrop.remove();
+    if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+  };
+  const onKey = (e) => {
+    if (e && e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    }
+  };
+
+  const laterBtn = styleActionBtn(ui.el('span', 'wizard-btn', '稍后再说'), false);
+  laterBtn.style.border = '1px solid var(--line)';
+  laterBtn.style.color = 'var(--ink)';
+  const finishBtn = styleActionBtn(
+    ui.el('span', 'wizard-btn', isOnboardingDone() ? '完成并关闭' : '完成向导（不再自动弹出）'),
+    true,
+  );
+  footBtns.appendChild(laterBtn);
+  footBtns.appendChild(finishBtn);
+  foot.appendChild(footNote);
+  foot.appendChild(footBtns);
+
+  dialog.appendChild(head);
+  dialog.appendChild(body);
+  dialog.appendChild(foot);
+  backdrop.appendChild(dialog);
+  document.body.appendChild(backdrop);
+
+  onActivate(closeBtn, close);
+  onActivate(laterBtn, close);
+  onActivate(finishBtn, () => {
+    setOnboardingDone(true);
+    close();
+  });
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) close();
+  });
+  document.addEventListener('keydown', onKey);
+
+  const wiz = fillWizard(ui, body, ctx, { onStatus: (msg) => { footNote.textContent = msg; } });
+  void wiz.runProbe();
+  return { close };
 }
 
 let currentAccordion = null;
@@ -848,9 +1047,18 @@ function buildShell(ui) {
   meta.style.marginTop = '12px';
   titleBox.appendChild(meta);
   headBox.appendChild(titleBox);
+  const headBtns = ui.el('div', '');
+  headBtns.style.display = 'flex';
+  headBtns.style.alignItems = 'center';
+  headBtns.style.gap = '8px';
+  headBtns.style.flexWrap = 'wrap';
+  const openWizardBtn = styleActionBtn(ui.el('span', 'wizard-btn', '首次启动向导'), true);
+  openWizardBtn.title = '打开首次启动向导弹窗';
   const copyAll = ui.el('span', 'tool-btn', '复制全部 JSON');
   copyAll.title = '复制契约规范全文';
-  headBox.appendChild(copyAll);
+  headBtns.appendChild(openWizardBtn);
+  headBtns.appendChild(copyAll);
+  headBox.appendChild(headBtns);
   const actionsHost = ui.el('div', 'head-actions');
   headBox.appendChild(actionsHost);
   root.appendChild(headBox);
@@ -942,6 +1150,7 @@ function buildShell(ui) {
   return {
     root,
     meta,
+    openWizardBtn,
     copyAll,
     actionsHost,
     acc,
@@ -1084,6 +1293,9 @@ export default {
     const root = state.refs.root;
     root.__contractState = state;
 
+    onActivate(state.refs.openWizardBtn, () => {
+      openWizardModal(ctx, ui);
+    });
     onActivate(state.refs.copyAll, () => {
       if (!state.copyAllText) return;
       void copyText(state.copyAllText, state.refs.copyAll, null);
@@ -1111,15 +1323,8 @@ export default {
     /* ⑤ 设置：共用 _shared 单实现面板（与 #settings 薄壳同一份） */
     state.settingsHandle = await renderSettingsPanel(ctx, state.refs.settingsBox);
 
-    /* 0 首次启动向导：合入引导与设置，首次打开默认展开，后续可随时点击重开 */
-    const wizardSec = currentAccordion && currentAccordion.sections && currentAccordion.sections.wizard;
-    if (wizardSec && wizardSec.body) {
-      const wiz = fillWizard(ui, wizardSec.body, ctx);
-      void wiz.runProbe();
-    }
-
-    /* 深链展开：#help/<name>；首次未完成向导时默认展开 wizard，完成后默认 quick */
-    openSection(sectionFromHash() || (isOnboardingDone() ? 'quick' : 'wizard'));
+    /* 深链展开：#help/<name>；默认展开快速开始（首次启动向导改为独立弹窗 + 顶部按钮触发） */
+    openSection(sectionFromHash() || 'quick');
 
     return root;
   },
