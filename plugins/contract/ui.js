@@ -522,6 +522,7 @@ const SECTIONS = [
 ];
 
 const ONBOARD_DONE_KEY = 'tars.onboarding.done';
+const ONBOARD_DISMISSED_KEY = 'tars.onboarding.dismissed';
 const WIZARD_BACKDROP_ID = 'tars-wizard-backdrop';
 
 export function isOnboardingDone() {
@@ -532,12 +533,27 @@ export function isOnboardingDone() {
   }
 }
 
+function setOnboardingDismissed() {
+  try {
+    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(ONBOARD_DISMISSED_KEY, '1');
+  } catch { /* ignore storage restrictions */ }
+}
+
 function setOnboardingDone(done) {
   try {
-    if (typeof localStorage === 'undefined') return;
-    if (done) localStorage.setItem(ONBOARD_DONE_KEY, '1');
-    else localStorage.removeItem(ONBOARD_DONE_KEY);
+    if (typeof localStorage !== 'undefined') {
+      if (done) localStorage.setItem(ONBOARD_DONE_KEY, '1');
+      else localStorage.removeItem(ONBOARD_DONE_KEY);
+    }
+    if (done && typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(ONBOARD_DISMISSED_KEY, '1');
+    }
   } catch { /* ignore storage restrictions */ }
+  void fetch('/api/onboarding/status', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ done: Boolean(done) }),
+  }).catch(() => { /* ignore offline persistence error; localStorage still holds state */ });
 }
 
 async function wizardPostJson(url, body) {
@@ -553,77 +569,127 @@ function fillWizard(ui, box, ctx, hooks) {
   const wrap = ui.el('div', 'blocks');
   wrap.style.gap = '10px';
 
-  const makeStep = (no, title) => {
+  const makeStep = (no, title, hint) => {
     const s = ui.el('div', 'block');
     const head = ui.el('div', 'block-head');
     head.appendChild(ui.el('div', 'block-title', no + ' · ' + title));
     const body = ui.el('div', 'block-body');
+    if (hint) {
+      const h = ui.el('div', 'setting-hint', hint);
+      h.style.marginBottom = '8px';
+      body.appendChild(h);
+    }
     s.appendChild(head);
     s.appendChild(body);
     return { s, body };
   };
 
-  const s1 = makeStep(1, '环境与 CLI 自动体检');
+  const makeLabeledInput = (labelText, placeholder, type) => {
+    const boxEl = ui.el('div', '');
+    boxEl.style.display = 'flex';
+    boxEl.style.flexDirection = 'column';
+    boxEl.style.gap = '4px';
+    boxEl.style.flex = '1 1 180px';
+    boxEl.style.minWidth = '160px';
+    boxEl.appendChild(ui.el('span', 'setting-hint', labelText));
+    const inp = ui.el('input', 'tars-input');
+    if (type) inp.type = type;
+    inp.placeholder = placeholder || '';
+    boxEl.appendChild(inp);
+    return { boxEl, inp };
+  };
+
+  const s1 = makeStep(1, '电脑环境检查', '这一步自动完成，不用你手动操作。');
   const s1Row = ui.el('div', '');
   s1Row.style.display = 'flex';
   s1Row.style.alignItems = 'center';
   s1Row.style.justifyContent = 'space-between';
   s1Row.style.gap = '10px';
   s1Row.style.flexWrap = 'wrap';
-  const probeBody = ui.el('div', 'setting-hint', '体检中…');
+  const probeBody = ui.el('div', '', '正在检查你的电脑环境…');
+  probeBody.style.fontSize = '12.5px';
   probeBody.style.flex = '1 1 280px';
-  const reprobeBtn = onActivate(ui.el('span', 'tool-btn', '重新体检'), () => { void runProbe(); });
+  const reprobeBtn = onActivate(ui.el('span', 'tool-btn', '重新检查'), () => { void runProbe(); });
   s1Row.appendChild(probeBody);
   s1Row.appendChild(reprobeBtn);
   s1.body.appendChild(s1Row);
 
-  const s2 = makeStep(2, '推荐运行风味与 Lite 直连配置');
-  const flavorBody = ui.el('div', 'setting-hint', '等待体检结果…');
+  const s2 = makeStep(2, '连接一个 AI 模型', '填好后就能直接在「对话」页聊天；暂时没有密钥可以先跳过，之后随时来改。');
+  const flavorBody = ui.el('div', 'setting-hint', '快速填入常用服务：');
+  flavorBody.style.marginBottom = '6px';
+  const presetRow = ui.el('div', '');
+  presetRow.style.display = 'flex';
+  presetRow.style.flexWrap = 'wrap';
+  presetRow.style.gap = '8px';
+  presetRow.style.marginBottom = '10px';
+
   const cfgRow = ui.el('div', '');
   cfgRow.style.display = 'flex';
   cfgRow.style.flexWrap = 'wrap';
-  cfgRow.style.alignItems = 'center';
-  cfgRow.style.gap = '8px';
-  cfgRow.style.marginTop = '8px';
-  const baseUrlInput = ui.el('input', 'tars-input');
-  baseUrlInput.placeholder = 'OpenAI 兼容 baseUrl';
-  baseUrlInput.style.flex = '1 1 210px';
-  const modelInput = ui.el('input', 'tars-input');
-  modelInput.placeholder = '模型名';
-  const apiKeyInput = ui.el('input', 'tars-input');
-  apiKeyInput.type = 'password';
-  apiKeyInput.placeholder = 'API Key（本地可留空）';
-  const saveCfgBtn = ui.el('span', 'tool-btn', '保存 Lite 配置');
-  const cfgNote = ui.el('span', 'setting-hint', '');
-  cfgRow.appendChild(baseUrlInput);
-  cfgRow.appendChild(modelInput);
-  cfgRow.appendChild(apiKeyInput);
-  cfgRow.appendChild(saveCfgBtn);
-  cfgRow.appendChild(cfgNote);
-  s2.body.appendChild(flavorBody);
-  s2.body.appendChild(cfgRow);
+  cfgRow.style.alignItems = 'flex-end';
+  cfgRow.style.gap = '10px';
+  const urlF = makeLabeledInput('接口地址', '例：https://api.deepseek.com/v1');
+  urlF.boxEl.style.flex = '1.4 1 230px';
+  const modelF = makeLabeledInput('模型名字', '例：deepseek-chat');
+  const keyF = makeLabeledInput('API 密钥（本地模型可留空）', '粘贴你的密钥', 'password');
+  const baseUrlInput = urlF.inp;
+  const modelInput = modelF.inp;
+  const apiKeyInput = keyF.inp;
 
-  const s3 = makeStep(3, '创建并激活 .tars-save 存档槽');
+  const saveBar = ui.el('div', '');
+  saveBar.style.display = 'flex';
+  saveBar.style.flexWrap = 'wrap';
+  saveBar.style.alignItems = 'center';
+  saveBar.style.gap = '10px';
+  saveBar.style.marginTop = '10px';
+  const saveCfgBtn = ui.el('span', 'tool-btn is-active', '保存模型设置');
+  const cfgNote = ui.el('span', 'setting-hint', '');
+  saveBar.appendChild(saveCfgBtn);
+  saveBar.appendChild(cfgNote);
+
+  [
+    { label: 'DeepSeek 官方', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', tip: '已填入 DeepSeek 官方地址，粘贴 API 密钥后点「保存模型设置」' },
+    { label: '本地 Ollama', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', tip: '已填入本地 Ollama 地址，密钥留空直接保存即可' },
+    { label: '其他兼容接口', url: '', model: '', tip: '请填入你的服务商提供的接口地址、模型名和密钥' },
+  ].forEach((p) => {
+    presetRow.appendChild(onActivate(ui.el('span', 'tool-btn', p.label), () => {
+      if (p.url) baseUrlInput.value = p.url;
+      if (p.model) modelInput.value = p.model;
+      cfgNote.textContent = p.tip;
+      if (p.url) apiKeyInput.focus();
+      else baseUrlInput.focus();
+    }));
+  });
+
+  cfgRow.appendChild(urlF.boxEl);
+  cfgRow.appendChild(modelF.boxEl);
+  cfgRow.appendChild(keyF.boxEl);
+  s2.body.appendChild(flavorBody);
+  s2.body.appendChild(presetRow);
+  s2.body.appendChild(cfgRow);
+  s2.body.appendChild(saveBar);
+
+  const s3 = makeStep(3, '给你的 AI 伙伴起个名字（可选）', '它的记忆会保存在独立存档里，以后换模型也不会忘掉你的偏好。直接用默认名字也没关系。');
   const slotRow = ui.el('div', '');
   slotRow.style.display = 'flex';
   slotRow.style.flexWrap = 'wrap';
-  slotRow.style.alignItems = 'center';
-  slotRow.style.gap = '8px';
-  const slotInput = ui.el('input', 'tars-input');
-  slotInput.value = 'default';
-  slotInput.placeholder = '槽位 ID';
-  const agentInput = ui.el('input', 'tars-input');
-  agentInput.value = 'AI 伙伴';
-  agentInput.placeholder = '伙伴名称';
-  const createSlotBtn = ui.el('span', 'tool-btn', '创建并激活');
+  slotRow.style.alignItems = 'flex-end';
+  slotRow.style.gap = '10px';
+  const agentF = makeLabeledInput('伙伴名字', '例：小助手');
+  agentF.inp.value = 'AI 伙伴';
+  const slotF = makeLabeledInput('存档编号（一般不用改）', 'default');
+  slotF.inp.value = 'default';
+  const agentInput = agentF.inp;
+  const slotInput = slotF.inp;
+  const createSlotBtn = ui.el('span', 'tool-btn', '保存并启用存档');
   const slotNote = ui.el('span', 'setting-hint', '');
-  slotRow.appendChild(slotInput);
-  slotRow.appendChild(agentInput);
+  slotRow.appendChild(agentF.boxEl);
+  slotRow.appendChild(slotF.boxEl);
   slotRow.appendChild(createSlotBtn);
   slotRow.appendChild(slotNote);
   s3.body.appendChild(slotRow);
 
-  const s4 = makeStep(4, '勾选启用插件');
+  const s4 = makeStep(4, '选择想开启的功能（可选）', '常用功能已经默认勾好，以后随时可以去左侧「插件市场」开关，直接跳过也没问题。');
   const pluginBox = ui.el('div', '');
   pluginBox.style.display = 'grid';
   pluginBox.style.gridTemplateColumns = 'repeat(auto-fill, minmax(220px, 1fr))';
@@ -631,10 +697,10 @@ function fillWizard(ui, box, ctx, hooks) {
   const applyRow = ui.el('div', '');
   applyRow.style.display = 'flex';
   applyRow.style.flexWrap = 'wrap';
-  applyRow.style.gap = '8px';
+  applyRow.style.gap = '10px';
   applyRow.style.marginTop = '10px';
   applyRow.style.alignItems = 'center';
-  const applyBtn = ui.el('span', 'tool-btn', '应用勾选');
+  const applyBtn = ui.el('span', 'tool-btn', '应用功能开关');
   const applyNote = ui.el('span', 'setting-hint', '');
   applyRow.appendChild(applyBtn);
   applyRow.appendChild(applyNote);
@@ -646,12 +712,6 @@ function fillWizard(ui, box, ctx, hooks) {
   wrap.appendChild(s3.s);
   wrap.appendChild(s4.s);
   box.appendChild(wrap);
-
-  const FLAVOR_LABELS = {
-    'local-api': '本地推理 API（检测到 Ollama / OpenAI 兼容服务）',
-    'external-cli': 'Tier 2 外部 CLI 沙箱（检测到本地已安装 CLI）',
-    'lite-cloud-api': 'Lite 零桥直连模式（任意 OpenAI 兼容云端 API）',
-  };
 
   let checkboxes = [];
 
@@ -665,19 +725,15 @@ function fillWizard(ui, box, ctx, hooks) {
       if (r && r.ok !== false) {
         const c = r.clis || {};
         const found = Object.keys(c).filter((k) => c[k]);
-        probeBody.textContent = '系统: ' + r.platform + '/' + r.arch
-          + ' · Node: ' + r.nodeVersion
-          + ' · 内存: ' + r.totalMemGb + ' GB'
-          + ' · CPU: ' + r.cpus + ' 核'
-          + ' · 已检测工具: ' + (found.length ? found.join(', ') : '无');
-        flavorBody.textContent = '推荐：' + (FLAVOR_LABELS[r.recommendedFlavor] || r.recommendedFlavor);
+        const osName = r.platform === 'win32' ? 'Windows' : r.platform === 'darwin' ? 'macOS' : r.platform;
+        probeBody.textContent = '已就绪 · ' + osName + ' 系统 · 内存 ' + r.totalMemGb + ' GB · 已找到的本地工具：' + (found.length ? found.join('、') : '无（直接填在线模型也能用）');
       }
       if (lc && lc.ok !== false) {
         baseUrlInput.value = lc.baseUrl || '';
         modelInput.value = lc.model || '';
         agentInput.value = lc.agentName || 'AI 伙伴';
         slotInput.value = lc.saveSlot || 'default';
-        cfgNote.textContent = lc.configured ? ('已配置' + (lc.hasApiKey ? '（含密钥）' : '')) : '未配置';
+        cfgNote.textContent = lc.configured ? ('已连接' + (lc.hasApiKey ? '（已保存密钥）' : '')) : '尚未填写（可以先跳过）';
       }
       if (mk && Array.isArray(mk.items)) {
         pluginBox.replaceChildren();
@@ -685,6 +741,7 @@ function fillWizard(ui, box, ctx, hooks) {
         for (const item of mk.items) {
           if (!item.installed || item.id === 'plugins') continue;
           const label = ui.el('label', '');
+          label.title = item.id;
           label.style.display = 'flex';
           label.style.gap = '6px';
           label.style.alignItems = 'center';
@@ -692,13 +749,13 @@ function fillWizard(ui, box, ctx, hooks) {
           cb.type = 'checkbox';
           cb.checked = Boolean(item.enabled);
           label.appendChild(cb);
-          label.appendChild(ui.el('span', '', item.name + ' (' + item.id + ')'));
+          label.appendChild(ui.el('span', '', item.name));
           pluginBox.appendChild(label);
           checkboxes.push({ id: item.id, initial: Boolean(item.enabled), cb });
         }
       }
     } catch (err) {
-      probeBody.textContent = '体检异常：' + (err && err.message ? err.message : String(err));
+      probeBody.textContent = '检查暂时失败，可以直接点右下角跳过：' + (err && err.message ? err.message : String(err));
     }
   };
 
@@ -711,7 +768,7 @@ function fillWizard(ui, box, ctx, hooks) {
       saveSlot: slotInput.value.trim() || 'default',
     }).then((res) => {
       apiKeyInput.value = '';
-      cfgNote.textContent = res && res.ok ? '已保存（不回显密钥）' : ((res && res.error) || '保存失败');
+      cfgNote.textContent = res && res.ok ? '已保存，可以去左侧「对话」页开始聊天了' : ((res && res.error) || '保存失败，请检查地址和模型名');
     }).catch((err) => { cfgNote.textContent = '保存异常：' + (err && err.message ? err.message : String(err)); });
   });
 
@@ -723,10 +780,10 @@ function fillWizard(ui, box, ctx, hooks) {
         const created = await wizardPostJson('/api/saves/slots', { slotId, agentName });
         const active = await wizardPostJson('/api/saves/active', { slotId });
         slotNote.textContent = active && active.ok
-          ? ('已激活槽位 ' + slotId + (created && created.ok ? '（新建）' : '（复用既有）'))
-          : ((active && active.error) || '激活失败');
+          ? ('已启用「' + agentName + '」存档' + (created && created.ok ? '' : '（复用已有存档）'))
+          : ((active && active.error) || '保存失败');
       } catch (err) {
-        slotNote.textContent = '建槽异常：' + (err && err.message ? err.message : String(err));
+        slotNote.textContent = '保存异常：' + (err && err.message ? err.message : String(err));
       }
     })();
   });
@@ -749,7 +806,7 @@ function fillWizard(ui, box, ctx, hooks) {
         if (res.ok) { item.initial = item.cb.checked; okCount += 1; }
         else { failCount += 1; }
       }
-      applyNote.textContent = '已应用：成功 ' + okCount + ' 项，失败 ' + failCount + ' 项';
+      applyNote.textContent = '已更新：成功 ' + okCount + ' 项' + (failCount ? '，失败 ' + failCount + ' 项' : '');
       if (hooks && typeof hooks.onStatus === 'function') hooks.onStatus(applyNote.textContent);
     })();
   });
@@ -786,7 +843,7 @@ export function openWizardModal(ctx, uiArg) {
   titleWrap.style.flexWrap = 'wrap';
   const titleBadge = ui.el('span', 'block-title', '首次启动向导');
   titleBadge.id = 'tars-wizard-title';
-  const sub = ui.el('span', 'setting-hint', '4 步完成环境体检、模型直连、存档槽与插件启用');
+  const sub = ui.el('span', 'setting-hint', '简单设置一下就能开聊，全部步骤都可跳过');
   titleWrap.appendChild(titleBadge);
   titleWrap.appendChild(sub);
 
@@ -813,7 +870,8 @@ export function openWizardModal(ctx, uiArg) {
   footBtns.style.gap = '8px';
   footBtns.style.alignItems = 'center';
 
-  const close = () => {
+  const close = (dismissOnly) => {
+    if (dismissOnly) setOnboardingDismissed();
     document.removeEventListener('keydown', onKey);
     if (backdrop.parentElement) backdrop.remove();
     if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
@@ -821,13 +879,13 @@ export function openWizardModal(ctx, uiArg) {
   const onKey = (e) => {
     if (e && e.key === 'Escape') {
       e.preventDefault();
-      close();
+      close(true);
     }
   };
 
-  const laterBtn = ui.el('span', 'tool-btn', '稍后再说');
+  const laterBtn = ui.el('span', 'tool-btn', '跳过并进入');
   laterBtn.setAttribute('role', 'button');
-  const finishBtn = ui.el('span', 'tool-btn is-active', isOnboardingDone() ? '完成并关闭' : '完成向导（不再自动弹出）');
+  const finishBtn = ui.el('span', 'tool-btn is-active', isOnboardingDone() ? '完成并关闭' : '完成（不再自动弹出）');
   finishBtn.setAttribute('role', 'button');
   footBtns.appendChild(laterBtn);
   footBtns.appendChild(finishBtn);
@@ -840,14 +898,14 @@ export function openWizardModal(ctx, uiArg) {
   backdrop.appendChild(dialog);
   document.body.appendChild(backdrop);
 
-  onActivate(closeBtn, close);
-  onActivate(laterBtn, close);
+  onActivate(closeBtn, () => close(true));
+  onActivate(laterBtn, () => close(true));
   onActivate(finishBtn, () => {
     setOnboardingDone(true);
-    close();
+    close(false);
   });
   backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) close();
+    if (e.target === backdrop) close(true);
   });
   document.addEventListener('keydown', onKey);
 

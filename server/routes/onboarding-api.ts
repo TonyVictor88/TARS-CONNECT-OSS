@@ -11,6 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 export const LITE_CONFIG_FILE = join(REPO_ROOT, 'user-data', 'lite-chat.json');
+export const ONBOARDING_STATE_FILE = join(REPO_ROOT, 'user-data', 'onboarding.json');
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body, null, 2);
@@ -126,10 +127,53 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   }
 }
 
-export function createOnboardingApiHandler(options?: { liteConfigFile?: string }) {
+export function readOnboardingStatus(filePath = ONBOARDING_STATE_FILE) {
+  try {
+    if (!fs.existsSync(filePath)) return { done: false, completedAt: null as string | null };
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return {
+      done: raw && raw.done === true,
+      completedAt: raw && typeof raw.completedAt === 'string' ? raw.completedAt : null,
+    };
+  } catch {
+    return { done: false, completedAt: null as string | null };
+  }
+}
+
+export function saveOnboardingStatus(done: boolean, filePath = ONBOARDING_STATE_FILE) {
+  const payload = {
+    done: Boolean(done),
+    completedAt: done ? new Date().toISOString() : null,
+  };
+  fs.mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8' });
+  fs.renameSync(tmp, filePath);
+  return readOnboardingStatus(filePath);
+}
+
+export function createOnboardingApiHandler(options?: { liteConfigFile?: string; stateFile?: string }) {
   const liteFile = options?.liteConfigFile ?? LITE_CONFIG_FILE;
+  const stateFile = options?.stateFile ?? ONBOARDING_STATE_FILE;
   return async function handleOnboardingApi(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<boolean> {
     if (!pathname.startsWith('/api/onboarding/')) return false;
+    if (req.method === 'GET' && pathname === '/api/onboarding/status') {
+      sendJson(res, 200, { ok: true, ...readOnboardingStatus(stateFile) });
+      return true;
+    }
+    if (req.method === 'POST' && pathname === '/api/onboarding/status') {
+      const body = await readJsonBody(req);
+      if (!body) {
+        sendJson(res, 400, { ok: false, error: 'invalid_json_object' });
+        return true;
+      }
+      try {
+        sendJson(res, 200, { ok: true, ...saveOnboardingStatus(body.done !== false, stateFile) });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return true;
+    }
     if (req.method === 'GET' && pathname === '/api/onboarding/probe') {
       sendJson(res, 200, probeOnboardingEnv());
       return true;

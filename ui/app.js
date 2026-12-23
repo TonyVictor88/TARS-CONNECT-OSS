@@ -3934,6 +3934,14 @@ async function boot() {
 async function maybeOpenOnboardingWizard() {
   try {
     if (typeof localStorage !== 'undefined' && localStorage.getItem('tars.onboarding.done') === '1') return;
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('tars.onboarding.dismissed') === '1') return;
+    const status = await apiGet('/api/onboarding/status');
+    if (!status || status.ok === false || status.done === true) {
+      if (status && status.done === true && typeof localStorage !== 'undefined') {
+        try { localStorage.setItem('tars.onboarding.done', '1'); } catch { /* ignore */ }
+      }
+      return;
+    }
     const mod = await loadUi('contract');
     if (mod && typeof mod.openWizardModal === 'function') {
       const contractMeta = allEntries().find((e) => e && e.id === 'contract') || { id: 'contract', title: '引导与设置' };
