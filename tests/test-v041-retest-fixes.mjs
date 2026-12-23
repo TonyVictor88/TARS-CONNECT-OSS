@@ -171,3 +171,37 @@ test('V040-02/03/12: safety-supervisor declares actions, marketplace uses import
     assert.deepEqual([...entry.permissions].sort(), [...man.permissions].sort(), `${id} permissions mismatch`);
   }
 });
+
+test('N01/N02/N07/V041-02: reject stays rejected, URL path case kept, missing slot snapshot throws, onboarding version is 1.1.0', async (t) => {
+  const { createSafetySupervisor } = await import('../server/data/local/safety-supervisor.ts');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-n01-'));
+  t.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
+
+  // N01: rejected stays rejected; invalid decision fails closed
+  fs.writeFileSync(path.join(tmp, 'proposals.json'), JSON.stringify([
+    { id: 'p1', store: 'vivian-self', action: 'delete', entryId: 'e1', reason: 'test', sessionKey: 'group:1', status: 'pending', createdAt: Date.now() },
+  ]));
+  const sup = createSafetySupervisor({ runtimeDir: tmp });
+  const badRes = sup.decideProposal('p1', 'reject');
+  assert.equal(badRes.ok, false);
+  const rejRes = sup.decideProposal('p1', 'rejected');
+  assert.equal(rejRes.ok, true);
+  assert.equal(sup.getProposals().find((p) => p.id === 'p1').status, 'rejected');
+
+  // N02: URL path case sensitivity preserved + apiKeyCleared persisted on host switch
+  const cfgFile = path.join(tmp, 'lite-chat.json');
+  saveLiteConfig({ baseUrl: 'https://host.example/v1/ProjectA', model: 'm1', apiKey: 'secret-A' }, cfgFile);
+  const diffCase = saveLiteConfig({ baseUrl: 'https://host.example/v1/projecta', model: 'm1', apiKey: '' }, cfgFile);
+  assert.equal(diffCase.hasApiKey, false);
+  assert.equal(JSON.parse(fs.readFileSync(cfgFile, 'utf8')).apiKeyCleared, true);
+
+  // V041-02: exact v0.4.0 onboarding version
+  assert.equal(RETIRED_OFFICIAL_PLUGINS.onboarding.version, '1.1.0');
+  assert.equal(RETIRED_OFFICIAL_PLUGINS.saves.version, '1.0.0');
+
+  // N07: createSnapshot refuses missing slot without creating orphan dir
+  const savesRoot = path.join(tmp, 'saves');
+  const bus = new TarsSaveBus(savesRoot);
+  assert.throws(() => bus.createSnapshot('no-such-slot', 'bad'), /Save slot not found/);
+  assert.equal(fs.existsSync(path.join(savesRoot, 'no-such-slot')), false);
+});

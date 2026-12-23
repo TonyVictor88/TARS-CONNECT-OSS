@@ -82,7 +82,15 @@ export default {
       try {
         const body = await readJson(req);
         const id = typeof body.id === 'string' ? body.id.trim() : '';
-        const decision = body.decision === 'approve' ? 'approve' : body.decision === 'reject' ? 'reject' : null;
+        const decisionMap: Record<string, 'approved' | 'rejected' | 'false_positive'> = {
+          approve: 'approved',
+          approved: 'approved',
+          reject: 'rejected',
+          rejected: 'rejected',
+          false_positive: 'false_positive',
+        };
+        const rawDecision = typeof body.decision === 'string' ? body.decision.trim().toLowerCase() : '';
+        const decision = decisionMap[rawDecision] ?? null;
         if (!id || !decision) {
           ctx.json(res, 400, { ok: false, error: 'id_and_decision_required' });
           return;

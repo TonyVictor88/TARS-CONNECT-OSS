@@ -203,7 +203,10 @@ export async function runDoctor({
 
   let cfg = {};
   if (!source) {
-    const hasBridgeFlavor = bridge || qq || isFile(file('qq-bridge/config.example.json')) || isFile(file('qq-bridge/config.json'));
+    const hasBridgeFlavor = bridge || qq
+      || isFile(file('qq-bridge/src/bridge.js'))
+      || isFile(file('qq-bridge/config.example.json'))
+      || isFile(file('qq-bridge/config.json'));
     if (!hasBridgeFlavor) {
       add('config_json', false, true, '核心包不含 QQ 桥，跳过桥配置检查');
       add('safety_defaults', false, true, '核心包不含 QQ 桥动作闸配置');

@@ -883,7 +883,7 @@ function finalizeStatus(records: PluginRecord[]): void {
 
 export const RETIRED_OFFICIAL_PLUGINS: Readonly<Record<string, { version: string; files: Readonly<Record<string, string>> }>> = {
   onboarding: {
-    version: '1.0.0',
+    version: '1.1.0',
     files: {
       'index.ts': '4669ce1b5e53e8ba5d3bab0b75b589396b18da8cfd44434624f72b181f5ab43b',
       'manifest.json': 'cf5a4258411690c34582644864e71ecde6dbdc3b3bf5ce764bf396d721e7b22c',

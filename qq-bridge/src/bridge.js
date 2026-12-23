@@ -18452,7 +18452,7 @@ async function main() {
     // 没有活跃主会话时绝不为定时计划/复盘新建会话，避免抢占 DSH 会话标题（如变成「群聊黑话与每日复盘」）或空转浪费 token。
     if (!state.sessions?.[key]) {
       log(`[plan] 当前无活跃主会话（${key}），跳过本次自动投递以避免创建新会话或污染标题`);
-      return Promise.resolve(null);
+      return Promise.resolve({ skipped: true, reason: 'no_active_session' });
     }
     // silent：这是给她自己的指令，不是替她对人说话；她愿意回就回，不愿意就别冒出一条消息。
     return deliverPrompt(key, text, { silent: true, skipSlangIndex: true });
@@ -18496,7 +18496,6 @@ async function main() {
         log(`[plan] 定时去重落盘失败（本次不投递）：${error?.message ?? error}`);
         continue;
       }
-      fired.push(slot);
       const label = slot === 'plan' ? '计划' : '复盘';
       let promptText = PLAN_PROMPTS[slot];
       if (slot === 'review') {
@@ -18509,9 +18508,14 @@ async function main() {
         }
       }
       try {
-        Promise.resolve(planDeliver(promptText))
+        const res = planDeliver(promptText);
+        Promise.resolve(res)
+          .then((outcome) => {
+            if (outcome && outcome.skipped === true) return;
+            log(`[plan] 每日${label}已投递（${date} ${planLocalHm(nowMs)}，晚 ${lateMin} 分钟）`);
+          })
           .catch((error) => log(`[plan] 每日${label}投递失败：${error?.message ?? error}`));
-        log(`[plan] 每日${label}已投递（${date} ${planLocalHm(nowMs)}，晚 ${lateMin} 分钟）`);
+        fired.push(slot);
       } catch (error) {
         log(`[plan] 每日${label}投递异常：${error?.message ?? error}`);
       }

@@ -18,6 +18,7 @@ function git(...args) {
 
 export function packOfficialPlugins({ outDir = OUT_DIR, registryPath = REGISTRY_PATH } = {}) {
   const commit = git('rev-parse', '--verify', 'HEAD').trim();
+  const commitTime = git('show', '-s', '--format=%cI', commit).trim();
   const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
   const trackedFiles = git('ls-tree', '-rz', '--name-only', commit).split('\0').filter(Boolean);
 
@@ -38,8 +39,9 @@ export function packOfficialPlugins({ outDir = OUT_DIR, registryPath = REGISTRY_
     const zipPath = path.join(outDir, fileName);
 
     // Use `<commit>:plugins/<id>` so the ZIP root contains `manifest.json` directly
-    // (single-layer layout required by importPluginZip).
-    git('archive', '--format=zip', '--output', zipPath, `${commit}:plugins/${entry.id}`);
+    // (single-layer layout required by importPluginZip), and pin --mtime to commitTime
+    // so repeated packs of the same commit produce identical SHA-256 digests.
+    git('archive', '--format=zip', `--mtime=${commitTime}`, '--output', zipPath, `${commit}:plugins/${entry.id}`);
     const sha256 = sha256File(zipPath);
     const sizeBytes = fs.statSync(zipPath).size;
     packages.push({

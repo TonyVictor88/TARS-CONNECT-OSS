@@ -243,40 +243,71 @@ export class TarsSaveBus {
     return checksums;
   }
 
+  private isPidAlive(pid: number): boolean {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+    }
+  }
+
   private withSlotLock<T>(slotId: string, fn: () => T): T {
     const dir = this.slotDir(slotId);
     if (!fs.existsSync(path.join(dir, 'save.manifest.json'))) {
       throw new Error(`Save slot not found: ${slotId}`);
     }
     const lockPath = path.join(dir, '.slot.lock');
+    const ownerToken = randomUUID();
     const deadline = Date.now() + 5000;
-    let fd: number | null = null;
-    while (fd === null) {
+    const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+    let acquired = false;
+    while (!acquired) {
+      let fd: number | null = null;
       try {
         fd = fs.openSync(lockPath, 'wx', 0o600);
-        fs.writeFileSync(fd, `${process.pid}:${Date.now()}`, 'utf8');
+        try {
+          fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token: ownerToken, at: Date.now() }), 'utf8');
+        } catch (writeErr) {
+          try { fs.closeSync(fd); } catch { /* ignore */ }
+          fd = null;
+          try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+          throw writeErr;
+        }
+        try { fs.closeSync(fd); } catch { /* ignore */ }
+        fd = null;
+        acquired = true;
       } catch (err) {
+        if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
         const code = (err as NodeJS.ErrnoException)?.code;
         if (code !== 'EEXIST') throw err;
+        // 严禁仅凭锁文件年龄强拆存活进程持有的锁；仅当持有 PID 已确认退出（ESRCH）时才回收。
         try {
-          const st = fs.statSync(lockPath);
-          if (Date.now() - st.mtimeMs > 15_000) {
+          const raw = fs.readFileSync(lockPath, 'utf8');
+          const parsed = JSON.parse(raw) as { pid?: unknown };
+          const ownerPid = Number(parsed?.pid);
+          if (Number.isInteger(ownerPid) && ownerPid > 0 && !this.isPidAlive(ownerPid)) {
             fs.unlinkSync(lockPath);
             continue;
           }
-        } catch { /* race with unlock */ }
+        } catch {
+          // 读取/解析失败时仅在锁文件已不存在或确实过旧且无法读到有效 PID 时保守等待重试。
+        }
         if (Date.now() >= deadline) {
           throw new Error(`Save slot lock timeout: ${slotId}`);
         }
-        const waitEnd = Date.now() + 20;
-        while (Date.now() < waitEnd) { /* brief synchronous spin for cross-process lock */ }
+        Atomics.wait(sleepBuf, 0, 0, 20);
       }
     }
     try {
       return fn();
     } finally {
-      try { fs.closeSync(fd); } catch { /* ignore */ }
-      try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+      // 仅释放自己拥有的锁，绝不误删其他写入者的锁文件。
+      try {
+        const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { token?: unknown };
+        if (cur?.token === ownerToken) fs.unlinkSync(lockPath);
+      } catch { /* ignore already-removed */ }
     }
   }
 
@@ -418,7 +449,7 @@ export class TarsSaveBus {
       item.status = decision === 'approve' ? 'approved' : 'rejected';
       item.resolvedAt = Date.now();
       if (decision === 'approve') {
-        this.createSnapshot(slotId, `pre-quarantine-approve-${item.id}`);
+        this.createSnapshotUnlocked(slotId, `pre-quarantine-approve-${item.id}`);
         // 幂等 ID：即使 queue.json 落盘失败后重试，也不会在同一槽位插入两条重复记忆。
         this.rememberUnlocked(slotId, {
           id: `quar_${item.id}`,
@@ -434,15 +465,22 @@ export class TarsSaveBus {
     });
   }
 
-  public createSnapshot(slotId: string, label = 'manual'): SnapshotMeta {
+  private createSnapshotUnlocked(slotId: string, label = 'manual'): SnapshotMeta {
     const dir = this.slotDir(slotId);
+    if (!fs.existsSync(path.join(dir, 'save.manifest.json'))) {
+      throw new Error(`Save slot not found: ${slotId}`);
+    }
+    for (const rel of TRACKED_RELATIVE_FILES) {
+      if (!fs.existsSync(path.join(dir, rel))) {
+        throw new Error(`Snapshot source incomplete: missing ${rel}`);
+      }
+    }
     const snapshotId = `snap-${Date.now()}-${randomUUID().slice(0, 8)}`;
     const snapDir = path.join(dir, 'snapshots', snapshotId);
     assertInside(path.join(dir, 'snapshots'), snapDir);
     const files: Record<string, string> = {};
     for (const rel of TRACKED_RELATIVE_FILES) {
       const src = path.join(dir, rel);
-      if (!fs.existsSync(src)) continue;
       const bytes = fs.readFileSync(src);
       const dst = path.join(snapDir, rel);
       fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -457,6 +495,10 @@ export class TarsSaveBus {
     };
     writeAtomic(path.join(snapDir, 'snapshot.json'), JSON.stringify(meta, null, 2) + '\n');
     return meta;
+  }
+
+  public createSnapshot(slotId: string, label = 'manual'): SnapshotMeta {
+    return this.withSlotLock(slotId, () => this.createSnapshotUnlocked(slotId, label));
   }
 
   public listSnapshots(slotId: string): SnapshotMeta[] {
@@ -505,7 +547,9 @@ export class TarsSaveBus {
         verifiedBytes.set(rel, bytes);
       }
 
-      const safety = this.createSnapshot(slotId, `pre-restore-${safeSnap}`);
+      const safety = this.createSnapshotUnlocked(slotId, `pre-restore-${safeSnap}`);
+      const manifestPath = path.join(dir, 'save.manifest.json');
+      const previousManifest = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath) : null;
       const previousLive = new Map<string, Buffer | null>();
       for (const rel of verifiedBytes.keys()) {
         const dst = path.join(dir, rel);
@@ -514,6 +558,7 @@ export class TarsSaveBus {
       }
 
       const written: string[] = [];
+      let manifestTouched = false;
       try {
         for (const [rel, bytes] of verifiedBytes.entries()) {
           const dst = path.join(dir, rel);
@@ -521,8 +566,10 @@ export class TarsSaveBus {
           writeAtomic(dst, bytes.toString('utf8'));
           written.push(rel);
         }
+        manifestTouched = true;
+        this.refreshManifest(slotId, { restoredAt: Date.now() });
       } catch (err) {
-        // 中途失败（如模拟 ENOSPC）时立即补偿回滚已替换的层，绝不留旧 L1 + 新 L2 撕裂态。
+        // 中途失败（含 save.manifest.json 替换失败）时立即补偿回滚已替换的层与清单。
         for (const rel of written.reverse()) {
           try {
             const dst = path.join(dir, rel);
@@ -534,10 +581,12 @@ export class TarsSaveBus {
             }
           } catch { /* best-effort rollback */ }
         }
+        if (manifestTouched && previousManifest) {
+          try { writeAtomic(manifestPath, previousManifest.toString('utf8')); } catch { /* best-effort rollback */ }
+        }
         throw err;
       }
 
-      this.refreshManifest(slotId, { restoredAt: Date.now() });
       return { restoredFiles: [...verifiedBytes.keys()], safetySnapshotId: safety.snapshotId };
     });
   }

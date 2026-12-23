@@ -78,8 +78,8 @@ const ENGLISH_PROSE_LEAK_WORDS = new Set([
   'likely', 'unlikely', 'certainly', 'actually', 'honest', 'exact', 'exactly',
 ]);
 
-// 紧贴中文字符且无空格的小写英文词（至少 4 个字母，避免误伤缩写/单字母）。
-const CJK_GLUED_LOWER_WORD_RE = /[\u4e00-\u9fa5]([a-z]{4,})[\u4e00-\u9fa5]/g;
+// 紧贴中文字符且无空格的小写英文词（使用零宽前后断言，避免连续混排时共享汉字被消费导致漏检，如「这局steam比earlier顺」）。
+const CJK_GLUED_LOWER_WORD_RE = /(?<=[\u4e00-\u9fa5])([a-z]{4,})(?=[\u4e00-\u9fa5])/g;
 
 /**
  * 检测中文句子里紧贴汉字、明显属于模型语码滑移泄漏的小写英文散文词（如「我earlier缝到」）。

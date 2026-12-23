@@ -77,6 +77,22 @@ export function readLiteConfigSummary(filePath = LITE_CONFIG_FILE) {
   }
 }
 
+export function normalizeApiBaseUrl(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    const proto = u.protocol.toLowerCase();
+    const host = u.hostname.toLowerCase();
+    const defaultPort = (proto === 'https:' && u.port === '443') || (proto === 'http:' && u.port === '80');
+    const port = u.port && !defaultPort ? `:${u.port}` : '';
+    const pathname = u.pathname.replace(/\/+$/, '');
+    return `${proto}//${host}${port}${pathname}`;
+  } catch {
+    return s.replace(/\/+$/, '');
+  }
+}
+
 export function saveLiteConfig(input: Record<string, unknown>, filePath = LITE_CONFIG_FILE) {
   const baseUrl = String(input.baseUrl ?? '').trim();
   const model = String(input.model ?? '').trim();
@@ -92,15 +108,22 @@ export function saveLiteConfig(input: Record<string, unknown>, filePath = LITE_C
   }
   const incomingKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
   const clearApiKey = input.clearApiKey === true;
-  const normUrl = (u: unknown) => String(u ?? '').trim().replace(/\/+$/, '').toLowerCase();
-  const sameBaseUrl = Boolean(prev.baseUrl) && normUrl(prev.baseUrl) === normUrl(baseUrl);
+  const sameBaseUrl = Boolean(prev.baseUrl) && normalizeApiBaseUrl(prev.baseUrl) === normalizeApiBaseUrl(baseUrl);
   const keptKey = !clearApiKey && sameBaseUrl && typeof prev.apiKey === 'string' ? prev.apiKey : '';
+  const finalApiKey = clearApiKey ? '' : (incomingKey || keptKey);
+  // 区分「从未配置过文件密钥（纯 env 部署）」与「用户显式清空或切换到了不同服务地址」。
+  const apiKeyCleared = clearApiKey
+    ? true
+    : incomingKey
+      ? false
+      : (!sameBaseUrl ? true : prev.apiKeyCleared === true);
   const payload = {
     baseUrl,
     model,
     agentName: String(input.agentName ?? prev.agentName ?? 'AI 伙伴').trim() || 'AI 伙伴',
     saveSlot: String(input.saveSlot ?? prev.saveSlot ?? 'default').trim() || 'default',
-    apiKey: clearApiKey ? '' : (incomingKey || keptKey),
+    apiKey: finalApiKey,
+    ...(apiKeyCleared ? { apiKeyCleared: true } : {}),
   };
   fs.mkdirSync(dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;

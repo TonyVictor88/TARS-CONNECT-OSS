@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { rotateBridgeMasterSessions } from '../plugins/vivian/index.ts';
 
-test('rotateBridgeMasterSessions 去重合并共享主会话并用 cascade=true 重置', async () => {
+test('rotateBridgeMasterSessions 去重合并共享主会话并用 cascade=true 重置，含群会话且跳过非主人私聊', async () => {
   const resets = [];
   const res = await rotateBridgeMasterSessions({
     fetchSessions: async () => ({
@@ -29,8 +29,16 @@ test('rotateBridgeMasterSessions 去重合并共享主会话并用 cascade=true 
           canonicalKey: 'group:751537649',
           sessionId: 'session-group-1',
           owner: false,
-          isPrimary: false,
+          isPrimary: true,
           memberKeys: ['group:751537649'],
+        },
+        {
+          key: 'private:999999999',
+          canonicalKey: 'private:999999999',
+          sessionId: 'session-non-owner-priv',
+          owner: false,
+          isPrimary: true,
+          memberKeys: ['private:999999999'],
         },
       ],
     }),
@@ -41,10 +49,14 @@ test('rotateBridgeMasterSessions 去重合并共享主会话并用 cascade=true 
   });
 
   assert.equal(res.error, null);
-  assert.deepEqual(resets, [{ key: 'private:340354763', cascade: true }]);
-  assert.equal(res.rotated.length, 1);
+  assert.deepEqual(resets, [
+    { key: 'private:340354763', cascade: true },
+    { key: 'group:751537649', cascade: false },
+  ]);
+  assert.equal(res.rotated.length, 2);
   assert.equal(res.rotated[0].roomKey, 'bridge:private:340354763');
   assert.equal(res.rotated[0].fromSessionId, 'session-6ae5d78c-132e-4d41-aabb-d2f78e08483d');
+  assert.equal(res.rotated[1].roomKey, 'bridge:group:751537649');
   assert.equal(res.skipped.length, 0);
 });
 

@@ -11,7 +11,7 @@
 //  - 请求体上限 12 MiB，含附件说明的文本长度 4000 字（与桥侧口径一致）。
 
 import { existsSync, promises as fs, readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -36,20 +36,44 @@ function readActiveSaveSlot(fallback: string): string {
   return slotId || fallback || 'default';
 }
 
+function normalizeLiteBaseUrl(raw: string): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    const proto = u.protocol.toLowerCase();
+    const host = u.hostname.toLowerCase();
+    const defaultPort = (proto === 'https:' && u.port === '443') || (proto === 'http:' && u.port === '80');
+    const port = u.port && !defaultPort ? `:${u.port}` : '';
+    const pathname = u.pathname.replace(/\/+$/, '');
+    return `${proto}//${host}${port}${pathname}`;
+  } catch {
+    return s.replace(/\/+$/, '');
+  }
+}
+
 function readSlotGeneration(slotId: string): string {
   const manifest = readJsonFile(join(LITE_SAVES_ROOT, slotId, 'save.manifest.json'));
   const restoredAt = typeof manifest.lastRestoredAt === 'number' || typeof manifest.lastRestoredAt === 'string'
     ? String(manifest.lastRestoredAt)
-    : '';
-  const updatedAt = typeof manifest.updatedAt === 'number' || typeof manifest.updatedAt === 'string'
-    ? String(manifest.updatedAt)
-    : '';
-  return `${updatedAt}:${restoredAt}`;
+    : '0';
+  // 仅使用专属读档代际 lastRestoredAt，普通 remember 更新 updatedAt 不得截断当前对话历史。
+  return restoredAt;
+}
+
+function setLiteHistoryBounded(key: string, value: LiteHistoryEntry[]): void {
+  if (liteHistories.has(key)) liteHistories.delete(key);
+  liteHistories.set(key, value);
+  while (liteHistories.size > 24) {
+    const oldest = liteHistories.keys().next().value;
+    if (oldest === undefined) break;
+    liteHistories.delete(oldest);
+  }
 }
 
 function buildLiteContextKey(chatKey: string, cfg: LiteChatConfig): string {
   const epoch = liteSessionEpochs.get(chatKey) ?? 0;
-  const baseNorm = cfg.baseUrl.replace(/\/+$/, '').toLowerCase();
+  const baseNorm = normalizeLiteBaseUrl(cfg.baseUrl);
   const gen = readSlotGeneration(cfg.saveSlot);
   return `${chatKey}::${cfg.saveSlot}::${baseNorm}::${cfg.model}::${gen}::${epoch}`;
 }
@@ -57,7 +81,8 @@ function buildLiteContextKey(chatKey: string, cfg: LiteChatConfig): string {
 function formatLiteSessionId(chatKey: string, cfg: LiteChatConfig): string {
   const epoch = liteSessionEpochs.get(chatKey) ?? 0;
   const gen = readSlotGeneration(cfg.saveSlot);
-  return `lite:${chatKey}:${cfg.saveSlot}:${cfg.model}:${gen}:${epoch}`;
+  const baseHash = createHash('sha256').update(normalizeLiteBaseUrl(cfg.baseUrl)).digest('hex').slice(0, 12);
+  return `lite:${chatKey}:${cfg.saveSlot}:${baseHash}:${cfg.model}:${gen}:${epoch}`;
 }
 
 function formatLiteMessages(hist: LiteHistoryEntry[], key: string) {
@@ -82,14 +107,21 @@ type LiteChatConfig = {
 
 function readLiteConfig(): LiteChatConfig | null {
   const fileCfg = readJsonFile(LITE_CONFIG_PATH);
-  const baseUrl = optString(fileCfg.baseUrl) || optString(process.env.OPENAI_BASE_URL);
+  const fileBaseUrl = optString(fileCfg.baseUrl);
+  const baseUrl = fileBaseUrl || optString(process.env.OPENAI_BASE_URL);
   const model = optString(fileCfg.model) || optString(process.env.OPENAI_MODEL);
   if (!baseUrl || !model) return null;
   const agentName = optString(fileCfg.agentName) || optString(process.env.TARS_AGENT_NAME) || 'AI 伙伴';
   const configuredSlot = optString(fileCfg.saveSlot) || 'default';
+  const fileApiKey = optString(fileCfg.apiKey);
+  const explicitlyCleared = fileCfg.apiKeyCleared === true;
+  // 若文件已配置了 baseUrl（尤其换主机或显式清空 apiKeyCleared=true），绝不回退到环境变量密钥。
+  const apiKey = fileApiKey
+    ? fileApiKey
+    : (explicitlyCleared || Boolean(fileBaseUrl) ? '' : optString(process.env.OPENAI_API_KEY));
   return {
     baseUrl,
-    apiKey: optString(fileCfg.apiKey) || optString(process.env.OPENAI_API_KEY),
+    apiKey,
     model,
     agentName,
     systemPrompt: optString(fileCfg.systemPrompt) || `你是 ${agentName}，一个自然、真诚、简练的本地优先 AI 伙伴。`,
@@ -570,13 +602,15 @@ export default {
           // 超时或连接中断等回执不明情况绝不重复投递到另一条链路。
           const liteCfg = refused && uploads.files.length === 0 ? readLiteConfig() : null;
           if (liteCfg) {
+            // 先确保槽位存在再计算上下文键与会话标识，避免首轮自动建槽后前后键不一致丢上下文。
+            const bus = getLiteSaveBus(liteCfg);
             const ctxKey = buildLiteContextKey(chatKey, liteCfg);
             const hist = liteHistories.get(ctxKey) ?? [];
             const fmtMsgs = () => formatLiteMessages(hist, chatKey);
             if (clear || text === '/new') {
               const nextEpoch = (liteSessionEpochs.get(chatKey) ?? 0) + 1;
               liteSessionEpochs.set(chatKey, nextEpoch);
-              liteHistories.set(buildLiteContextKey(chatKey, liteCfg), []);
+              setLiteHistoryBounded(buildLiteContextKey(chatKey, liteCfg), []);
               ctx.json(res, 200, {
                 ok: true, kind: 'command', mode: 'lite', reply: 'Lite 会话已重置',
                 queued: false, recorded: true, requestId: null, wake: null,
@@ -593,7 +627,6 @@ export default {
               });
               return;
             }
-            const bus = getLiteSaveBus(liteCfg);
             const memorySnippets = bus
               ? bus.search(liteCfg.saveSlot, {
                 query: text,
@@ -620,7 +653,7 @@ export default {
             hist.push({ id: ++liteMsgSeq, role: 'user', content: text, ts: now });
             hist.push({ id: ++liteMsgSeq, role: 'assistant', content: gen.text, ts: Date.now() });
             if (hist.length > 60) hist.splice(0, hist.length - 60);
-            liteHistories.set(ctxKey, hist);
+            setLiteHistoryBounded(ctxKey, hist);
             ctx.json(res, 200, {
               ok: true, kind: 'chat', mode: 'lite', reply: gen.text,
               queued: false, recorded: true, requestId: null, wake: null,

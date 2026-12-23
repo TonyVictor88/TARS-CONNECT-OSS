@@ -183,12 +183,14 @@ export async function rotateBridgeMasterSessions(deps: {
   const targets = new Map<string, { sessionId: string; memberKeys: string[] }>();
   for (const row of list) {
     if (!row || typeof row !== 'object') continue;
-    const isMasterLike = row.isPrimary === true || row.owner === true;
     const sid = typeof row.sessionId === 'string' ? row.sessionId.trim() : '';
     const canonical = typeof row.canonicalKey === 'string' && row.canonicalKey.trim()
       ? row.canonicalKey.trim()
       : (typeof row.key === 'string' ? row.key.trim() : '');
-    if (!isMasterLike || !sid || !canonical || targets.has(canonical)) continue;
+    // 按策略只重置主人主会话（owner === true）与群聊会话（group:*），跳过非主人私聊。
+    const isOwnerSession = row.owner === true;
+    const isGroupSession = canonical.startsWith('group:');
+    if ((!isOwnerSession && !isGroupSession) || !sid || !canonical || targets.has(canonical)) continue;
     const rawMembers = Array.isArray(row.memberKeys)
       ? row.memberKeys.map((m) => String(m ?? '').trim()).filter(Boolean)
       : [];

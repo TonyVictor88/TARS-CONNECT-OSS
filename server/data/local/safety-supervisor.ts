@@ -509,6 +509,10 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
       return { ok: true };
     }
 
+    if (decision !== 'approved') {
+      return { ok: false, error: 'invalid_decision' };
+    }
+
     let backupId: string | undefined;
     const targetPath = deps.memoryStoreTargets?.[prop.store];
     if (targetPath && deps.readTargetFile && deps.writeTargetFile) {

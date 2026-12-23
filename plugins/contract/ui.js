@@ -912,11 +912,12 @@ function fillWizard(ui, box, ctx, hooks) {
       }
       const check = await verifyChatReady();
       cfgNote.textContent = check.ready ? '已启用网页对话插件，可去左侧「对话」页体验' : check.detail;
-      void runProbe();
+      void runProbe({ preserveCfgNote: true });
     })();
   });
 
-  const runProbe = async () => {
+  const runProbe = async (opts) => {
+    const preserveCfgNote = Boolean(opts && opts.preserveCfgNote);
     try {
       const [r, lc, pluginsResp] = await Promise.all([
         ctx.api.get('/api/onboarding/probe'),
@@ -935,7 +936,9 @@ function fillWizard(ui, box, ctx, hooks) {
         modelInput.value = lc.model || '';
         agentInput.value = lc.agentName || 'AI 伙伴';
         slotInput.value = lc.saveSlot || 'default';
-        cfgNote.textContent = lc.configured ? ('配置已保存' + (lc.hasApiKey ? '（已保存密钥）' : '')) : '尚未填写';
+        if (!preserveCfgNote) {
+          cfgNote.textContent = lc.configured ? ('配置已保存' + (lc.hasApiKey ? '（已保存密钥）' : '')) : '尚未填写';
+        }
       }
       pluginBox.replaceChildren();
       checkboxes = [];
