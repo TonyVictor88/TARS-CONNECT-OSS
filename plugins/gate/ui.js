@@ -96,7 +96,9 @@ async function fetchSafetySnapshot(ctx) {
   };
 }
 
-function renderSafetyProposals(ctx, ui, bodies, items, lastFeedback = '') {
+const PENDING_PAGE_SIZE = 12;
+
+function renderSafetyProposals(ctx, ui, bodies, items, lastFeedback = '', pendingLimit = PENDING_PAGE_SIZE) {
   const container = bodies.proposals;
   container.replaceChildren();
   const note = ui.el(
@@ -105,26 +107,43 @@ function renderSafetyProposals(ctx, ui, bodies, items, lastFeedback = '') {
     '批准/驳回按提案 ID 即时落盘并跨重启保留；快照回滚暂未接入存储写入器（仅保留备份记录）。',
   );
   const feedback = ui.el('div', 'block-sub', lastFeedback || '');
-  if (!Array.isArray(items) || items.length === 0) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) {
     container.appendChild(ui.el('div', 'block-sub', '暂无检疫或纠错提案'));
     if (lastFeedback) container.appendChild(feedback);
     container.appendChild(note);
     return;
   }
-  for (const p of items.slice(0, 12)) {
+
+  const pending = list.filter((p) => p && p.status === 'pending');
+  const history = list.filter((p) => p && p.status !== 'pending');
+
+  const appendProposalRow = (p) => {
     const row = ui.el('div', 'readout-row');
     row.style.display = 'flex';
     row.style.flexWrap = 'wrap';
     row.style.justifyContent = 'space-between';
-    row.style.alignItems = 'center';
+    row.style.alignItems = 'flex-start';
     row.style.gap = '8px';
+    row.style.height = 'auto';
+    row.style.minHeight = '26px';
+    row.style.padding = '6px 0';
     const label = `[${p.status}] ${p.store}/${p.entryId} · ${p.reason || ''}`;
-    row.appendChild(ui.el('span', 'readout-k', label));
+    const kEl = ui.el('span', 'readout-k', label);
+    kEl.style.whiteSpace = 'normal';
+    kEl.style.overflowWrap = 'anywhere';
+    kEl.style.flex = '1 1 200px';
+    kEl.style.minWidth = '0';
+    row.appendChild(kEl);
 
     const right = ui.el('span', 'readout-v');
     right.style.display = 'flex';
+    right.style.flexWrap = 'wrap';
     right.style.alignItems = 'center';
+    right.style.justifyContent = 'flex-end';
     right.style.gap = '6px';
+    right.style.flex = '0 0 auto';
+    right.style.whiteSpace = 'nowrap';
     if (p.action) right.appendChild(ui.el('span', 'block-sub', String(p.action)));
 
     if (p.status === 'pending' && p.id && ctx) {
@@ -158,7 +177,7 @@ function renderSafetyProposals(ctx, ui, bodies, items, lastFeedback = '') {
           feedback.textContent = msg;
           try {
             const snap = await fetchSafetySnapshot(ctx);
-            paintSafetySnapshot(ctx, ui, bodies, snap, msg);
+            paintSafetySnapshot(ctx, ui, bodies, snap, msg, pendingLimit);
           } catch (err) {
             feedback.textContent = `${msg}，但刷新失败：${String(err?.message || err)}`;
           }
@@ -178,12 +197,45 @@ function renderSafetyProposals(ctx, ui, bodies, items, lastFeedback = '') {
     }
     row.appendChild(right);
     container.appendChild(row);
+  };
+
+  if (pending.length > 0) {
+    container.appendChild(ui.el('div', 'block-sub', `待审提案（${pending.length} 条）`));
+    const shownPending = pending.slice(0, pendingLimit);
+    for (const p of shownPending) appendProposalRow(p);
+    if (pending.length > shownPending.length) {
+      const rest = pending.length - shownPending.length;
+      const moreBtn = ui.el('span', 'opt-btn', `显示更多待审（剩余 ${rest} 条）`);
+      moreBtn.setAttribute('role', 'button');
+      moreBtn.setAttribute('tabindex', '0');
+      moreBtn.style.alignSelf = 'flex-start';
+      moreBtn.style.marginTop = '6px';
+      const expand = (e) => {
+        if (e) e.preventDefault();
+        renderSafetyProposals(ctx, ui, bodies, list, feedback.textContent || '', pendingLimit + PENDING_PAGE_SIZE);
+      };
+      moreBtn.addEventListener('click', expand);
+      moreBtn.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') expand(e);
+      });
+      container.appendChild(moreBtn);
+    }
+  } else {
+    container.appendChild(ui.el('div', 'block-sub', '当前无待审提案'));
   }
+
+  if (history.length > 0) {
+    const histTitle = ui.el('div', 'block-sub', `最近已处理（显示 ${Math.min(history.length, 12)} / ${history.length} 条）`);
+    histTitle.style.marginTop = '10px';
+    container.appendChild(histTitle);
+    for (const p of history.slice(0, 12)) appendProposalRow(p);
+  }
+
   container.appendChild(feedback);
   container.appendChild(note);
 }
 
-function paintSafetySnapshot(ctx, ui, bodies, snap, lastFeedback = '') {
+function paintSafetySnapshot(ctx, ui, bodies, snap, lastFeedback = '', pendingLimit = PENDING_PAGE_SIZE) {
   const st = snap.status || {};
   const policy = st.policy || {};
   const quota = st.quota || {};
@@ -203,7 +255,7 @@ function paintSafetySnapshot(ctx, ui, bodies, snap, lastFeedback = '') {
     `${e.decision || 'allow'}`,
   ]);
 
-  renderSafetyProposals(ctx, ui, bodies, snap.proposals, lastFeedback);
+  renderSafetyProposals(ctx, ui, bodies, snap.proposals, lastFeedback, pendingLimit);
 }
 
 function makeSafetyBlock(ui, titleText) {
@@ -472,20 +524,7 @@ export default {
       ctx.setSub('VIVIAN 行为门');
     }
 
-    if (!isOnline(g)) {
-      root.appendChild(ui.emptyState(
-        '动作闸状态不可用', 'GET /api/gate',
-        '请检查桥配置是否存在并可正常解析，核对后重新打开此页。',
-      ));
-      root.__gateState = { sig: 'offline', refs: { rows: new Map(), noteBox: null } };
-      return root;
-    }
-
-    const ag = g.actionGate;
-    const bridge = g.bridge || {};
-    const rows = new Map();
-
-    /* TUI 外壳：只借控制台的框线 / 标题条 / 状态行语汇，框内是开关面板，不抄日志表。 */
+    /* 始终使用双列布局，确保 core 无桥配置或桥配置损坏时，右侧独立监管仍可正常展示与审批。 */
     const shell = ui.el('div', 'tui-scope gate-shell');
     root.appendChild(shell);
     root.style.display = 'grid';
@@ -499,6 +538,22 @@ export default {
     shell.style.height = 'auto';
     shell.style.minHeight = 'auto';
     shell.style.overflow = 'visible';
+
+    const rows = new Map();
+    let rootRefs = { noteBox: null, resultEl: null, note: null, lockBtn: null };
+
+    if (!isOnline(g)) {
+      const missing = !!(g && g.error === 'bridge_config_missing');
+      shell.appendChild(ui.emptyState(
+        missing ? '未连接 QQ 桥（core 模式）' : '动作闸状态不可用',
+        'GET /api/gate',
+        missing
+          ? '当前核心包不含 qq-bridge/config.json，动作闸开关已停用；右侧独立安全监管与提案审批仍可正常使用。'
+          : '桥配置解析失败，请检查 qq-bridge/config.json 是否为合法 JSON 后刷新此页；右侧独立安全监管仍可使用。',
+      ));
+    } else {
+    const ag = g.actionGate;
+    const bridge = g.bridge || {};
 
     /* 块 1：总控（结论 / 告警走块副标；与行为闸视觉分层，全锁加重标记） */
     const master = ui.el('div', 'gate-master');
@@ -570,8 +625,9 @@ export default {
     status.appendChild(statusText);
     shell.appendChild(status);
 
-    const rootRefs = { noteBox: masterSub, resultEl, note, lockBtn };
+    rootRefs = { noteBox: masterSub, resultEl, note, lockBtn };
     bindRowEvents(ctx, root, rows, rootRefs);
+    }
 
     /* 合并安全与监管三块视图（态势与四态熔断 / 实时事件 / 检疫与提案）收进右列；窄屏/竖屏自动折行上下排列 */
     const rightCol = ui.el('div', 'gate-safety-col');

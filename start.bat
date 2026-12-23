@@ -35,12 +35,15 @@ if %NODE_MAJOR% LSS 24 (
   exit /b 1
 )
 
-rem 仅在首次运行（尚无初始化标记且人设模板未生成）时跑一次 setup.ps1；core 与 full 通用。
-if not exist "user-data\persona\instructions.md" (
-  echo [INFO] 首次启动：正在准备本地数据目录与默认模板...
+rem 仅在首次运行（无用户人设）或上次初始化体检未通过（存在 logs\.setup-pending）时跑 setup.ps1；core 与 full 通用。
+set "NEED_SETUP=0"
+if not exist "user-data\persona\instructions.md" set "NEED_SETUP=1"
+if exist "logs\.setup-pending" set "NEED_SETUP=1"
+if "%NEED_SETUP%"=="1" (
+  echo [INFO] 正在准备本地数据目录与运行前体检...
   powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\setup.ps1"
   if errorlevel 1 (
-    echo [ERROR] 首次初始化失败，请查看上方提示或查阅 AGENT-SETUP.md。
+    echo [ERROR] 初始化或体检未通过，请查看上方提示或查阅 AGENT-SETUP.md。
     if "%NO_PAUSE%"=="0" pause
     exit /b 1
   )

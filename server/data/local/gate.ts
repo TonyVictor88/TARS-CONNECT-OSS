@@ -58,21 +58,24 @@ export function gateSummary(gate: Gate): string {
   return `她还能看、能想、能对话，但${cut.join('、')}。`;
 }
 
-function readActionGateFromConfig(): Gate | null {
+function readActionGateFromConfig(): { gate: Gate | null; error: string | null } {
   try {
-    const obj = JSON.parse(fs.readFileSync(BRIDGE_CONFIG, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+    const rawText = fs.readFileSync(BRIDGE_CONFIG, 'utf8').replace(/^\uFEFF/, '');
+    const obj = JSON.parse(rawText) as Record<string, unknown>;
     const sv2 = obj.socialV2 && typeof obj.socialV2 === 'object' ? (obj.socialV2 as Record<string, unknown>) : {};
-    return normalizeGate(sv2.actionGate);
-  } catch {
-    return null;
+    return { gate: normalizeGate(sv2.actionGate), error: null };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') return { gate: null, error: 'bridge_config_missing' };
+    return { gate: null, error: 'config_corrupt' };
   }
 }
 
 /** GET /api/gate 装配响应。桥不在或读不到在线值不影响文件权威值。 */
 export async function getGate(): Promise<Record<string, unknown>> {
   const ports = readPorts();
-  const gate = readActionGateFromConfig();
-  if (!gate) return { ok: false, error: 'config_corrupt', actionGate: null };
+  const { gate, error } = readActionGateFromConfig();
+  if (!gate) return { ok: false, error: error || 'config_corrupt', actionGate: null };
   const online = await probePort(ports.bridgeCtrl);
   let live: Gate | null = null;
   let liveError: string | null = null;

@@ -51,6 +51,10 @@ foreach ($dir in @("user-data", "user-data\persona", "user-data\memory", "qq-bri
   }
 }
 
+# 写入初始化未完成标记：仅当 doctor --init --offline 通过后再清除，防止首次失败后二次启动跳过体检。
+$pendingMarker = Join-Path $root "logs\.setup-pending"
+[System.IO.File]::WriteAllText($pendingMarker, (Get-Date -Format 'o'), [System.Text.UTF8Encoding]::new($false))
+
 # 3. 安全初始化 config.json（仅存在桥模板且目标不存在时复制；核心包跳过）
 $cfgPath = Join-Path $root "qq-bridge\config.json"
 $examplePath = Join-Path $root "qq-bridge\config.example.json"
@@ -91,6 +95,9 @@ Write-Host "Running doctor self-check..." -ForegroundColor Cyan
 if ($LASTEXITCODE -ne 0) {
   Write-Host "Initialization files preserved. Preflight failed. See AGENT-SETUP.md." -ForegroundColor Red
   exit 1
+}
+if (Test-Path -LiteralPath $pendingMarker -PathType Leaf) {
+  Remove-Item -LiteralPath $pendingMarker -Force -ErrorAction SilentlyContinue
 }
 Write-Host ""
 Write-Host "Initialization complete. Finish the persona and run doctor again before launch." -ForegroundColor Cyan
