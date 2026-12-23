@@ -5,7 +5,7 @@ user-data/
 state/
 logs/
 archives/
-runtime/
+/runtime/
 .env
 *.key
 *.pem
