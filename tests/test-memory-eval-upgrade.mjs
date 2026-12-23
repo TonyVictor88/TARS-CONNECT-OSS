@@ -119,11 +119,18 @@ test('10-case Eval suite catches IQ3_S dog-thief failure, accepts AD-Q4_K_M, and
   assert.equal(suite.schema, 'tars-chat-eval-v1');
   assert.equal(suite.cases.length, 10);
 
-  // Self-grading must throw
+  // Self-grading must throw (including /v1 vs /v1/chat/completions equivalence — R-05)
   assert.throws(
     () => assertIndependentJudge(
       { url: 'http://127.0.0.1:8080/v1', model: 'LMC CHAT' },
       { url: 'http://127.0.0.1:8080/v1/', model: 'lmc chat' },
+    ),
+    /judge_must_be_independent_of_target/,
+  );
+  assert.throws(
+    () => assertIndependentJudge(
+      { url: 'http://127.0.0.1:8080/v1', model: 'LMC CHAT' },
+      { url: 'http://127.0.0.1:8080/v1/chat/completions/', model: 'LMC CHAT' },
     ),
     /judge_must_be_independent_of_target/,
   );
@@ -141,11 +148,31 @@ test('10-case Eval suite catches IQ3_S dog-thief failure, accepts AD-Q4_K_M, and
   assert.equal(scoreEvalCase(followCase, '帖子里写的确实是狗，真假没法核').passed, false);
   assert.equal(scoreEvalCase(followCase, '翻车了，偷狗贼哪是养宠物，那是准备下锅的').passed, true);
 
-  // Keep / rollback gate
+  // Keep / rollback / inconclusive gate (R-04)
   const base = buildEvalReport({ url: 'u', model: 'm1' }, { mode: 'rules-only' }, [goodRes]);
   const regressed = buildEvalReport({ url: 'u', model: 'm2' }, { mode: 'rules-only' }, [badRes]);
   const verdict = compareEvalReports(base, regressed);
   assert.equal(verdict.decision, 'rollback');
   assert.deepEqual(verdict.regressedCases, ['dog_thief_86yo']);
   assert.equal(compareEvalReports(regressed, base).decision, 'keep');
+
+  // Judge failure / scoring mode mismatch / case set mismatch must be inconclusive (never keep!)
+  const judgedBase = buildEvalReport(
+    { url: 'http://a/v1', model: 'm1' },
+    { url: 'http://b/v1', model: 'j1' },
+    [goodRes],
+    undefined,
+    { judgeComplete: true, judgeErrorCount: 0 },
+  );
+  const judgedFailed = buildEvalReport(
+    { url: 'http://a/v1', model: 'm2' },
+    { url: 'http://b/v1', model: 'j1' },
+    [goodRes],
+    undefined,
+    { judgeComplete: false, judgeErrorCount: 1 },
+  );
+  assert.equal(compareEvalReports(judgedBase, judgedFailed).decision, 'inconclusive');
+  assert.equal(compareEvalReports(judgedBase, base).decision, 'inconclusive');
+  const subsetCand = buildEvalReport({ url: 'u', model: 'm2' }, { mode: 'rules-only' }, [goodRes, scoreEvalCase(followCase, '翻车了，偷狗贼哪是养宠物，那是准备下锅的')]);
+  assert.equal(compareEvalReports(base, subsetCand).decision, 'inconclusive');
 });

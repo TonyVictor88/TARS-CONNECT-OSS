@@ -615,8 +615,10 @@ async function requestJson(method, path, opts) {
       return { ok: false, error: 'invalid_receipt', deliveryUnknown: true };
     }
     if (!res.ok) {
-      if (opts && opts.passthroughErrors && parsed && typeof parsed === 'object') return parsed;
-      return { ok: false, error: 'HTTP ' + res.status };
+      if (opts && opts.passthroughErrors && parsed && typeof parsed === 'object') {
+        return { ...parsed, httpStatus: res.status };
+      }
+      return { ok: false, httpStatus: res.status, error: 'HTTP ' + res.status };
     }
     return parsed && typeof parsed === 'object' ? parsed : { ok: true, value: parsed };
   } catch (err) {

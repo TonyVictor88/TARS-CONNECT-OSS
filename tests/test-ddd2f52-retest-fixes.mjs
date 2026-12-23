@@ -96,3 +96,62 @@ test('DDD-02/03/04: gate UI decouples supervisor polling, avoids .empty-state re
   assert.doesNotMatch(uiSrc, /#[0-9a-fA-F]{3,8}\b/);
   assert.doesNotMatch(uiSrc, /rgba\(\s*\d/);
 });
+
+test('R-02: write failure leaves memory & disk pending so subsequent retry actually persists', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-r02-'));
+  const proposalsPath = path.join(tmp, 'proposals.json');
+  const backupPath = path.join(tmp, 'proposals.saved.json');
+  try {
+    const sup = seedProposal(tmp, 'p-ebusy');
+    // Move proposals.json aside and place a directory at its path so renameSync fails reliably.
+    fs.renameSync(proposalsPath, backupPath);
+    fs.mkdirSync(proposalsPath);
+
+    assert.throws(() => sup.decideProposal('p-ebusy', 'approved'));
+
+    // Restore proposals.json and retry the same decision in the SAME supervisor instance.
+    fs.rmSync(proposalsPath, { recursive: true, force: true });
+    fs.renameSync(backupPath, proposalsPath);
+
+    // Must NOT falsely return idempotent: true from polluted memory!
+    const retry = sup.decideProposal('p-ebusy', 'approved');
+    assert.equal(retry.ok, true);
+    assert.equal(retry.idempotent, undefined);
+
+    // Restart reads persisted approved state from disk.
+    const restarted = createSafetySupervisor({ runtimeDir: tmp });
+    const prop = restarted.getProposals().find((p) => p.id === 'p-ebusy');
+    assert.equal(prop?.status, 'approved');
+    assert.equal(prop?.resolution, 'approved');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('R-03: postWithWriteGate preserves numeric httpStatus and business errorCode even when body.status is a string', async () => {
+  const { postWithWriteGate } = await import('../plugins/_shared/write-client.js');
+  const fakeCtx = {
+    api: {
+      post: async (url) => {
+        if (url === '/api/tokens') return { ok: true, token: 'tok-test' };
+        return {
+          ok: false,
+          httpStatus: 409,
+          status: 'rejected',
+          resolution: 'rejected',
+          error: 'proposal_already_decided',
+        };
+      },
+    },
+  };
+  const res = await postWithWriteGate(fakeCtx, {
+    pluginId: 'gate',
+    family: 'safety-supervisor',
+    action: 'safety-proposal',
+    url: '/api/safety-supervisor/proposal-decision',
+    body: { proposalId: 'p-1', decision: 'approved' },
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 409);
+  assert.equal(res.errorCode, 'proposal_already_decided');
+});

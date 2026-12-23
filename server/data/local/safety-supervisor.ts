@@ -8,6 +8,7 @@ import {
   readFileSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -113,9 +114,16 @@ function sha256Of(text: string): string {
 }
 
 function writeJsonAtomic(filePath: string, data: unknown): void {
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-  renameSync(tmp, filePath);
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try {
+      if (existsSync(tmp)) unlinkSync(tmp);
+    } catch { /* best-effort temp cleanup */ }
+    throw err;
+  }
 }
 
 function readJsonSafe<T>(filePath: string, fallback: T): T {
@@ -528,29 +536,41 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
       };
     }
 
+    const candidate: ProposalRecord = { ...prop };
+    const candidateList = proposals.slice();
+    candidateList[idx] = candidate;
+
     if (decision === 'false_positive') {
-      prop.status = 'rejected';
-      prop.resolution = 'false_positive';
-      prop.decidedAt = nowFn();
-      for (const r of prop.reason.split(',').map((s) => s.trim()).filter(Boolean)) {
-        exemptSignatures.add(`${prop.sessionKey}:${r}`);
+      candidate.status = 'rejected';
+      candidate.resolution = 'false_positive';
+      candidate.decidedAt = nowFn();
+      // R-02：必须先落盘成功，再提交内存 proposals 与 exemptSignatures；写盘失败则零内存污染，可安全重试。
+      writeJsonAtomic(proposalsFile, candidateList);
+      proposals = candidateList;
+      mtimes[proposalsFile] = fileMtime(proposalsFile);
+      for (const r of candidate.reason.split(',').map((s) => s.trim()).filter(Boolean)) {
+        exemptSignatures.add(`${candidate.sessionKey}:${r}`);
       }
-      saveProposals();
-      return { ok: true, status: prop.status, resolution: prop.resolution };
+      return { ok: true, status: candidate.status, resolution: candidate.resolution };
     }
 
     if (decision === 'rejected') {
-      prop.status = 'rejected';
-      prop.resolution = 'rejected';
-      prop.decidedAt = nowFn();
-      saveProposals();
-      return { ok: true, status: prop.status, resolution: prop.resolution };
+      candidate.status = 'rejected';
+      candidate.resolution = 'rejected';
+      candidate.decidedAt = nowFn();
+      writeJsonAtomic(proposalsFile, candidateList);
+      proposals = candidateList;
+      mtimes[proposalsFile] = fileMtime(proposalsFile);
+      return { ok: true, status: candidate.status, resolution: candidate.resolution };
     }
 
     let backupId: string | undefined;
+    let targetBefore: string | null = null;
+    let targetWritten = false;
     const targetPath = deps.memoryStoreTargets?.[prop.store];
     if (targetPath && deps.readTargetFile && deps.writeTargetFile) {
       const before = deps.readTargetFile(targetPath);
+      targetBefore = before;
       backupId = `bak-${nowFn()}-${prop.id}`;
       const bakRec: BackupRecord = {
         backupId,
@@ -559,9 +579,7 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
         sha256: sha256Of(before),
         content: before,
       };
-      writeJsonAtomic(join(backupsDir, `${backupId}.json`), bakRec);
-      prop.backupId = backupId;
-
+      let nextTargetContent: string | null = null;
       if (prop.action === 'delete' || prop.action === 'sanitize') {
         try {
           const parsed = JSON.parse(before);
@@ -572,19 +590,34 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
                 : parsed.map((x: Record<string, unknown>) =>
                     x?.id === prop.entryId ? { ...x, text: prop.proposedText ?? x.text } : x,
                   );
-            deps.writeTargetFile(targetPath, JSON.stringify(next, null, 2));
+            nextTargetContent = JSON.stringify(next, null, 2);
           }
         } catch {
           return { ok: false, error: 'target_store_parse_failed' };
         }
       }
+      writeJsonAtomic(join(backupsDir, `${backupId}.json`), bakRec);
+      candidate.backupId = backupId;
+      if (nextTargetContent !== null) {
+        deps.writeTargetFile(targetPath, nextTargetContent);
+        targetWritten = true;
+      }
     }
 
-    prop.status = 'approved';
-    prop.resolution = 'approved';
-    prop.decidedAt = nowFn();
-    saveProposals();
-    return { ok: true, status: prop.status, resolution: prop.resolution, backupId };
+    candidate.status = 'approved';
+    candidate.resolution = 'approved';
+    candidate.decidedAt = nowFn();
+    try {
+      writeJsonAtomic(proposalsFile, candidateList);
+    } catch (err) {
+      if (targetWritten && targetPath && targetBefore !== null && deps.writeTargetFile) {
+        try { deps.writeTargetFile(targetPath, targetBefore); } catch { /* best-effort rollback */ }
+      }
+      throw err;
+    }
+    proposals = candidateList;
+    mtimes[proposalsFile] = fileMtime(proposalsFile);
+    return { ok: true, status: candidate.status, resolution: candidate.resolution, backupId };
   }
 
   /** 按 backupId 校验 SHA-256 并无损回滚。 */

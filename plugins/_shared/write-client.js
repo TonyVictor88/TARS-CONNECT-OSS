@@ -145,10 +145,11 @@ export async function postWithWriteGate(ctx, opts = {}) {
     const tokenRes = await post('/api/tokens', { pluginId, action: tokenAction }, { passthroughErrors: true });
 
     const tokenJson = tokenRes && typeof tokenRes === 'object' ? tokenRes : null;
-    status = (tokenRes && Number(tokenRes.status)) || 0;
+    status = Number(tokenRes && tokenRes.httpStatus) || (tokenRes && Number.isFinite(Number(tokenRes.status)) ? Number(tokenRes.status) : 0);
     if (!tokenJson || tokenJson.ok !== true || typeof tokenJson.token !== 'string' || tokenJson.token === '') {
-      error = humanizeError((tokenJson && tokenJson.error) || 'token_failed', tokenJson && tokenJson.detail);
-      return { ok: false, status, data: null, error };
+      const errorCode = tokenJson && typeof tokenJson.error === 'string' ? tokenJson.error : 'token_failed';
+      error = humanizeError(errorCode, tokenJson && tokenJson.detail);
+      return { ok: false, status, errorCode, data: null, error };
     }
     const token = tokenJson.token;
 
@@ -163,13 +164,17 @@ export async function postWithWriteGate(ctx, opts = {}) {
     });
 
     const writeJson = writeRes && typeof writeRes === 'object' ? writeRes : null;
-    status = (writeRes && Number(writeRes.status)) || status;
+    const writeHttpStatus = Number(writeRes && writeRes.httpStatus);
+    status = Number.isFinite(writeHttpStatus) && writeHttpStatus > 0
+      ? writeHttpStatus
+      : (writeRes && Number.isFinite(Number(writeRes.status)) ? Number(writeRes.status) : status);
     if (writeJson && writeJson.ok === false) {
+      const errorCode = typeof writeJson.error === 'string' ? writeJson.error : null;
       error = humanizeError(writeJson.error, writeJson.detail);
       const receipt = opts.deliveryReceipt === true
         ? { recorded: writeJson.recorded === true, deliveryUnknown: writeJson.deliveryUnknown === true }
         : null;
-      return { ok: false, status, data: receipt, error };
+      return { ok: false, status, errorCode, data: receipt, error };
     }
     data = writeJson == null ? null : writeJson;
     return { ok: true, status, data, error: null };

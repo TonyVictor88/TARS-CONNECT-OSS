@@ -201,7 +201,8 @@ function renderSafetyProposals(ctx, ui, bodies, items, lastFeedback = '', pendin
           if (!res || !res.ok) {
             const stObj = getGateStateFromBodies(bodies);
             const curLimit = stObj ? stObj.pendingLimit : pendingLimit;
-            if (res && res.status === 409) {
+            const isProposalConflict = !!(res && (res.errorCode === 'proposal_already_decided' || (res.error && String(res.error).includes('proposal_already_decided'))));
+            if (isProposalConflict) {
               const conflictMsg = `该提案（${p.id}）已被其他窗口裁决，已刷新最新状态`;
               if (stObj) stObj.lastFeedback = conflictMsg;
               feedback.textContent = conflictMsg;

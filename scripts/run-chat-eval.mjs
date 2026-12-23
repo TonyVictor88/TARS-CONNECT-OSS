@@ -13,6 +13,7 @@ import {
   assertIndependentJudge,
   buildEvalReport,
   compareEvalReports,
+  normalizeChatCompletionsEndpoint,
   scoreEvalCase,
 } from '../server/eval/chat-eval.ts';
 
@@ -25,8 +26,7 @@ function argVal(args, flag, fallback = '') {
 }
 
 async function chatComplete({ url, model, apiKey, messages, maxTokens = 256, temperature = 0.0 }) {
-  const cleanUrl = url.replace(/\/+$/, '');
-  const endpoint = cleanUrl.endsWith('/chat/completions') ? cleanUrl : `${cleanUrl}/chat/completions`;
+  const endpoint = normalizeChatCompletionsEndpoint(url);
   const headers = { 'content-type': 'application/json' };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
   const res = await fetch(endpoint, {
@@ -74,6 +74,8 @@ async function main() {
   const judgeKey = judgeKeyEnv ? (process.env[judgeKeyEnv] || '') : '';
 
   const results = [];
+  let judgeErrorCount = 0;
+  let validJudgeCount = 0;
   for (const tc of suite.cases) {
     const reply = await chatComplete({ url: targetUrl, model: targetModel, apiKey: targetKey, messages: tc.messages });
     const scored = scoreEvalCase(tc, reply);
@@ -86,19 +88,25 @@ async function main() {
         const jRaw = await chatComplete({ url: judgeUrl, model: judgeModel, apiKey: judgeKey, messages: judgePrompt, maxTokens: 160 });
         const cleaned = jRaw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
         const parsed = JSON.parse(cleaned);
-        if (typeof parsed.score === 'number') {
+        if (typeof parsed?.score === 'number' && Number.isFinite(parsed.score)) {
           scored.judgeScore = Math.max(0, Math.min(1, parsed.score));
           scored.judgeNote = String(parsed.note ?? '');
           scored.score = Number(((scored.score + scored.judgeScore) / 2).toFixed(3));
+          validJudgeCount += 1;
+        } else {
+          judgeErrorCount += 1;
+          scored.judgeNote = 'judge_error:invalid_score_payload';
         }
       } catch (err) {
+        judgeErrorCount += 1;
         scored.judgeNote = `judge_error:${err instanceof Error ? err.message : String(err)}`;
       }
     }
     results.push(scored);
   }
 
-  const report = buildEvalReport(target, judge, results);
+  const judgeComplete = !useJudge || (judgeErrorCount === 0 && validJudgeCount === results.length);
+  const report = buildEvalReport(target, judge, results, new Date().toISOString(), { judgeComplete, judgeErrorCount });
   if (outPath) fs.writeFileSync(outPath, JSON.stringify(report, null, 2) + '\n', 'utf8');
 
   let comparison = null;
@@ -107,8 +115,22 @@ async function main() {
     comparison = compareEvalReports(baseline, report);
   }
 
+  if (useJudge && !judgeComplete) {
+    console.log(JSON.stringify({
+      ok: false,
+      error: 'judge_incomplete',
+      report,
+      comparison: comparison ?? {
+        decision: 'inconclusive',
+        reason: `judge_incomplete:${judgeErrorCount}_errors`,
+      },
+    }, null, 2));
+    process.exit(2);
+  }
+
   console.log(JSON.stringify({ ok: true, report, ...(comparison ? { comparison } : {}) }, null, 2));
   if (comparison && comparison.decision === 'rollback') process.exit(1);
+  if (comparison && comparison.decision === 'inconclusive') process.exit(2);
 }
 
 main().catch((err) => {

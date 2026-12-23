@@ -44,6 +44,8 @@ export interface EvalReport {
   schema: 'tars-chat-eval-report-v1';
   target: EvalEndpointRef;
   judge: EvalEndpointRef | { mode: 'rules-only' };
+  judgeComplete?: boolean;
+  judgeErrorCount?: number;
   createdAt: string;
   totalCases: number;
   passedCases: number;
@@ -52,7 +54,7 @@ export interface EvalReport {
 }
 
 export interface EvalComparison {
-  decision: 'keep' | 'rollback';
+  decision: 'keep' | 'rollback' | 'inconclusive';
   baselineScore: number;
   candidateScore: number;
   deltaScore: number;
@@ -63,16 +65,29 @@ export interface EvalComparison {
   reason: string;
 }
 
-function normalizeEndpointUrl(raw: string): string {
-  return String(raw || '').trim().replace(/\/+$/, '').toLowerCase();
+export function normalizeChatCompletionsEndpoint(raw: string): string {
+  const cleaned = String(raw || '').trim().replace(/\/+$/, '');
+  if (!cleaned) return '';
+  try {
+    const u = new URL(cleaned);
+    const origin = u.origin.toLowerCase();
+    let p = u.pathname.replace(/\/+$/, '');
+    if (!p.toLowerCase().endsWith('/chat/completions')) {
+      p = `${p}/chat/completions`;
+    }
+    return `${origin}${p.toLowerCase()}`;
+  } catch {
+    const low = cleaned.toLowerCase();
+    return low.endsWith('/chat/completions') ? low : `${low}/chat/completions`;
+  }
 }
 
 /**
  * Hard rule (BV1TSmDzZEBT): never allow the candidate model to grade its own outputs.
  */
 export function assertIndependentJudge(target: EvalEndpointRef, judge: EvalEndpointRef): void {
-  const tUrl = normalizeEndpointUrl(target.url);
-  const jUrl = normalizeEndpointUrl(judge.url);
+  const tUrl = normalizeChatCompletionsEndpoint(target.url);
+  const jUrl = normalizeChatCompletionsEndpoint(judge.url);
   const tModel = String(target.model || '').trim().toLowerCase();
   const jModel = String(judge.model || '').trim().toLowerCase();
   if (tUrl && jUrl && tUrl === jUrl && tModel === jModel) {
@@ -124,14 +139,18 @@ export function buildEvalReport(
   judge: EvalEndpointRef | { mode: 'rules-only' },
   results: EvalCaseResult[],
   createdAt = new Date().toISOString(),
+  meta: { judgeComplete?: boolean; judgeErrorCount?: number } = {},
 ): EvalReport {
   const totalCases = results.length;
   const passedCases = results.filter((r) => r.passed).length;
   const sumScore = results.reduce((acc, r) => acc + r.score, 0);
+  const isRulesOnly = 'mode' in judge && judge.mode === 'rules-only';
   return {
     schema: 'tars-chat-eval-report-v1',
     target,
     judge,
+    judgeComplete: meta.judgeComplete ?? isRulesOnly,
+    judgeErrorCount: meta.judgeErrorCount ?? 0,
     createdAt,
     totalCases,
     passedCases,
@@ -140,9 +159,13 @@ export function buildEvalReport(
   };
 }
 
+function isRulesOnlyJudge(judge: EvalEndpointRef | { mode: 'rules-only' } | undefined): boolean {
+  return Boolean(judge && 'mode' in judge && judge.mode === 'rules-only');
+}
+
 /**
- * Compare candidate EvalReport against baseline to emit a keep/rollback gate verdict.
- * Defaults to zero tolerance for score drop or case regressions.
+ * Compare candidate EvalReport against baseline to emit a keep/rollback/inconclusive gate verdict.
+ * Blocks false 'keep' when scoring modes differ, case sets mismatch, or independent judge failed.
  */
 export function compareEvalReports(
   baseline: EvalReport,
@@ -151,7 +174,66 @@ export function compareEvalReports(
 ): EvalComparison {
   const maxRegression = Math.max(0, opts.maxRegression ?? 0);
   const allowCaseRegression = opts.allowCaseRegression === true;
+  const deltaScore = Number((candidate.averageScore - baseline.averageScore).toFixed(4));
+
+  const baseRulesOnly = isRulesOnlyJudge(baseline.judge);
+  const candRulesOnly = isRulesOnlyJudge(candidate.judge);
+  if (baseRulesOnly !== candRulesOnly) {
+    return {
+      decision: 'inconclusive',
+      baselineScore: baseline.averageScore,
+      candidateScore: candidate.averageScore,
+      deltaScore,
+      baselinePassed: baseline.passedCases,
+      candidatePassed: candidate.passedCases,
+      regressedCases: [],
+      improvedCases: [],
+      reason: 'scoring_mode_mismatch',
+    };
+  }
+  if (!candRulesOnly && (candidate.judgeComplete === false || (candidate.judgeErrorCount ?? 0) > 0)) {
+    return {
+      decision: 'inconclusive',
+      baselineScore: baseline.averageScore,
+      candidateScore: candidate.averageScore,
+      deltaScore,
+      baselinePassed: baseline.passedCases,
+      candidatePassed: candidate.passedCases,
+      regressedCases: [],
+      improvedCases: [],
+      reason: 'judge_incomplete',
+    };
+  }
+  if (!baseRulesOnly && (baseline.judgeComplete === false || (baseline.judgeErrorCount ?? 0) > 0)) {
+    return {
+      decision: 'inconclusive',
+      baselineScore: baseline.averageScore,
+      candidateScore: candidate.averageScore,
+      deltaScore,
+      baselinePassed: baseline.passedCases,
+      candidatePassed: candidate.passedCases,
+      regressedCases: [],
+      improvedCases: [],
+      reason: 'baseline_judge_incomplete',
+    };
+  }
+
   const baseById = new Map(baseline.results.map((r) => [r.id, r]));
+  const candById = new Map(candidate.results.map((r) => [r.id, r]));
+  if (baseById.size !== candById.size || [...baseById.keys()].some((id) => !candById.has(id))) {
+    return {
+      decision: 'inconclusive',
+      baselineScore: baseline.averageScore,
+      candidateScore: candidate.averageScore,
+      deltaScore,
+      baselinePassed: baseline.passedCases,
+      candidatePassed: candidate.passedCases,
+      regressedCases: [],
+      improvedCases: [],
+      reason: 'case_set_mismatch',
+    };
+  }
+
   const regressedCases: string[] = [];
   const improvedCases: string[] = [];
 
@@ -162,7 +244,6 @@ export function compareEvalReports(
     else if (!prev.passed && cand.passed) improvedCases.push(cand.id);
   }
 
-  const deltaScore = Number((candidate.averageScore - baseline.averageScore).toFixed(4));
   const scoreDropped = deltaScore < -maxRegression;
   const caseRegressed = !allowCaseRegression && regressedCases.length > 0;
   const decision: 'keep' | 'rollback' = (scoreDropped || caseRegressed) ? 'rollback' : 'keep';
