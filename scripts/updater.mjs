@@ -1,8 +1,8 @@
 // TARS-CONNECT-OSS 联网更新器（GitHub Releases 更新包 + manifest.json + SHA-256 校验 + 代码/数据严格分离 + 自动备份/回滚）
 //
 // 用法：
-//   node scripts/updater.mjs check    --repo <owner/repo> [--current 0.4.0]
-//   node scripts/updater.mjs upgrade  --repo <owner/repo> [--current 0.4.0] [--target <dir>] [--dry-run]
+//   node scripts/updater.mjs check    --repo <owner/repo> [--current 0.4.1]
+//   node scripts/updater.mjs upgrade  --repo <owner/repo> [--current 0.4.1] [--target <dir>] [--dry-run]
 //   node scripts/updater.mjs verify   --zip <path> --sha256 <hex>
 //   node scripts/updater.mjs apply    --zip <path> --sha256 <hex> --target <dir> [--dry-run]
 //   node scripts/updater.mjs rollback --backup <dir> --target <dir>
@@ -160,7 +160,7 @@ export function verifyArchiveChecksum(zipPath, expectedSha256) {
 }
 
 /** 读取本机当前版本号（优先 package.json） */
-export function readCurrentVersion(targetDir = process.cwd(), fallback = '0.4.0') {
+export function readCurrentVersion(targetDir = process.cwd(), fallback = '0.4.1') {
   try {
     const pkgPath = path.join(targetDir, 'package.json');
     if (fs.existsSync(pkgPath)) {

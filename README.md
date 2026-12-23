@@ -3,7 +3,7 @@
 **Built for Long-Context Local LLMs & Safe Embodied Companionship.**  
 **在纯本地环境下以尽可能低的算力，让本地模型像人一样持续感知、思考与行动；无缝兼容联网大模型与外部 CLI，先构建虚拟具身底座，并为真实具身智能做准备。**
 
-> 协议：MIT（见 [LICENSE](./LICENSE)） · 当前已发布：`v0.4.0` · 更新日志：[CHANGELOG.md](./CHANGELOG.md) · 模板与契约总索引：[docs/templates-and-contracts.md](./docs/templates-and-contracts.md)
+> 协议：MIT（见 [LICENSE](./LICENSE)） · 当前已发布：`v0.4.1` · 更新日志：[CHANGELOG.md](./CHANGELOG.md) · 模板与契约总索引：[docs/templates-and-contracts.md](./docs/templates-and-contracts.md)
 
 ---
 
@@ -161,13 +161,13 @@ node .\scripts\updater.mjs upgrade --repo TonyVictor88/TARS-CONNECT-OSS --target
 
 ```powershell
 # 1. 校验本地下载的更新包 SHA-256
-node .\scripts\updater.mjs verify --zip .\tars-connect-oss-v0.4.0.zip --sha256 <hex>
+node .\scripts\updater.mjs verify --zip .\tars-connect-oss-v0.4.1.zip --sha256 <hex>
 
 # 2. 解压到临时目录并预览，不更改目标文件
-node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.4.0.zip --sha256 <hex> --target . --dry-run
+node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.4.1.zip --sha256 <hex> --target . --dry-run
 
 # 3. 正式应用更新包
-node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.4.0.zip --sha256 <hex> --target .
+node .\scripts\updater.mjs apply --zip .\tars-connect-oss-v0.4.1.zip --sha256 <hex> --target .
 
 # 4. 停写后指定本次返回的 backupDir。rollback 会实际写入，不支持 --dry-run。
 node .\scripts\updater.mjs rollback --backup .\.rollback\<实际备份目录名> --target .

@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.4.1 (2026-12-23)
+稳定性与界面收口版本：修复 `v0.4.0` 新插件 UI 崩溃、精简并整合重复页面、完成核心 P0/P1 解耦与安全修复，并升级 `overview` 精密读数排版。
+
+- **插件 UI 契约修复与去重整合**：
+  - 修复 `plugins/safety-supervisor/ui.js` 与 `plugins/marketplace/ui.js` 的 `render(ctx)` 返回 `Element` 契约，消除 `replaceChildren` 崩溃；`marketplace` 侧栏图标改为独立双块拼图 SVG（`puzzle`）。
+  - 将 `.tars-save` 存档槽/检索/快照管理并入 **`plugins/archive/ui.js`**，移除独立的 `plugins/saves/`。
+  - 将首次启动向导改为独立居中弹窗（首次打开控制台自动弹出），在 **`plugins/contract/ui.js`**（`#help`）顶部只保留一个 **`首次启动向导`** 按钮可随时重开，移除独立的 `plugins/onboarding/`；向导弹窗与按钮严格回归原生 `.tool-btn` / `.tars-input` / `.block` / `.set-modal-dialog` 样式（零橙白焦点框、零自定义色值）。
+- **`overview` 精密读数 + 消息链路排版**：
+  - `运行总览` 升级为三列无图表精密读数（`服务正常`、`插件启用`、`响应延迟` 纯数字 `.readout`），新增可点击 **`消息链路`** 节点与右侧详情面板，100% 沿用既有深色 OLED 发光色令牌。
+- **核心解耦与安全加固（P0/P1）**：
+  - 新增 `server/core/{action-gate-constants,channel-groups,model-prices,plugin-runtime-flags}.ts`，消除 `server/routes/{gate,channel-groups,usage-ops}.ts` 对 `qq-bridge/` 的静态导入以及 `server/index.ts` 对 `plugins/guardian/` 的静态导入。
+  - 修复 `server/data/local/guardian.ts` 缺失 `stopSupervisor()` 导致的定时器泄漏。
+  - 统一 `ensureRegisteredState()` 与 `loader.ts` 的 `defaultEnabled` 口径（省略即 `false`）。
+  - 锁定 `server/routes/memory-api.ts` 不再信任请求体 `body.caller`，强制服务端 `public` 回环域。
+  - `server/index.ts` `migration.preservedDisabled?.length` 防御式访问。
+  - 新增 `tests/test-v041-decouple-and-closure.mjs`（屏蔽 `qq-bridge/` / `plugins/guardian/` 的模块加载验证、`guardian` 启停清理、`/api/memory/*` 防伪造、以及端到端 `.tars-save` 换脑召回/双槽与群隔离/快照回退），并纳入 `oss-ci.yml`。
+
 ## v0.4.0 (2026-12-23)
 里程碑版本：完成「极简主干 + 插件市场 + `.tars-save` 四层存档 + Lite 无桥开箱 + 沙箱 CLI / MCP」全链路闭环（深色 OLED 风格，全离线单测全绿）。
 
