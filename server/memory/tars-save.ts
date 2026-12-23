@@ -30,6 +30,30 @@ export interface EpisodicEntry {
   source: string;
   createdAt: number;
   locked?: boolean;
+  /** Number of times this memory was genuinely cited/recalled into context. */
+  citeCount?: number;
+  /** Last timestamp (ms) this memory was cited; defaults to createdAt for decay. */
+  lastCitedAt?: number;
+}
+
+/**
+ * Pure dynamic relevance multiplier combining bounded citation reinforcement
+ * with gentle cold recency decay. Locked entries never decay below 1.0.
+ */
+export function computeDynamicMemoryFactor(
+  entry: Pick<EpisodicEntry, 'createdAt' | 'locked' | 'citeCount' | 'lastCitedAt'>,
+  nowMs = Date.now(),
+  opts: { halfLifeDays?: number; decayFloor?: number; maxCitationBoost?: number } = {},
+): number {
+  const halfLifeDays = Math.max(1, opts.halfLifeDays ?? 90);
+  const decayFloor = Math.max(0.1, Math.min(1, opts.decayFloor ?? 0.55));
+  const maxCitationBoost = Math.max(0, opts.maxCitationBoost ?? 0.35);
+  const cites = Math.max(0, Math.floor(Number(entry.citeCount) || 0));
+  const citationBoost = Math.min(maxCitationBoost, Math.log1p(cites) * 0.12);
+  const anchor = Number.isFinite(entry.lastCitedAt) ? (entry.lastCitedAt as number) : entry.createdAt;
+  const ageDays = Math.max(0, (nowMs - anchor) / 86_400_000);
+  const recencyDecay = entry.locked ? 1 : Math.max(decayFloor, Math.exp(-ageDays / halfLifeDays));
+  return (1 + citationBoost) * recencyDecay;
 }
 
 export interface QuarantineEntry {
@@ -377,28 +401,62 @@ export class TarsSaveBus {
     query: string;
     caller: CallerContext;
     topK?: number;
+    nowMs?: number;
+    useDynamicWeight?: boolean;
   }): SaveSearchHit[] {
     const dir = this.slotDir(slotId);
     const entries = readJson<EpisodicEntry[]>(path.join(dir, 'L2-episodic', 'entries.json'), []);
     const allowed = filterRowsByScope(entries, input.caller);
     const qTokens = tokenize(input.query ?? '');
     const topK = Math.max(1, Math.min(50, Math.floor(input.topK ?? 8)));
+    const useDynamic = input.useDynamicWeight !== false;
+    const nowMs = input.nowMs ?? Date.now();
     if (!qTokens.length) {
       return allowed
         .slice()
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, topK)
-        .map((entry) => ({ entry, score: 1 }));
+        .map((entry) => ({
+          entry,
+          score: useDynamic ? computeDynamicMemoryFactor(entry, nowMs) : 1,
+        }));
     }
     const avgDocLen = allowed.reduce((sum, e) => sum + e.content.length, 0) / Math.max(1, allowed.length);
     return allowed
-      .map((entry) => ({
-        entry,
-        score: computeBm25Score(qTokens, `${entry.content} ${entry.tags.join(' ')}`, avgDocLen),
-      }))
+      .map((entry) => {
+        const base = computeBm25Score(qTokens, `${entry.content} ${entry.tags.join(' ')}`, avgDocLen);
+        const factor = useDynamic ? computeDynamicMemoryFactor(entry, nowMs) : 1;
+        return { entry, score: base > 0 ? base * factor : 0 };
+      })
       .filter((h) => h.score > 0)
       .sort((a, b) => b.score - a.score || b.entry.createdAt - a.entry.createdAt)
       .slice(0, topK);
+  }
+
+  /**
+   * Explicitly increment citation metadata for recalled entries under slot lock.
+   * Keeps pure search() side-effect-free while allowing callers to reinforce useful memories.
+   */
+  public recordCitation(slotId: string, entryIds: string[], nowMs = Date.now()): number {
+    const wanted = new Set(entryIds.map((id) => String(id).trim()).filter(Boolean));
+    if (!wanted.size) return 0;
+    return this.withSlotLock(slotId, () => {
+      const dir = this.slotDir(slotId);
+      const l2Path = path.join(dir, 'L2-episodic', 'entries.json');
+      const entries = readJson<EpisodicEntry[]>(l2Path, []);
+      let updated = 0;
+      for (const entry of entries) {
+        if (!wanted.has(entry.id)) continue;
+        entry.citeCount = Math.max(0, Math.floor(Number(entry.citeCount) || 0)) + 1;
+        entry.lastCitedAt = nowMs;
+        updated += 1;
+      }
+      if (updated > 0) {
+        writeAtomic(l2Path, JSON.stringify(entries, null, 2) + '\n');
+        this.refreshManifest(slotId);
+      }
+      return updated;
+    });
   }
 
   public quarantineWrite(slotId: string, input: {

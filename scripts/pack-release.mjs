@@ -60,7 +60,7 @@ const bundledPlugins = isCore ? corePlugins : new Set([
   'plugins', 'see', 'settings', 'snowluma', 'timeline', 'tts',
   'vivian', 'wd-tagger',
 ]);
-const publicRoots = new Set(['.github', 'assets', 'bin', 'docs', 'registry', 'scripts', 'server', 'tests', 'ui']);
+const publicRoots = new Set(['.github', 'assets', 'bin', 'docs', 'eval', 'registry', 'scripts', 'server', 'tests', 'ui']);
 const publicFiles = new Set([
   ...required, '.gitignore', 'CHANGELOG.md', 'LICENSE', 'README.md', 'start.bat', 'start-app.vbs', 'stop.bat',
   'tools/verify/plugin-rules.json',
