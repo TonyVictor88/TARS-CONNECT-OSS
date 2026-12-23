@@ -50,7 +50,7 @@
       "tier": 2,
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
-      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "permissions": ["api:register:get", "legacy:proxy:get", "ui:render", "api:register:post"],
       "description": "可选 QQ / OneBot 通讯桥管理页；无需 QQ 时可通过 update-policy.json 跳过。"
     },
     {
@@ -68,11 +68,11 @@
       "id": "see",
       "name": "实时陪看（See）",
       "category": "senses",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "tier": 2,
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
-      "permissions": ["api:register:get", "api:register:post", "privacy:screen-read", "ui:render"],
+      "permissions": ["api:register:get", "api:register:post", "legacy:proxy:get", "privacy:screen-read", "ui:render"],
       "description": "只读看屏与字幕陪看、帧差去重与事件黑板回溯。"
     },
     {
@@ -90,7 +90,7 @@
       "id": "tts",
       "name": "本地语气语音（TTS）",
       "category": "actuators",
-      "version": "1.0.0",
+      "version": "0.2.0",
       "tier": 2,
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 4096 },
@@ -105,7 +105,7 @@
       "tier": 1,
       "core": true,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
-      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "permissions": ["api:register:get", "legacy:proxy:get", "ui:render", "api:register:post"],
       "description": "整合历史批次备份与 .tars-save 四层存档槽、BM25 / 可选 ONNX 检索及 S/L 快照回滚。"
     },
     {
@@ -149,7 +149,7 @@
       "tier": 1,
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
-      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "permissions": ["api:register:get", "legacy:proxy:get", "ui:render", "api:register:post"],
       "description": "多维情绪曲线与夜间回落可视化。"
     },
     {

@@ -48,7 +48,38 @@
       "readOnly": false
     }
   ],
-  "actions": [],
+  "actions": [
+    {
+      "id": "policy",
+      "family": "safety",
+      "label": "切换安全策略",
+      "path": "/api/safety/policy",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "proposal",
+      "family": "safety",
+      "label": "处理记忆检疫提案",
+      "path": "/api/safety/proposal/decide",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single"
+    },
+    {
+      "id": "rollback",
+      "family": "safety",
+      "label": "回滚快照",
+      "path": "/api/safety/rollback",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single"
+    }
+  ],
   "ui": {
     "entry": "ui.js"
   }

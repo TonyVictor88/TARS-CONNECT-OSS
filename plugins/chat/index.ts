@@ -24,7 +24,52 @@ import { OpenAICompatRuntime } from '../../server/runtime/openai-compat-runtime.
 const CHAT_REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const LITE_CONFIG_PATH = join(CHAT_REPO_ROOT, 'user-data', 'lite-chat.json');
 const LITE_SAVES_ROOT = join(CHAT_REPO_ROOT, 'user-data', 'saves');
-const liteHistories = new Map<string, { role: 'user' | 'assistant'; content: string; ts: number }[]>();
+const ACTIVE_SAVE_PATH = join(CHAT_REPO_ROOT, 'runtime', 'active-save.json');
+type LiteHistoryEntry = { id: number; role: 'user' | 'assistant'; content: string; ts: number };
+const liteHistories = new Map<string, LiteHistoryEntry[]>();
+const liteSessionEpochs = new Map<string, number>();
+let liteMsgSeq = 0;
+
+function readActiveSaveSlot(fallback: string): string {
+  const active = readJsonFile(ACTIVE_SAVE_PATH);
+  const slotId = optString(active.slotId);
+  return slotId || fallback || 'default';
+}
+
+function readSlotGeneration(slotId: string): string {
+  const manifest = readJsonFile(join(LITE_SAVES_ROOT, slotId, 'save.manifest.json'));
+  const restoredAt = typeof manifest.lastRestoredAt === 'number' || typeof manifest.lastRestoredAt === 'string'
+    ? String(manifest.lastRestoredAt)
+    : '';
+  const updatedAt = typeof manifest.updatedAt === 'number' || typeof manifest.updatedAt === 'string'
+    ? String(manifest.updatedAt)
+    : '';
+  return `${updatedAt}:${restoredAt}`;
+}
+
+function buildLiteContextKey(chatKey: string, cfg: LiteChatConfig): string {
+  const epoch = liteSessionEpochs.get(chatKey) ?? 0;
+  const baseNorm = cfg.baseUrl.replace(/\/+$/, '').toLowerCase();
+  const gen = readSlotGeneration(cfg.saveSlot);
+  return `${chatKey}::${cfg.saveSlot}::${baseNorm}::${cfg.model}::${gen}::${epoch}`;
+}
+
+function formatLiteSessionId(chatKey: string, cfg: LiteChatConfig): string {
+  const epoch = liteSessionEpochs.get(chatKey) ?? 0;
+  const gen = readSlotGeneration(cfg.saveSlot);
+  return `lite:${chatKey}:${cfg.saveSlot}:${cfg.model}:${gen}:${epoch}`;
+}
+
+function formatLiteMessages(hist: LiteHistoryEntry[], key: string) {
+  return hist.map((m) => ({
+    id: `lite-${m.id}`,
+    seq: m.id,
+    role: m.role,
+    text: m.content,
+    time: new Date(m.ts).toISOString(),
+    key,
+  }));
+}
 
 type LiteChatConfig = {
   baseUrl: string;
@@ -41,13 +86,14 @@ function readLiteConfig(): LiteChatConfig | null {
   const model = optString(fileCfg.model) || optString(process.env.OPENAI_MODEL);
   if (!baseUrl || !model) return null;
   const agentName = optString(fileCfg.agentName) || optString(process.env.TARS_AGENT_NAME) || 'AI 伙伴';
+  const configuredSlot = optString(fileCfg.saveSlot) || 'default';
   return {
     baseUrl,
     apiKey: optString(fileCfg.apiKey) || optString(process.env.OPENAI_API_KEY),
     model,
     agentName,
     systemPrompt: optString(fileCfg.systemPrompt) || `你是 ${agentName}，一个自然、真诚、简练的本地优先 AI 伙伴。`,
-    saveSlot: optString(fileCfg.saveSlot) || 'default',
+    saveSlot: readActiveSaveSlot(configuredSlot),
   };
 }
 
@@ -429,13 +475,7 @@ export default {
           ? { provider: 'openai-compat', model: liteCfg.model, mode: 'lite', reasoningEffort: null, catalog: [liteCfg.model] }
           : normalizeModel(downModel, dsh);
         const liteMessages = liteCfg
-          ? (liteHistories.get(key) ?? []).map((m, idx) => ({
-            id: `lite-${idx}`,
-            role: m.role,
-            text: m.content,
-            time: new Date(m.ts).toISOString(),
-            key,
-          }))
+          ? formatLiteMessages(liteHistories.get(buildLiteContextKey(key, liteCfg)) ?? [], key)
           : null;
 
         ctx.json(res, 200, {
@@ -443,9 +483,10 @@ export default {
           mode: bridgeProbe.up ? 'bridge' : (liteCfg ? 'lite' : 'offline'),
           liteConfigured: Boolean(liteCfg),
           agentName: liteCfg ? liteCfg.agentName : null,
+          saveSlot: liteCfg ? liteCfg.saveSlot : null,
           bridgeOnline: bridgeProbe.up === true,
           key,
-          sessionId: typeof down.sessionId === 'string' && down.sessionId !== '' ? down.sessionId : (liteCfg ? `lite:${key}` : null),
+          sessionId: typeof down.sessionId === 'string' && down.sessionId !== '' ? down.sessionId : (liteCfg ? formatLiteSessionId(key, liteCfg) : null),
           dshReady:
             typeof down.dshReady === 'boolean' ? down.dshReady : (liteCfg ? true : dshProbe.up === true && optString(model.model) !== ''),
           dshUp: dshProbe.up === true,
@@ -525,22 +566,21 @@ export default {
           SEND_TIMEOUT_MS, () => { refused = true; },
         );
         if (sent === null) {
-          const liteCfg = uploads.files.length === 0 ? readLiteConfig() : null;
+          // 仅在桥明确连接被拒（ECONNREFUSED）时才回退 Lite 直连；
+          // 超时或连接中断等回执不明情况绝不重复投递到另一条链路。
+          const liteCfg = refused && uploads.files.length === 0 ? readLiteConfig() : null;
           if (liteCfg) {
-            const hist = liteHistories.get(chatKey) ?? [];
-            const fmtMsgs = () => hist.map((m, idx) => ({
-              id: `lite-${idx}`,
-              role: m.role,
-              text: m.content,
-              time: new Date(m.ts).toISOString(),
-              key: chatKey,
-            }));
+            const ctxKey = buildLiteContextKey(chatKey, liteCfg);
+            const hist = liteHistories.get(ctxKey) ?? [];
+            const fmtMsgs = () => formatLiteMessages(hist, chatKey);
             if (clear || text === '/new') {
-              liteHistories.set(chatKey, []);
+              const nextEpoch = (liteSessionEpochs.get(chatKey) ?? 0) + 1;
+              liteSessionEpochs.set(chatKey, nextEpoch);
+              liteHistories.set(buildLiteContextKey(chatKey, liteCfg), []);
               ctx.json(res, 200, {
                 ok: true, kind: 'command', mode: 'lite', reply: 'Lite 会话已重置',
                 queued: false, recorded: true, requestId: null, wake: null,
-                sessionId: `lite:${chatKey}`, key: chatKey, messages: [],
+                sessionId: formatLiteSessionId(chatKey, liteCfg), key: chatKey, messages: [],
               });
               return;
             }
@@ -549,7 +589,7 @@ export default {
                 ok: true, kind: 'command', mode: 'lite',
                 reply: `Lite 直连模式 · 模型=${liteCfg.model} · 存档槽=${liteCfg.saveSlot} · 轮次=${Math.floor(hist.length / 2)}`,
                 queued: false, recorded: true, requestId: null, wake: null,
-                sessionId: `lite:${chatKey}`, key: chatKey, messages: fmtMsgs(),
+                sessionId: formatLiteSessionId(chatKey, liteCfg), key: chatKey, messages: fmtMsgs(),
               });
               return;
             }
@@ -573,18 +613,18 @@ export default {
               userText: delta.userContent,
             });
             if (!gen.ok) {
-              ctx.json(res, 502, { ok: false, error: 'lite_upstream_error', mode: 'lite', detail: gen.error || 'unknown' });
+              ctx.json(res, 502, { ok: false, error: 'lite_upstream_error', mode: 'lite', recorded: false, detail: gen.error || 'unknown' });
               return;
             }
             const now = Date.now();
-            hist.push({ role: 'user', content: text, ts: now });
-            hist.push({ role: 'assistant', content: gen.text, ts: Date.now() });
+            hist.push({ id: ++liteMsgSeq, role: 'user', content: text, ts: now });
+            hist.push({ id: ++liteMsgSeq, role: 'assistant', content: gen.text, ts: Date.now() });
             if (hist.length > 60) hist.splice(0, hist.length - 60);
-            liteHistories.set(chatKey, hist);
+            liteHistories.set(ctxKey, hist);
             ctx.json(res, 200, {
               ok: true, kind: 'chat', mode: 'lite', reply: gen.text,
               queued: false, recorded: true, requestId: null, wake: null,
-              sessionId: `lite:${chatKey}`, key: chatKey, messages: fmtMsgs(),
+              sessionId: formatLiteSessionId(chatKey, liteCfg), key: chatKey, messages: fmtMsgs(),
             });
             return;
           }

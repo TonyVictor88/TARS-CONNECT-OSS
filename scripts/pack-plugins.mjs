@@ -37,7 +37,9 @@ export function packOfficialPlugins({ outDir = OUT_DIR, registryPath = REGISTRY_
     const fileName = `${entry.id}-v${version}.zip`;
     const zipPath = path.join(outDir, fileName);
 
-    git('archive', '--format=zip', '--output', zipPath, commit, '--', ...members);
+    // Use `<commit>:plugins/<id>` so the ZIP root contains `manifest.json` directly
+    // (single-layer layout required by importPluginZip).
+    git('archive', '--format=zip', '--output', zipPath, `${commit}:plugins/${entry.id}`);
     const sha256 = sha256File(zipPath);
     const sizeBytes = fs.statSync(zipPath).size;
     packages.push({

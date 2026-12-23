@@ -91,12 +91,16 @@ export function saveLiteConfig(input: Record<string, unknown>, filePath = LITE_C
     }
   }
   const incomingKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
+  const clearApiKey = input.clearApiKey === true;
+  const normUrl = (u: unknown) => String(u ?? '').trim().replace(/\/+$/, '').toLowerCase();
+  const sameBaseUrl = Boolean(prev.baseUrl) && normUrl(prev.baseUrl) === normUrl(baseUrl);
+  const keptKey = !clearApiKey && sameBaseUrl && typeof prev.apiKey === 'string' ? prev.apiKey : '';
   const payload = {
     baseUrl,
     model,
     agentName: String(input.agentName ?? prev.agentName ?? 'AI 伙伴').trim() || 'AI 伙伴',
     saveSlot: String(input.saveSlot ?? prev.saveSlot ?? 'default').trim() || 'default',
-    apiKey: incomingKey || (typeof prev.apiKey === 'string' ? prev.apiKey : ''),
+    apiKey: clearApiKey ? '' : (incomingKey || keptKey),
   };
   fs.mkdirSync(dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;

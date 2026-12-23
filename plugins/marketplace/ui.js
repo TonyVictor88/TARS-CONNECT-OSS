@@ -224,7 +224,7 @@ function buildMarketplace(ctx) {
       const res = await postWithWriteGate(ctx, {
         pluginId: 'plugins',
         family: 'import',
-        action: 'install',
+        action: 'import',
         url: '/api/plugins/install',
         body: { zipBase64 },
         buttonEl: installBtn,

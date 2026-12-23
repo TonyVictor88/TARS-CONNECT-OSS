@@ -38,6 +38,10 @@ test('Wave 6: onboarding Lite config writer preserves secret and never echoes ap
 });
 
 test('Wave 6: packOfficialPlugins builds standalone plugin ZIPs with valid SHA-256', t => {
+  if (!fs.existsSync(path.resolve(import.meta.dirname, '..', '.git'))) {
+    t.skip('Unpacked release archive does not contain .git HEAD');
+    return;
+  }
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-w6-pkgs-'));
   t.after(() => fs.promises.rm(outDir, { recursive: true, force: true }));
 

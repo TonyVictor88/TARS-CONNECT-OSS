@@ -10,6 +10,7 @@
  * 绝不抛到顶层、绝不拖垮进程。
  */
 import { readdirSync, lstatSync, readFileSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { formatLocalTime, HOST_PLATFORM } from '../config.ts';
@@ -877,6 +878,51 @@ function finalizeStatus(records: PluginRecord[]): void {
 }
 
 /* ------------------------------------------------------------------ */
+/* 已退役的官方旧插件（仅当 ID + 版本 + 全部文件 SHA-256 严格一致时退出导航） */
+/* ------------------------------------------------------------------ */
+
+export const RETIRED_OFFICIAL_PLUGINS: Readonly<Record<string, { version: string; files: Readonly<Record<string, string>> }>> = {
+  onboarding: {
+    version: '1.0.0',
+    files: {
+      'index.ts': '4669ce1b5e53e8ba5d3bab0b75b589396b18da8cfd44434624f72b181f5ab43b',
+      'manifest.json': 'cf5a4258411690c34582644864e71ecde6dbdc3b3bf5ce764bf396d721e7b22c',
+      'ui.js': '5068b05a23613e9773c350072d6e71d00f47be14650873bad6b00065246955b6',
+    },
+  },
+  saves: {
+    version: '1.0.0',
+    files: {
+      'index.ts': '34bccefabfb2169fc2a7b228249de67f17a34f5ac3669c1b4c26136e8e37a457',
+      'manifest.json': '48c34edceab2ef142b1f268c836249f829b9eb7482f6da7cf0eca588a398e699',
+      'ui.js': '83ca003c7deec0aacc642607467d2221308e94b41554243ee962062935f61e84',
+    },
+  },
+};
+
+export function isRetiredOfficialPluginDir(dirPath: string, dirName: string): boolean {
+  const spec = RETIRED_OFFICIAL_PLUGINS[dirName];
+  if (!spec) return false;
+  try {
+    const entries = readdirSync(dirPath, { withFileTypes: true }).map((d) => d.name).sort();
+    const expected = Object.keys(spec.files).sort();
+    if (entries.length !== expected.length || entries.some((n, i) => n !== expected[i])) return false;
+    for (const name of expected) {
+      const full = join(dirPath, name);
+      if (!lstatSync(full).isFile()) return false;
+      const raw = readFileSync(full);
+      const rawSha = createHash('sha256').update(raw).digest('hex');
+      const lfSha = createHash('sha256').update(Buffer.from(raw.toString('utf8').replace(/\r\n/g, '\n'), 'utf8')).digest('hex');
+      if (rawSha !== spec.files[name] && lfSha !== spec.files[name]) return false;
+    }
+    const manifest = JSON.parse(readFileSync(join(dirPath, 'manifest.json'), 'utf8')) as { id?: unknown; version?: unknown };
+    return manifest.id === dirName && manifest.version === spec.version;
+  } catch {
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* 对外入口                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -906,6 +952,9 @@ export function loadPlugins(): PluginLoadResult {
   }
 
   for (const dirName of dirNames) {
+    if (isRetiredOfficialPluginDir(join(PLUGINS_DIR, dirName), dirName)) {
+      continue;
+    }
     let record: PluginRecord | null;
     try {
       record = scanOne(dirName, runtime);

@@ -80,8 +80,17 @@ export class WorldStateBlackboard {
     const unread = this.events.slice(this.cursor);
     this.cursor = this.events.length;
     this.lastWakeAt = this.now();
-    return unread
-      .slice(-maxItems)
+    const limit = Math.max(1, maxItems);
+    let selected = unread;
+    if (unread.length > limit) {
+      const highSalience = unread.filter((e) => e.salience >= this.minSalienceToWake);
+      const keepSet = new Set<WorldEvent>(highSalience.slice(-limit));
+      for (let i = unread.length - 1; i >= 0 && keepSet.size < limit; i -= 1) {
+        keepSet.add(unread[i]!);
+      }
+      selected = unread.filter((e) => keepSet.has(e));
+    }
+    return selected
       .map((e) => `[${e.source}] ${e.summary}`)
       .join(' | ');
   }

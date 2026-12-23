@@ -7,7 +7,7 @@
 
 1. 确认目标与现场
 - 在含 package.json 和本文件的根目录运行 node -v，要求 Node.js 24 或以上。记录 package.json 版本、工作目录和已有运行文件，只汇报文件是否存在。
-- 确认我需要控制台、普通文本聊天、QQ 还是 Android。问清机器人名称、说话习惯、主脑来源和允许范围。仅检查控制台时不要索取 QQ 账号或模型密钥。
+- 确认我需要控制台、**Lite 网页直聊（无需 QQ/DSH）**、QQ 桥接还是 Android。问清机器人名称、说话习惯、主脑来源和允许范围。仅检查控制台时不要索取 QQ 账号或模型密钥。Lite 网页直聊只需启用 `chat` 插件并在向导里填写 OpenAI 兼容地址、模型名与密钥，随后验证 `GET /api/chat/state` 返回 `200` 及一条模拟/测试回复。
 - 先运行 node scripts/doctor.mjs --json --source --offline。聊天加 --bridge，QQ 加 --qq，手机包加 --android。--source 只检查发行内容，不能判断用户配置和已安装依赖。
 - 控制台插件规则已内置 `server/plugins/plugin-rules.json`（若本地存在 `tools/verify/plugin-rules.json` 则优先读取它）；bridge 需要 `qq-bridge/scripts/patch-snowluma-sdk.mjs` 和 `qq-bridge/src/core/document-store.mjs`（均已随仓内置）。首次从 `v0.2.2` 升级且使用了 `user-data/update-policy.json` 时，请从另行解压并校验的新版目录运行 `scripts/updater.mjs` 并指定 `--target` 为旧目录。手机还需 `SPEC.md` 和布局核对。缺件请向维护者索取版本与来源。不要生成空规则、改保护清单、跳过 postinstall 或猜测补丁。
 
@@ -17,7 +17,7 @@
 - 把我提供的角色卡或日常设定按 docs/persona-conversion-guide.md 转换为 user-data/persona/instructions.md，未提供时从示例生成并请我核对。不要把编辑稿直接覆盖到 Vivian。桥另读 vivian/persona/instructions.md，面板还有插件提示词。查明宿主装载目标、备份和重载方式后再导入，未能确认时写明「运行人设未验证」。
 
 3. 依据实际读取字段适配
-- 修改 qq-bridge/config.json 前核对 docs/runtime-requirements.md。普通控制台文本聊天需单独启动桥及可用 DSH。确认实际 DSH 地址，写入 dsh.baseUrl（桥默认 http://127.0.0.1:3080）。不要把 Vivian 的 3220 当成通用 DSH 端口。dsh.url 和 llm.* 单独填写不能证明接通。只选本地模型或云端直连且没有适配器时，请标记为待支持，不要擅自改走付费服务。
+- 修改 qq-bridge/config.json 前核对 docs/runtime-requirements.md。**核心包（无 `qq-bridge/`）跳过桥配置，只需走 Lite 网页直聊**；完整版中，走桥接的普通控制台文本聊天才需单独启动桥及可用 DSH。确认实际 DSH 地址，写入 dsh.baseUrl（桥默认 http://127.0.0.1:3080）。不要把 Vivian 的 3220 当成通用 DSH 端口。dsh.url 和 llm.* 单独填写不能证明接通。
 - 如需 QQ，确认协议端兼容性，核对 snowluma.wsUrl、snowluma.accessToken、顶层 ownerQQ、allow.private、allow.groups 和 deny。bot.ownerQQ 和 onebot.* 不能替代上述字段。空白名单默认不接收，不要替我设置 allowAllWhenEmpty 或授予群聊控制权。新旧字段冲突时逐项确认，保留原字段和未知键，不凭示例账号推断身份。
 - 保持 socialV2.actionGate.enabled=true，未获明确授权时 allowDesktop、allowPhone、allowVoice、allowExternalFile 均为布尔 false。发现已有不同授权时暂停相关变更并告诉我，不能默默改权。不要把密钥粘到聊天或受版本控制的文件。不得修改更新器 PROTECTED_PATHS。
 

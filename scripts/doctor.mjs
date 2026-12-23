@@ -203,24 +203,32 @@ export async function runDoctor({
 
   let cfg = {};
   if (!source) {
-    try {
-      cfg = objectFile(file('qq-bridge/config.json'));
-      add('config_json', true, true, '配置已解析');
-    } catch {
-      add('config_json', true, false, 'qq-bridge/config.json 缺失或格式错误', '首次使用请初始化。已有文件应备份后修复');
+    const hasBridgeFlavor = bridge || qq || isFile(file('qq-bridge/config.example.json')) || isFile(file('qq-bridge/config.json'));
+    if (!hasBridgeFlavor) {
+      add('config_json', false, true, '核心包不含 QQ 桥，跳过桥配置检查');
+      add('safety_defaults', false, true, '核心包不含 QQ 桥动作闸配置');
+      add('bridge_fields', false, true, '核心包跳过桥字段检查');
+      add('chat_path', false, false, '核心包不内置 QQ 桥，Lite 对话请确认已启用 chat 插件并配置模型', '启用 chat 插件后单独验证聊天回执');
+    } else {
+      try {
+        cfg = objectFile(file('qq-bridge/config.json'));
+        add('config_json', true, true, '配置已解析');
+      } catch {
+        add('config_json', true, false, 'qq-bridge/config.json 缺失或格式错误', '首次使用请初始化。已有文件应备份后修复');
+      }
+      const gate = cfg.socialV2?.actionGate;
+      const high = ['allowDesktop', 'allowPhone', 'allowVoice', 'allowExternalFile'];
+      const valid = gate?.enabled === true && ['lockAll', 'allowSend', 'allowFileWrite', 'allowMemoryWrite', ...high]
+        .every(k => typeof gate[k] === 'boolean');
+      const on = high.filter(k => gate?.[k] === true);
+      add('safety_defaults', !valid, valid && !on.length,
+        !valid ? '动作闸旁路、缺字段或类型错误' : on.length ? '显式授权 ' + on.join('、') : '总闸已启用，四类高权限关闭',
+        '与用户逐项核对授权，勿自动放开权限');
+      const fields = fieldNotes(cfg);
+      add('bridge_fields', qq || (bridge && !!cfg.dsh?.url && cfg.dsh.url !== cfg.dsh.baseUrl),
+        fields.length === 0, fields.join('。') || '未发现已知字段冲突', '按 AGENT-SETUP.md 核对运行字段和允许范围');
+      add('chat_path', false, false, '普通控制台聊天依赖桥和就绪的 DSH，llm 配置不能证明聊天可用', '单独验证聊天回执');
     }
-    const gate = cfg.socialV2?.actionGate;
-    const high = ['allowDesktop', 'allowPhone', 'allowVoice', 'allowExternalFile'];
-    const valid = gate?.enabled === true && ['lockAll', 'allowSend', 'allowFileWrite', 'allowMemoryWrite', ...high]
-      .every(k => typeof gate[k] === 'boolean');
-    const on = high.filter(k => gate?.[k] === true);
-    add('safety_defaults', !valid, valid && !on.length,
-      !valid ? '动作闸旁路、缺字段或类型错误' : on.length ? '显式授权 ' + on.join('、') : '总闸已启用，四类高权限关闭',
-      '与用户逐项核对授权，勿自动放开权限');
-    const fields = fieldNotes(cfg);
-    add('bridge_fields', qq || (bridge && !!cfg.dsh?.url && cfg.dsh.url !== cfg.dsh.baseUrl),
-      fields.length === 0, fields.join('。') || '未发现已知字段冲突', '按 AGENT-SETUP.md 核对运行字段和允许范围');
-    add('chat_path', false, false, '普通控制台聊天依赖桥和就绪的 DSH，llm 配置不能证明聊天可用', '单独验证聊天回执');
     const persona = file('user-data/persona/instructions.md');
     try {
       const raw = fs.readFileSync(persona, 'utf8');

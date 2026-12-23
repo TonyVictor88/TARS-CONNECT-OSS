@@ -28,10 +28,12 @@ foreach ($dir in @("user-data", "user-data\persona", "user-data\memory", "qq-bri
   }
 }
 
-# 3. 安全初始化 config.json（仅不存在时复制）
+# 3. 安全初始化 config.json（仅存在桥模板且目标不存在时复制；核心包跳过）
 $cfgPath = Join-Path $root "qq-bridge\config.json"
 $examplePath = Join-Path $root "qq-bridge\config.example.json"
-if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
+if (-not (Test-Path -LiteralPath $examplePath -PathType Leaf)) {
+  Write-Host "[OK] Core flavor detected (no qq-bridge/config.example.json); skipping bridge config." -ForegroundColor Green
+} elseif (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
   [System.IO.File]::Copy($examplePath, $cfgPath, $false)
   Write-Host "[OK] Initialized qq-bridge\config.json from template (safe defaults: desktop/phone/voice OFF)." -ForegroundColor Yellow
 } else {

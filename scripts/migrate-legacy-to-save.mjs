@@ -88,10 +88,18 @@ export function migrateLegacyToSave(opts = {}) {
     snapshotId: null,
   };
 
+  // 0. Pre-validate ALL source JSON files before creating the slot or writing ANY record.
+  const selfData = readJsonSafe(report.sourceFiles.selfMemory);
+  const socialData = readJsonSafe(report.sourceFiles.socialV2);
+
   const bus = new TarsSaveBus(savesRoot);
   if (!dryRun) {
     const existing = bus.listSlots().some((s) => s.slotId === slotId);
-    if (!existing) bus.createSlot({ slotId, agentName });
+    if (!existing) {
+      bus.createSlot({ slotId, agentName });
+    } else {
+      bus.createSnapshot(slotId, 'pre-legacy-migration');
+    }
   }
   const seen = loadExistingKeys(savesRoot, slotId);
 
@@ -145,8 +153,7 @@ export function migrateLegacyToSave(opts = {}) {
     report.counts.quarantined += 1;
   };
 
-  // 1. vivian-self-memory.json (read-only)
-  const selfData = readJsonSafe(report.sourceFiles.selfMemory);
+  // 1. vivian-self-memory.json (read-only; already parsed above)
   if (selfData && typeof selfData === 'object') {
     report.sourcePresent.selfMemory = true;
     const entries = Array.isArray(selfData.entries) ? selfData.entries : [];
@@ -172,8 +179,7 @@ export function migrateLegacyToSave(opts = {}) {
     }
   }
 
-  // 2. social-v2.json (read-only; NEVER copies tokens/sessions/queues)
-  const socialData = readJsonSafe(report.sourceFiles.socialV2);
+  // 2. social-v2.json (read-only; already parsed above; NEVER copies tokens/sessions/queues)
   if (socialData && typeof socialData === 'object') {
     report.sourcePresent.socialV2 = true;
 

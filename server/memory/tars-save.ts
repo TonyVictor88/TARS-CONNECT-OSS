@@ -17,6 +17,7 @@ export interface SaveManifest {
   memoryEngine: 'bm25' | 'bm25+onnx';
   createdAt: number;
   updatedAt: number;
+  lastRestoredAt?: number;
   checksums: Record<string, string>;
 }
 
@@ -242,15 +243,53 @@ export class TarsSaveBus {
     return checksums;
   }
 
-  private refreshManifest(slotId: string): void {
+  private withSlotLock<T>(slotId: string, fn: () => T): T {
+    const dir = this.slotDir(slotId);
+    if (!fs.existsSync(path.join(dir, 'save.manifest.json'))) {
+      throw new Error(`Save slot not found: ${slotId}`);
+    }
+    const lockPath = path.join(dir, '.slot.lock');
+    const deadline = Date.now() + 5000;
+    let fd: number | null = null;
+    while (fd === null) {
+      try {
+        fd = fs.openSync(lockPath, 'wx', 0o600);
+        fs.writeFileSync(fd, `${process.pid}:${Date.now()}`, 'utf8');
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== 'EEXIST') throw err;
+        try {
+          const st = fs.statSync(lockPath);
+          if (Date.now() - st.mtimeMs > 15_000) {
+            fs.unlinkSync(lockPath);
+            continue;
+          }
+        } catch { /* race with unlock */ }
+        if (Date.now() >= deadline) {
+          throw new Error(`Save slot lock timeout: ${slotId}`);
+        }
+        const waitEnd = Date.now() + 20;
+        while (Date.now() < waitEnd) { /* brief synchronous spin for cross-process lock */ }
+      }
+    }
+    try {
+      return fn();
+    } finally {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+      try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+    }
+  }
+
+  private refreshManifest(slotId: string, opts?: { restoredAt?: number }): void {
     const dir = this.slotDir(slotId);
     const manifest = this.getManifest(slotId);
     manifest.updatedAt = Date.now();
+    if (opts?.restoredAt !== undefined) manifest.lastRestoredAt = opts.restoredAt;
     manifest.checksums = this.computeChecksums(dir);
     writeAtomic(path.join(dir, 'save.manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   }
 
-  public remember(slotId: string, input: {
+  private rememberUnlocked(slotId: string, input: {
     id?: string;
     scope: string;
     content: string;
@@ -290,6 +329,19 @@ export class TarsSaveBus {
     return entry;
   }
 
+  public remember(slotId: string, input: {
+    id?: string;
+    scope: string;
+    content: string;
+    tags?: string[];
+    moodTag?: string | null;
+    source?: string;
+    locked?: boolean;
+    caller: CallerContext;
+  }): EpisodicEntry {
+    return this.withSlotLock(slotId, () => this.rememberUnlocked(slotId, input));
+  }
+
   public search(slotId: string, input: {
     query: string;
     caller: CallerContext;
@@ -325,23 +377,25 @@ export class TarsSaveBus {
     source?: string;
     reason: string;
   }): QuarantineEntry {
-    const dir = this.slotDir(slotId);
-    const qPath = path.join(dir, 'quarantine', 'queue.json');
-    const queue = readJson<QuarantineEntry[]>(qPath, []);
-    const item: QuarantineEntry = {
-      id: `q_${randomUUID()}`,
-      scope: input.scope as MemoryScope,
-      content: String(input.content ?? '').trim(),
-      tags: Array.isArray(input.tags) ? input.tags.map(String) : [],
-      source: String(input.source ?? 'unknown'),
-      reason: String(input.reason ?? 'quarantined'),
-      createdAt: Date.now(),
-      status: 'pending',
-      resolvedAt: null,
-    };
-    queue.push(item);
-    writeAtomic(qPath, JSON.stringify(queue, null, 2) + '\n');
-    return item;
+    return this.withSlotLock(slotId, () => {
+      const dir = this.slotDir(slotId);
+      const qPath = path.join(dir, 'quarantine', 'queue.json');
+      const queue = readJson<QuarantineEntry[]>(qPath, []);
+      const item: QuarantineEntry = {
+        id: `q_${randomUUID()}`,
+        scope: input.scope as MemoryScope,
+        content: String(input.content ?? '').trim(),
+        tags: Array.isArray(input.tags) ? input.tags.map(String) : [],
+        source: String(input.source ?? 'unknown'),
+        reason: String(input.reason ?? 'quarantined'),
+        createdAt: Date.now(),
+        status: 'pending',
+        resolvedAt: null,
+      };
+      queue.push(item);
+      writeAtomic(qPath, JSON.stringify(queue, null, 2) + '\n');
+      return item;
+    });
   }
 
   public listQuarantine(slotId: string, status?: 'pending' | 'approved' | 'rejected'): QuarantineEntry[] {
@@ -354,26 +408,30 @@ export class TarsSaveBus {
     if (caller.roomType !== 'owner_console' && !(caller.roomType === 'owner_private' && caller.isOwner)) {
       throw new Error('Forbidden: only owner can resolve quarantine items');
     }
-    const dir = this.slotDir(slotId);
-    const qPath = path.join(dir, 'quarantine', 'queue.json');
-    const queue = readJson<QuarantineEntry[]>(qPath, []);
-    const item = queue.find((q) => q.id === id);
-    if (!item) throw new Error(`Quarantine item not found: ${id}`);
-    if (item.status !== 'pending') throw new Error(`Quarantine item already resolved: ${id}`);
-    item.status = decision === 'approve' ? 'approved' : 'rejected';
-    item.resolvedAt = Date.now();
-    if (decision === 'approve') {
-      this.createSnapshot(slotId, `pre-quarantine-approve-${item.id}`);
-      this.remember(slotId, {
-        scope: item.scope,
-        content: item.content,
-        tags: item.tags,
-        source: `quarantine:${item.source}`,
-        caller,
-      });
-    }
-    writeAtomic(qPath, JSON.stringify(queue, null, 2) + '\n');
-    return item;
+    return this.withSlotLock(slotId, () => {
+      const dir = this.slotDir(slotId);
+      const qPath = path.join(dir, 'quarantine', 'queue.json');
+      const queue = readJson<QuarantineEntry[]>(qPath, []);
+      const item = queue.find((q) => q.id === id);
+      if (!item) throw new Error(`Quarantine item not found: ${id}`);
+      if (item.status !== 'pending') throw new Error(`Quarantine item already resolved: ${id}`);
+      item.status = decision === 'approve' ? 'approved' : 'rejected';
+      item.resolvedAt = Date.now();
+      if (decision === 'approve') {
+        this.createSnapshot(slotId, `pre-quarantine-approve-${item.id}`);
+        // 幂等 ID：即使 queue.json 落盘失败后重试，也不会在同一槽位插入两条重复记忆。
+        this.rememberUnlocked(slotId, {
+          id: `quar_${item.id}`,
+          scope: item.scope,
+          content: item.content,
+          tags: item.tags,
+          source: `quarantine:${item.source}`,
+          caller,
+        });
+      }
+      writeAtomic(qPath, JSON.stringify(queue, null, 2) + '\n');
+      return item;
+    });
   }
 
   public createSnapshot(slotId: string, label = 'manual'): SnapshotMeta {
@@ -417,35 +475,70 @@ export class TarsSaveBus {
 
   public restoreSnapshot(slotId: string, snapshotId: string): { restoredFiles: string[]; safetySnapshotId: string } {
     const safeSnap = assertSnapshotId(snapshotId);
-    const dir = this.slotDir(slotId);
-    const snapDir = path.join(dir, 'snapshots', safeSnap);
-    assertInside(path.join(dir, 'snapshots'), snapDir);
-    const metaPath = path.join(snapDir, 'snapshot.json');
-    if (!fs.existsSync(metaPath)) throw new Error(`Snapshot not found: ${safeSnap}`);
-    const meta = readJson<SnapshotMeta>(metaPath, null as unknown as SnapshotMeta);
+    return this.withSlotLock(slotId, () => {
+      const dir = this.slotDir(slotId);
+      const snapDir = path.join(dir, 'snapshots', safeSnap);
+      assertInside(path.join(dir, 'snapshots'), snapDir);
+      const metaPath = path.join(snapDir, 'snapshot.json');
+      if (!fs.existsSync(metaPath)) throw new Error(`Snapshot not found: ${safeSnap}`);
+      const meta = readJson<SnapshotMeta>(metaPath, null as unknown as SnapshotMeta);
 
-    // Fail-closed integrity verification before mutating live slot files.
-    const verifiedBytes = new Map<string, Buffer>();
-    for (const [rel, expectedHash] of Object.entries(meta.files)) {
-      if (!TRACKED_RELATIVE_FILES.includes(rel)) {
-        throw new Error(`Unexpected file in snapshot: ${rel}`);
+      // 校验必须包含完整追踪层文件，拒绝缺层（例如缺失 L2）的残缺快照。
+      for (const requiredRel of TRACKED_RELATIVE_FILES) {
+        if (!(requiredRel in (meta.files || {}))) {
+          throw new Error(`Snapshot incomplete: missing ${requiredRel}`);
+        }
       }
-      const src = path.join(snapDir, rel);
-      assertInside(snapDir, src);
-      const bytes = fs.readFileSync(src);
-      if (sha256(bytes) !== expectedHash) {
-        throw new Error(`Snapshot checksum mismatch: ${rel}`);
-      }
-      verifiedBytes.set(rel, bytes);
-    }
 
-    const safety = this.createSnapshot(slotId, `pre-restore-${safeSnap}`);
-    for (const [rel, bytes] of verifiedBytes.entries()) {
-      const dst = path.join(dir, rel);
-      assertInside(dir, dst);
-      writeAtomic(dst, bytes.toString('utf8'));
-    }
-    this.refreshManifest(slotId);
-    return { restoredFiles: [...verifiedBytes.keys()], safetySnapshotId: safety.snapshotId };
+      // Fail-closed integrity verification before mutating live slot files.
+      const verifiedBytes = new Map<string, Buffer>();
+      for (const [rel, expectedHash] of Object.entries(meta.files)) {
+        if (!TRACKED_RELATIVE_FILES.includes(rel)) {
+          throw new Error(`Unexpected file in snapshot: ${rel}`);
+        }
+        const src = path.join(snapDir, rel);
+        assertInside(snapDir, src);
+        const bytes = fs.readFileSync(src);
+        if (sha256(bytes) !== expectedHash) {
+          throw new Error(`Snapshot checksum mismatch: ${rel}`);
+        }
+        verifiedBytes.set(rel, bytes);
+      }
+
+      const safety = this.createSnapshot(slotId, `pre-restore-${safeSnap}`);
+      const previousLive = new Map<string, Buffer | null>();
+      for (const rel of verifiedBytes.keys()) {
+        const dst = path.join(dir, rel);
+        assertInside(dir, dst);
+        previousLive.set(rel, fs.existsSync(dst) ? fs.readFileSync(dst) : null);
+      }
+
+      const written: string[] = [];
+      try {
+        for (const [rel, bytes] of verifiedBytes.entries()) {
+          const dst = path.join(dir, rel);
+          assertInside(dir, dst);
+          writeAtomic(dst, bytes.toString('utf8'));
+          written.push(rel);
+        }
+      } catch (err) {
+        // 中途失败（如模拟 ENOSPC）时立即补偿回滚已替换的层，绝不留旧 L1 + 新 L2 撕裂态。
+        for (const rel of written.reverse()) {
+          try {
+            const dst = path.join(dir, rel);
+            const prev = previousLive.get(rel);
+            if (prev === null || prev === undefined) {
+              if (fs.existsSync(dst)) fs.unlinkSync(dst);
+            } else {
+              writeAtomic(dst, prev.toString('utf8'));
+            }
+          } catch { /* best-effort rollback */ }
+        }
+        throw err;
+      }
+
+      this.refreshManifest(slotId, { restoredAt: Date.now() });
+      return { restoredFiles: [...verifiedBytes.keys()], safetySnapshotId: safety.snapshotId };
+    });
   }
 }

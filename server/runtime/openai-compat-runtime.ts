@@ -105,7 +105,14 @@ export class OpenAICompatRuntime implements IBrainRuntime {
           prompt_tokens_details?: { cached_tokens?: number };
         };
       };
-      const text = String(data.choices?.[0]?.message?.content ?? '');
+      const first = Array.isArray(data.choices) ? data.choices[0] : undefined;
+      if (!first) {
+        return { ok: false, text: '', model: data.model || model, error: 'empty_choices' };
+      }
+      const text = typeof first.message?.content === 'string' ? first.message.content : '';
+      if (!text.trim()) {
+        return { ok: false, text: '', model: data.model || model, error: 'empty_content' };
+      }
       return {
         ok: true,
         text,

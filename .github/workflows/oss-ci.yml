@@ -46,7 +46,7 @@ jobs:
             'tests/test-self-wake-resume.mjs', 'tests/test-send-guards.mjs',
             'tests/test-skill-lock.mjs', 'tests/test-snapshot-order.mjs', 'tests/test-social-save.mjs',
             'tests/test-token-retention.mjs', 'tests/test-turn-routing.mjs',
-            'tests/test-update-cleanup.mjs', 'tests/test-update-policy.mjs', 'tests/test-doc-store.mjs', 'tests/test-rules-and-verify-mode.mjs', 'tests/test-tars-save-and-runtime.mjs', 'tests/test-memory-engine-and-saves-api.mjs', 'tests/test-wave345.mjs', 'tests/test-wave6-closure.mjs', 'tests/test-vector-scope.mjs', 'tests/test-v041-decouple-and-closure.mjs', 'tests/test-legacy-migrator.mjs', 'tests/test-session-rotation-and-guards.mjs',
+            'tests/test-update-cleanup.mjs', 'tests/test-update-policy.mjs', 'tests/test-doc-store.mjs', 'tests/test-rules-and-verify-mode.mjs', 'tests/test-tars-save-and-runtime.mjs', 'tests/test-memory-engine-and-saves-api.mjs', 'tests/test-wave345.mjs', 'tests/test-wave6-closure.mjs', 'tests/test-vector-scope.mjs', 'tests/test-v041-decouple-and-closure.mjs', 'tests/test-legacy-migrator.mjs', 'tests/test-session-rotation-and-guards.mjs', 'tests/test-v041-retest-fixes.mjs',
             'server/test-hot-json.mjs',
             'server/test-w252-see-companion.mjs', 'server/test-w252-see-ui.mjs',
             'server/test-lumine2-stage2-orchestration.mjs', 'plugins/see/lumine-controller.test.ts',

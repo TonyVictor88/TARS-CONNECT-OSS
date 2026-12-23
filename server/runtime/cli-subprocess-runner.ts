@@ -69,11 +69,12 @@ export async function runSandboxedCli(req: CliRunRequest): Promise<CliRunResult>
     let stderr = '';
     let timedOut = false;
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
     const finish = (result: CliRunResult) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer !== null) { clearTimeout(timer); timer = null; }
       fs.promises.rm(sandboxDir, { recursive: true, force: true }).catch(() => {});
       resolve(result);
     };
@@ -99,7 +100,7 @@ export async function runSandboxedCli(req: CliRunRequest): Promise<CliRunResult>
       return;
     }
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       timedOut = true;
       try { child.kill('SIGKILL'); } catch { /* ignore already-exited child */ }
       finish({ ok: false, exitCode: null, stdout: stdout.trim(), stderr: stderr.trim(), timedOut: true, error: 'cli_timeout' });

@@ -756,8 +756,11 @@ function fillWizard(ui, box, ctx, hooks) {
   saveBar.style.alignItems = 'center';
   saveBar.style.gap = '10px';
   const saveCfgBtn = ui.el('span', 'tool-btn is-active', '保存网页直聊设置');
+  const enableChatBtn = ui.el('span', 'tool-btn', '启用网页对话插件');
+  enableChatBtn.hidden = true;
   const cfgNote = ui.el('span', 'setting-hint', '');
   saveBar.appendChild(saveCfgBtn);
+  saveBar.appendChild(enableChatBtn);
   saveBar.appendChild(cfgNote);
   [
     { label: 'DeepSeek 官方', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', tip: '已填入 DeepSeek 地址，粘贴密钥后保存即可' },
@@ -835,12 +838,48 @@ function fillWizard(ui, box, ctx, hooks) {
     return r;
   }
 
+  const verifyChatReady = async () => {
+    try {
+      const chatState = await ctx.api.get('/api/chat/state');
+      if (chatState && chatState.ok !== false) {
+        enableChatBtn.hidden = true;
+        return { ready: true, detail: '对话接口已就绪（尚未发送真实测试消息）' };
+      }
+      enableChatBtn.hidden = false;
+      return { ready: false, detail: '对话插件未就绪' };
+    } catch {
+      enableChatBtn.hidden = false;
+      return { ready: false, detail: '对话插件（chat）尚未启用，请点「启用网页对话插件」后再去「对话」页' };
+    }
+  };
+
+  onActivate(enableChatBtn, () => {
+    void (async () => {
+      cfgNote.textContent = '正在启用网页对话插件...';
+      const res = await postWithWriteGate(ctx, {
+        pluginId: 'chat',
+        family: 'enabled',
+        action: 'enabled',
+        url: '/api/plugins/chat/enabled',
+        body: { enabled: true },
+        lockKey: 'contract-enable-chat',
+      });
+      if (!res.ok) {
+        cfgNote.textContent = '启用失败：' + (res.error || '请稍后在扩展列表重试');
+        return;
+      }
+      const check = await verifyChatReady();
+      cfgNote.textContent = check.ready ? '已启用网页对话插件，可去左侧「对话」页体验' : check.detail;
+      void runProbe();
+    })();
+  });
+
   const runProbe = async () => {
     try {
-      const [r, lc, mk] = await Promise.all([
+      const [r, lc, pluginsResp] = await Promise.all([
         ctx.api.get('/api/onboarding/probe'),
         ctx.api.get('/api/onboarding/lite-config'),
-        ctx.api.get('/api/marketplace/index').catch(() => null),
+        ctx.api.get('/api/plugins').catch((err) => ({ ok: false, _err: err })),
       ]);
       if (r && r.ok !== false) {
         const c = r.clis || {};
@@ -854,13 +893,19 @@ function fillWizard(ui, box, ctx, hooks) {
         modelInput.value = lc.model || '';
         agentInput.value = lc.agentName || 'AI 伙伴';
         slotInput.value = lc.saveSlot || 'default';
-        cfgNote.textContent = lc.configured ? ('已连接' + (lc.hasApiKey ? '（已保存密钥）' : '')) : '尚未填写';
+        cfgNote.textContent = lc.configured ? ('配置已保存' + (lc.hasApiKey ? '（已保存密钥）' : '')) : '尚未填写';
       }
-      if (mk && Array.isArray(mk.items)) {
-        pluginBox.replaceChildren();
-        checkboxes = [];
-        for (const item of mk.items) {
-          if (!item.installed || item.id === 'plugins') continue;
+      pluginBox.replaceChildren();
+      checkboxes = [];
+      const coreItems = pluginsResp && pluginsResp.ok !== false && Array.isArray(pluginsResp.items)
+        ? pluginsResp.items
+        : null;
+      if (!coreItems) {
+        applyNote.textContent = '读取已安装插件失败，请点「重新检查环境」重试';
+      } else {
+        const hiddenIds = new Set(['plugins', 'contract', 'guardian']);
+        for (const item of coreItems) {
+          if (!item || !item.id || hiddenIds.has(item.id)) continue;
           const label = ui.el('label', '');
           label.title = item.id;
           label.style.display = 'flex';
@@ -870,10 +915,12 @@ function fillWizard(ui, box, ctx, hooks) {
           cb.type = 'checkbox';
           cb.checked = Boolean(item.enabled);
           label.appendChild(cb);
-          label.appendChild(ui.el('span', '', item.name));
+          label.appendChild(ui.el('span', '', item.name || item.id));
           pluginBox.appendChild(label);
           checkboxes.push({ id: item.id, initial: Boolean(item.enabled), cb });
         }
+        const chatRow = coreItems.find((x) => x && x.id === 'chat');
+        enableChatBtn.hidden = Boolean(chatRow && chatRow.enabled);
       }
     } catch (err) {
       probeLine.textContent = '环境检查失败，可直接点右下角跳过：' + (err && err.message ? err.message : String(err));
@@ -887,9 +934,16 @@ function fillWizard(ui, box, ctx, hooks) {
       apiKey: apiKeyInput.value.trim(),
       agentName: agentInput.value.trim() || 'AI 伙伴',
       saveSlot: slotInput.value.trim() || 'default',
-    }).then((res) => {
+    }).then(async (res) => {
       apiKeyInput.value = '';
-      cfgNote.textContent = res && res.ok ? '已保存，可以去左侧「对话」页体验' : ((res && res.error) || '保存失败，请检查地址和模型名');
+      if (!(res && res.ok)) {
+        cfgNote.textContent = (res && res.error) || '保存失败，请检查地址和模型名';
+        return;
+      }
+      const chatCheck = await verifyChatReady();
+      cfgNote.textContent = chatCheck.ready
+        ? '配置已保存（' + chatCheck.detail + '）'
+        : ('配置已保存，但' + chatCheck.detail);
     }).catch((err) => { cfgNote.textContent = '保存异常：' + (err && err.message ? err.message : String(err)); });
   });
 

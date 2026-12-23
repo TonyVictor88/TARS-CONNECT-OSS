@@ -6,6 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import type { CallerContext } from './scope-guard.ts';
 import { TarsSaveBus, type EpisodicEntry, type SaveSearchHit } from './tars-save.ts';
 
@@ -81,20 +82,32 @@ export class TarsMemoryEngine {
     return path.join(this.bus.savesRoot, slotId, 'L2-episodic', 'vectors.json');
   }
 
-  private loadVectorCache(slotId: string): Record<string, number[]> {
+  private entryTextHash(entry: EpisodicEntry): string {
+    const payload = `${entry.content}\n${entry.tags.join(' ')}`.trim();
+    return createHash('sha256').update(payload).digest('hex');
+  }
+
+  private loadVectorCache(slotId: string): Record<string, { hash: string; vec: number[] }> {
     const file = this.vectorCachePath(slotId);
     if (!fs.existsSync(file)) return {};
     try {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, number[]>)
-        : {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const out: Record<string, { hash: string; vec: number[] }> = {};
+      for (const [id, val] of Object.entries(parsed)) {
+        if (val && typeof val === 'object' && !Array.isArray(val)
+          && typeof (val as { hash?: unknown }).hash === 'string'
+          && Array.isArray((val as { vec?: unknown }).vec)) {
+          out[id] = { hash: (val as { hash: string }).hash, vec: (val as { vec: number[] }).vec };
+        }
+      }
+      return out;
     } catch {
       return {};
     }
   }
 
-  private saveVectorCache(slotId: string, cache: Record<string, number[]>): void {
+  private saveVectorCache(slotId: string, cache: Record<string, { hash: string; vec: number[] }>): void {
     const file = this.vectorCachePath(slotId);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
@@ -131,7 +144,7 @@ export class TarsMemoryEngine {
         const vec = await this.embedOne(`${entry.content}\n${entry.tags.join(' ')}`.trim());
         if (vec && vec.length > 0) {
           const cache = this.loadVectorCache(slotId);
-          cache[entry.id] = Array.from(vec);
+          cache[entry.id] = { hash: this.entryTextHash(entry), vec: Array.from(vec) };
           this.saveVectorCache(slotId, cache);
         }
       } catch { /* vector indexing failure never blocks durable BM25 write */ }
@@ -177,9 +190,10 @@ export class TarsMemoryEngine {
 
     for (const h of bm25Hits) {
       const bm25Norm = maxBm > 0 ? h.score / maxBm : 0;
-      const cachedArr = cache[h.entry.id];
-      let dVec: Float32Array | null = Array.isArray(cachedArr) && cachedArr.length === qVec.length
-        ? Float32Array.from(cachedArr)
+      const docHash = this.entryTextHash(h.entry);
+      const cached = cache[h.entry.id];
+      let dVec: Float32Array | null = cached && cached.hash === docHash && Array.isArray(cached.vec) && cached.vec.length === qVec.length
+        ? Float32Array.from(cached.vec)
         : null;
 
       if (!dVec && inlineBudget > 0) {
@@ -187,7 +201,7 @@ export class TarsMemoryEngine {
         try {
           dVec = await this.embedOne(`${h.entry.content}\n${h.entry.tags.join(' ')}`.trim());
           if (dVec && dVec.length === qVec.length) {
-            cache[h.entry.id] = Array.from(dVec);
+            cache[h.entry.id] = { hash: docHash, vec: Array.from(dVec) };
             cacheDirty = true;
           }
         } catch {
