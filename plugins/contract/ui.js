@@ -599,30 +599,145 @@ function fillWizard(ui, box, ctx, hooks) {
     return { boxEl, inp };
   };
 
-  const s1 = makeStep(1, '电脑环境检查', '这一步自动完成，不用你手动操作。');
-  const s1Row = ui.el('div', '');
-  s1Row.style.display = 'flex';
-  s1Row.style.alignItems = 'center';
-  s1Row.style.justifyContent = 'space-between';
-  s1Row.style.gap = '10px';
-  s1Row.style.flexWrap = 'wrap';
-  const probeBody = ui.el('div', '', '正在检查你的电脑环境…');
-  probeBody.style.fontSize = '12.5px';
-  probeBody.style.flex = '1 1 280px';
-  const reprobeBtn = onActivate(ui.el('span', 'tool-btn', '重新检查'), () => { void runProbe(); });
-  s1Row.appendChild(probeBody);
-  s1Row.appendChild(reprobeBtn);
-  s1.body.appendChild(s1Row);
+  const goAndClose = (hash) => {
+    try { if (typeof location !== 'undefined') location.hash = hash; } catch { /* ignore */ }
+    if (hooks && typeof hooks.onClose === 'function') hooks.onClose();
+  };
 
-  const s2 = makeStep(2, '连接一个 AI 模型', '填好后就能直接在「对话」页聊天；暂时没有密钥可以先跳过，之后随时来改。');
-  const flavorBody = ui.el('div', 'setting-hint', '快速填入常用服务：');
-  flavorBody.style.marginBottom = '6px';
+  let mode = 'dual-brain';
+  let probeText = '正在检查电脑环境…';
+  let checkboxes = [];
+
+  // Step 1: Direction choice first (showcases TARS's real value proposition!)
+  const s1 = makeStep(1, '先选你要怎么用 TARS', 'TARS 的核心优势是「大小脑协同」和「插件接入」；自带网页直聊只是轻量体验通道，你可以按需要选一个方向开始。');
+  const modeGrid = ui.el('div', '');
+  modeGrid.style.display = 'grid';
+  modeGrid.style.gridTemplateColumns = 'repeat(auto-fit, minmax(210px, 1fr))';
+  modeGrid.style.gap = '10px';
+
+  const MODES = [
+    {
+      id: 'dual-brain',
+      title: '大小脑 + 自主协作（推荐）',
+      desc: '主脑负责复杂思考与工具，小脑/本地模型负责低算力日常响应，配合插件跨平台行动。',
+    },
+    {
+      id: 'plugins',
+      title: 'QQ 桥 / 多通道 + 插件扩展',
+      desc: '按需接入 QQ、实时陪看（See）、本地语音（TTS）、视觉标签等能力，随插随用。',
+    },
+    {
+      id: 'lite',
+      title: '极简网页直聊（轻量体验）',
+      desc: '仅用来快速测试单个模型接口，功能精简，不会改动已有大小脑或 QQ 桥配置。',
+    },
+  ];
+
+  const modeBtns = new Map();
+  MODES.forEach((m) => {
+    const card = ui.el('div', '');
+    card.dataset.wf = 'frame';
+    card.style.border = '1px solid var(--wf-border, var(--line))';
+    card.style.padding = '12px';
+    card.style.display = 'flex';
+    card.style.flexDirection = 'column';
+    card.style.justifyContent = 'space-between';
+    card.style.gap = '8px';
+    card.style.cursor = 'pointer';
+    const top = ui.el('div', '');
+    top.style.display = 'flex';
+    top.style.flexDirection = 'column';
+    top.style.gap = '6px';
+    const title = ui.el('div', '', m.title);
+    title.style.fontSize = '13px';
+    title.style.color = 'var(--fg)';
+    const desc = ui.el('div', 'setting-hint', m.desc);
+    top.appendChild(title);
+    top.appendChild(desc);
+    const pickBtn = ui.el('span', 'tool-btn', '选择此方向');
+    pickBtn.setAttribute('role', 'button');
+    card.appendChild(top);
+    card.appendChild(pickBtn);
+    const select = () => {
+      mode = m.id;
+      syncModeView();
+    };
+    card.addEventListener('click', select);
+    onActivate(pickBtn, (e) => {
+      if (e && e.stopPropagation) e.stopPropagation();
+      select();
+    });
+    modeBtns.set(m.id, { card, pickBtn });
+    modeGrid.appendChild(card);
+  });
+  s1.body.appendChild(modeGrid);
+
+  // Step 2: Context-aware guidance & config based on chosen direction
+  const s2 = makeStep(2, '按你的方向开始', '');
+  const s2Host = ui.el('div', '');
+  s2.body.appendChild(s2Host);
+
+  // Panel A: Dual-brain + SuperAgent (recommended)
+  const panelDual = ui.el('div', '');
+  panelDual.style.display = 'flex';
+  panelDual.style.flexDirection = 'column';
+  panelDual.style.gap = '10px';
+  const probeLine = ui.el('div', '', probeText);
+  probeLine.style.fontSize = '12.5px';
+  const dualSteps = ui.el('div', 'readout');
+  [
+    ['① 接主脑', '启动或连接你的 DSH 主脑（负责推理、工具与复杂任务），入口在左侧「DSH Pro 编排」。'],
+    ['② 配小脑', '按需在「低功耗 / 路由」里接本地低算力模型负责日常闲聊，降低云端开销。'],
+    ['③ 装插件', '去「插件市场」按需开启 QQ 桥、实时陪看（See）、本地语音（TTS）等扩展。'],
+  ].forEach(([k, v]) => {
+    const r = elReadoutRow(ui, k, v);
+    dualSteps.appendChild(r);
+  });
+  const dualBtns = ui.el('div', '');
+  dualBtns.style.display = 'flex';
+  dualBtns.style.flexWrap = 'wrap';
+  dualBtns.style.gap = '8px';
+  dualBtns.appendChild(onActivate(ui.el('span', 'tool-btn is-active', '打开 DSH / 大小脑'), () => goAndClose('#vivian')));
+  dualBtns.appendChild(onActivate(ui.el('span', 'tool-btn', '打开插件市场'), () => goAndClose('#marketplace')));
+  dualBtns.appendChild(onActivate(ui.el('span', 'tool-btn', '重新检查环境'), () => { void runProbe(); }));
+  panelDual.appendChild(probeLine);
+  panelDual.appendChild(dualSteps);
+  panelDual.appendChild(dualBtns);
+
+  // Panel B: Plugins & Channels
+  const panelPlugins = ui.el('div', '');
+  panelPlugins.style.display = 'flex';
+  panelPlugins.style.flexDirection = 'column';
+  panelPlugins.style.gap = '10px';
+  panelPlugins.appendChild(ui.el('div', 'setting-hint', '常用功能已经默认勾好；想浏览更多分类、安装插件 ZIP 或看权限说明，直接打开「插件市场」。'));
+  const pluginBox = ui.el('div', '');
+  pluginBox.style.display = 'grid';
+  pluginBox.style.gridTemplateColumns = 'repeat(auto-fill, minmax(220px, 1fr))';
+  pluginBox.style.gap = '8px';
+  const applyRow = ui.el('div', '');
+  applyRow.style.display = 'flex';
+  applyRow.style.flexWrap = 'wrap';
+  applyRow.style.gap = '8px';
+  applyRow.style.alignItems = 'center';
+  const applyBtn = ui.el('span', 'tool-btn is-active', '应用功能开关');
+  const openMarketBtn = onActivate(ui.el('span', 'tool-btn', '打开插件市场'), () => goAndClose('#marketplace'));
+  const applyNote = ui.el('span', 'setting-hint', '');
+  applyRow.appendChild(applyBtn);
+  applyRow.appendChild(openMarketBtn);
+  applyRow.appendChild(applyNote);
+  panelPlugins.appendChild(pluginBox);
+  panelPlugins.appendChild(applyRow);
+
+  // Panel C: Lite web chat (optional quick test only!)
+  const panelLite = ui.el('div', '');
+  panelLite.style.display = 'flex';
+  panelLite.style.flexDirection = 'column';
+  panelLite.style.gap = '10px';
+  panelLite.appendChild(ui.el('div', 'setting-hint', '提示：这里只用于网页「对话」页的轻量直连体验，不会改动你已有的 DSH / QQ 桥大小脑配置。'));
   const presetRow = ui.el('div', '');
   presetRow.style.display = 'flex';
   presetRow.style.flexWrap = 'wrap';
   presetRow.style.gap = '8px';
-  presetRow.style.marginBottom = '10px';
-
   const cfgRow = ui.el('div', '');
   cfgRow.style.display = 'flex';
   cfgRow.style.flexWrap = 'wrap';
@@ -635,22 +750,19 @@ function fillWizard(ui, box, ctx, hooks) {
   const baseUrlInput = urlF.inp;
   const modelInput = modelF.inp;
   const apiKeyInput = keyF.inp;
-
   const saveBar = ui.el('div', '');
   saveBar.style.display = 'flex';
   saveBar.style.flexWrap = 'wrap';
   saveBar.style.alignItems = 'center';
   saveBar.style.gap = '10px';
-  saveBar.style.marginTop = '10px';
-  const saveCfgBtn = ui.el('span', 'tool-btn is-active', '保存模型设置');
+  const saveCfgBtn = ui.el('span', 'tool-btn is-active', '保存网页直聊设置');
   const cfgNote = ui.el('span', 'setting-hint', '');
   saveBar.appendChild(saveCfgBtn);
   saveBar.appendChild(cfgNote);
-
   [
-    { label: 'DeepSeek 官方', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', tip: '已填入 DeepSeek 官方地址，粘贴 API 密钥后点「保存模型设置」' },
-    { label: '本地 Ollama', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', tip: '已填入本地 Ollama 地址，密钥留空直接保存即可' },
-    { label: '其他兼容接口', url: '', model: '', tip: '请填入你的服务商提供的接口地址、模型名和密钥' },
+    { label: 'DeepSeek 官方', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', tip: '已填入 DeepSeek 地址，粘贴密钥后保存即可' },
+    { label: '本地 Ollama', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', tip: '已填入本地 Ollama 地址，密钥留空直接保存' },
+    { label: '其他兼容接口', url: '', model: '', tip: '请填入你的服务商提供的地址、模型名和密钥' },
   ].forEach((p) => {
     presetRow.appendChild(onActivate(ui.el('span', 'tool-btn', p.label), () => {
       if (p.url) baseUrlInput.value = p.url;
@@ -660,16 +772,19 @@ function fillWizard(ui, box, ctx, hooks) {
       else baseUrlInput.focus();
     }));
   });
-
   cfgRow.appendChild(urlF.boxEl);
   cfgRow.appendChild(modelF.boxEl);
   cfgRow.appendChild(keyF.boxEl);
-  s2.body.appendChild(flavorBody);
-  s2.body.appendChild(presetRow);
-  s2.body.appendChild(cfgRow);
-  s2.body.appendChild(saveBar);
+  panelLite.appendChild(presetRow);
+  panelLite.appendChild(cfgRow);
+  panelLite.appendChild(saveBar);
 
-  const s3 = makeStep(3, '给你的 AI 伙伴起个名字（可选）', '它的记忆会保存在独立存档里，以后换模型也不会忘掉你的偏好。直接用默认名字也没关系。');
+  s2Host.appendChild(panelDual);
+  s2Host.appendChild(panelPlugins);
+  s2Host.appendChild(panelLite);
+
+  // Step 3: Compact optional partner save slot (only shown prominently when in lite mode, subtle note otherwise)
+  const s3 = makeStep(3, '独立记忆存档（可选）', '给网页直聊 / 跨模型换脑建一个独立存档槽；不影响你现有的 vivian 人设与老数据。');
   const slotRow = ui.el('div', '');
   slotRow.style.display = 'flex';
   slotRow.style.flexWrap = 'wrap';
@@ -689,31 +804,36 @@ function fillWizard(ui, box, ctx, hooks) {
   slotRow.appendChild(slotNote);
   s3.body.appendChild(slotRow);
 
-  const s4 = makeStep(4, '选择想开启的功能（可选）', '常用功能已经默认勾好，以后随时可以去左侧「插件市场」开关，直接跳过也没问题。');
-  const pluginBox = ui.el('div', '');
-  pluginBox.style.display = 'grid';
-  pluginBox.style.gridTemplateColumns = 'repeat(auto-fill, minmax(220px, 1fr))';
-  pluginBox.style.gap = '8px';
-  const applyRow = ui.el('div', '');
-  applyRow.style.display = 'flex';
-  applyRow.style.flexWrap = 'wrap';
-  applyRow.style.gap = '10px';
-  applyRow.style.marginTop = '10px';
-  applyRow.style.alignItems = 'center';
-  const applyBtn = ui.el('span', 'tool-btn', '应用功能开关');
-  const applyNote = ui.el('span', 'setting-hint', '');
-  applyRow.appendChild(applyBtn);
-  applyRow.appendChild(applyNote);
-  s4.body.appendChild(pluginBox);
-  s4.body.appendChild(applyRow);
+  const syncModeView = () => {
+    modeBtns.forEach(({ pickBtn }, id) => {
+      const active = id === mode;
+      pickBtn.className = active ? 'tool-btn is-active' : 'tool-btn';
+      pickBtn.textContent = active ? '已选择' : '选择此方向';
+    });
+    panelDual.hidden = mode !== 'dual-brain';
+    panelPlugins.hidden = mode !== 'plugins';
+    panelLite.hidden = mode !== 'lite';
+    s3.s.hidden = mode === 'plugins';
+  };
+  syncModeView();
 
   wrap.appendChild(s1.s);
   wrap.appendChild(s2.s);
   wrap.appendChild(s3.s);
-  wrap.appendChild(s4.s);
   box.appendChild(wrap);
 
-  let checkboxes = [];
+  function elReadoutRow(uiHelper, k, v) {
+    const r = uiHelper.el('div', 'readout-row');
+    const name = uiHelper.el('span', 'ro-name', k);
+    name.style.whiteSpace = 'nowrap';
+    name.style.flex = '0 0 88px';
+    const val = uiHelper.el('span', 'ro-addr', v);
+    val.style.flex = '1 1 auto';
+    val.style.whiteSpace = 'normal';
+    r.appendChild(name);
+    r.appendChild(val);
+    return r;
+  }
 
   const runProbe = async () => {
     try {
@@ -726,14 +846,15 @@ function fillWizard(ui, box, ctx, hooks) {
         const c = r.clis || {};
         const found = Object.keys(c).filter((k) => c[k]);
         const osName = r.platform === 'win32' ? 'Windows' : r.platform === 'darwin' ? 'macOS' : r.platform;
-        probeBody.textContent = '已就绪 · ' + osName + ' 系统 · 内存 ' + r.totalMemGb + ' GB · 已找到的本地工具：' + (found.length ? found.join('、') : '无（直接填在线模型也能用）');
+        probeText = '环境就绪 · ' + osName + ' · 内存 ' + r.totalMemGb + ' GB · 已检测工具：' + (found.length ? found.join('、') : '无');
+        probeLine.textContent = probeText;
       }
       if (lc && lc.ok !== false) {
         baseUrlInput.value = lc.baseUrl || '';
         modelInput.value = lc.model || '';
         agentInput.value = lc.agentName || 'AI 伙伴';
         slotInput.value = lc.saveSlot || 'default';
-        cfgNote.textContent = lc.configured ? ('已连接' + (lc.hasApiKey ? '（已保存密钥）' : '')) : '尚未填写（可以先跳过）';
+        cfgNote.textContent = lc.configured ? ('已连接' + (lc.hasApiKey ? '（已保存密钥）' : '')) : '尚未填写';
       }
       if (mk && Array.isArray(mk.items)) {
         pluginBox.replaceChildren();
@@ -755,7 +876,7 @@ function fillWizard(ui, box, ctx, hooks) {
         }
       }
     } catch (err) {
-      probeBody.textContent = '检查暂时失败，可以直接点右下角跳过：' + (err && err.message ? err.message : String(err));
+      probeLine.textContent = '环境检查失败，可直接点右下角跳过：' + (err && err.message ? err.message : String(err));
     }
   };
 
@@ -768,7 +889,7 @@ function fillWizard(ui, box, ctx, hooks) {
       saveSlot: slotInput.value.trim() || 'default',
     }).then((res) => {
       apiKeyInput.value = '';
-      cfgNote.textContent = res && res.ok ? '已保存，可以去左侧「对话」页开始聊天了' : ((res && res.error) || '保存失败，请检查地址和模型名');
+      cfgNote.textContent = res && res.ok ? '已保存，可以去左侧「对话」页体验' : ((res && res.error) || '保存失败，请检查地址和模型名');
     }).catch((err) => { cfgNote.textContent = '保存异常：' + (err && err.message ? err.message : String(err)); });
   });
 
@@ -909,7 +1030,10 @@ export function openWizardModal(ctx, uiArg) {
   });
   document.addEventListener('keydown', onKey);
 
-  const wiz = fillWizard(ui, body, ctx, { onStatus: (msg) => { footNote.textContent = msg; } });
+  const wiz = fillWizard(ui, body, ctx, {
+    onStatus: (msg) => { footNote.textContent = msg; },
+    onClose: () => close(false),
+  });
   void wiz.runProbe();
   return { close };
 }
