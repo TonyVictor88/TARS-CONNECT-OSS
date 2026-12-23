@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: MIT
+// .tars-save four-layer save archive & memory bus (pure Node.js built-ins, zero external deps).
+// Provides slot isolation, scope-guarded BM25 retrieval, quarantine queue, and SHA-256 S/L snapshots.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { assertCanWriteScope, filterRowsByScope, type CallerContext, type MemoryScope } from './scope-guard.ts';
+
+export type SaveLayer = 'L1-self' | 'L2-episodic' | 'L3-social' | 'L4-blackboard';
+
+export interface SaveManifest {
+  schema: 'tars-save-v1';
+  slotId: string;
+  agentName: string;
+  description: string;
+  memoryEngine: 'bm25' | 'bm25+onnx';
+  createdAt: number;
+  updatedAt: number;
+  checksums: Record<string, string>;
+}
+
+export interface EpisodicEntry {
+  id: string;
+  scope: MemoryScope;
+  content: string;
+  tags: string[];
+  moodTag: string | null;
+  source: string;
+  createdAt: number;
+  locked?: boolean;
+}
+
+export interface QuarantineEntry {
+  id: string;
+  scope: MemoryScope;
+  content: string;
+  tags: string[];
+  source: string;
+  reason: string;
+  createdAt: number;
+  status: 'pending' | 'approved' | 'rejected';
+  resolvedAt: number | null;
+}
+
+export interface SnapshotMeta {
+  snapshotId: string;
+  label: string;
+  createdAt: number;
+  files: Record<string, string>;
+}
+
+export interface SaveSearchHit {
+  entry: EpisodicEntry;
+  score: number;
+}
+
+const SLOT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const SNAPSHOT_ID_RE = /^snap-[a-z0-9_-]{4,64}$/;
+const SAVE_LAYERS: readonly SaveLayer[] = ['L1-self', 'L2-episodic', 'L3-social', 'L4-blackboard'];
+const TRACKED_RELATIVE_FILES: readonly string[] = [
+  'L1-self/persona.md',
+  'L2-episodic/entries.json',
+  'L3-social/notes.json',
+  'L4-blackboard/events.json',
+];
+
+function sha256(bytes: string | Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function assertSlotId(slotId: string): string {
+  if (typeof slotId !== 'string' || !SLOT_ID_RE.test(slotId)) {
+    throw new Error(`Invalid save slot id: ${String(slotId)}`);
+  }
+  return slotId;
+}
+
+function assertSnapshotId(snapshotId: string): string {
+  if (typeof snapshotId !== 'string' || !SNAPSHOT_ID_RE.test(snapshotId)) {
+    throw new Error(`Invalid snapshot id: ${String(snapshotId)}`);
+  }
+  return snapshotId;
+}
+
+function assertInside(rootDir: string, targetPath: string): void {
+  const rel = path.relative(rootDir, targetPath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('Save path escapes root directory');
+  }
+}
+
+function writeAtomic(filePath: string, content: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp-${randomUUID()}`;
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch { /* best-effort temp cleanup */ }
+    throw err;
+  }
+}
+
+function readJson<T>(filePath: string, fallback: T): T {
+  if (!fs.existsSync(filePath)) return fallback;
+  const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+  return JSON.parse(raw) as T;
+}
+
+function tokenize(text: string): string[] {
+  const norm = text.toLowerCase().trim();
+  const tokens: string[] = [];
+  for (const seg of norm.split(/[\s,.;:!?，。；：！？、()（）[\]{}"'“”‘’]+/)) {
+    if (!seg) continue;
+    tokens.push(seg);
+    if (/[\u4e00-\u9fff]/.test(seg) && seg.length >= 2) {
+      for (let i = 0; i < seg.length - 1; i += 1) {
+        tokens.push(seg.slice(i, i + 2));
+      }
+    }
+  }
+  return tokens;
+}
+
+function computeBm25Score(queryTokens: string[], content: string, avgDocLen: number): number {
+  if (!queryTokens.length || !content) return 0;
+  const lower = content.toLowerCase();
+  const docLen = Math.max(1, lower.length);
+  const k1 = 1.2;
+  const b = 0.75;
+  const normFactor = k1 * (1 - b + b * (docLen / Math.max(1, avgDocLen)));
+  let score = 0;
+  const seen = new Set<string>();
+  for (const tok of queryTokens) {
+    if (seen.has(tok)) continue;
+    seen.add(tok);
+    let tf = 0;
+    let idx = lower.indexOf(tok);
+    while (idx !== -1) {
+      tf += 1;
+      idx = lower.indexOf(tok, idx + tok.length);
+    }
+    if (tf > 0) {
+      score += (tf * (k1 + 1)) / (tf + normFactor);
+    }
+  }
+  return score / seen.size;
+}
+
+export class TarsSaveBus {
+  public readonly savesRoot: string;
+
+  constructor(savesRoot: string) {
+    if (typeof savesRoot !== 'string' || !savesRoot.trim()) {
+      throw new Error('TarsSaveBus requires a non-empty savesRoot');
+    }
+    this.savesRoot = path.resolve(savesRoot);
+  }
+
+  private slotDir(slotId: string): string {
+    const safe = assertSlotId(slotId);
+    const dir = path.join(this.savesRoot, safe);
+    assertInside(this.savesRoot, dir);
+    return dir;
+  }
+
+  public createSlot(input: {
+    slotId: string;
+    agentName: string;
+    description?: string;
+    personaText?: string;
+    memoryEngine?: 'bm25' | 'bm25+onnx';
+  }): SaveManifest {
+    const dir = this.slotDir(input.slotId);
+    const manifestPath = path.join(dir, 'save.manifest.json');
+    if (fs.existsSync(manifestPath)) {
+      throw new Error(`Save slot already exists: ${input.slotId}`);
+    }
+    const agentName = String(input.agentName || '').trim();
+    if (!agentName) throw new Error('agentName is required');
+
+    for (const layer of SAVE_LAYERS) {
+      fs.mkdirSync(path.join(dir, layer), { recursive: true });
+    }
+    fs.mkdirSync(path.join(dir, 'quarantine'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'snapshots'), { recursive: true });
+
+    const now = Date.now();
+    const defaultPersona = input.personaText ?? `# ${agentName}\n\n## 身份\n本地优先的 AI 伙伴。\n`;
+    writeAtomic(path.join(dir, 'L1-self', 'persona.md'), defaultPersona);
+    writeAtomic(path.join(dir, 'L2-episodic', 'entries.json'), '[]\n');
+    writeAtomic(path.join(dir, 'L3-social', 'notes.json'), JSON.stringify({ roomImpressions: {}, slang: {} }, null, 2) + '\n');
+    writeAtomic(path.join(dir, 'L4-blackboard', 'events.json'), '[]\n');
+    writeAtomic(path.join(dir, 'quarantine', 'queue.json'), '[]\n');
+
+    const manifest: SaveManifest = {
+      schema: 'tars-save-v1',
+      slotId: input.slotId,
+      agentName,
+      description: String(input.description ?? ''),
+      memoryEngine: input.memoryEngine ?? 'bm25',
+      createdAt: now,
+      updatedAt: now,
+      checksums: this.computeChecksums(dir),
+    };
+    writeAtomic(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+    return manifest;
+  }
+
+  public listSlots(): SaveManifest[] {
+    if (!fs.existsSync(this.savesRoot)) return [];
+    const results: SaveManifest[] = [];
+    for (const ent of fs.readdirSync(this.savesRoot, { withFileTypes: true })) {
+      if (!ent.isDirectory() || !SLOT_ID_RE.test(ent.name)) continue;
+      const manifestPath = path.join(this.savesRoot, ent.name, 'save.manifest.json');
+      if (!fs.existsSync(manifestPath)) continue;
+      const manifest = readJson<SaveManifest | null>(manifestPath, null);
+      if (manifest?.schema === 'tars-save-v1') results.push(manifest);
+    }
+    return results.sort((a, b) => a.slotId.localeCompare(b.slotId));
+  }
+
+  public getManifest(slotId: string): SaveManifest {
+    const manifestPath = path.join(this.slotDir(slotId), 'save.manifest.json');
+    if (!fs.existsSync(manifestPath)) {
+      throw new Error(`Save slot not found: ${slotId}`);
+    }
+    return readJson<SaveManifest>(manifestPath, null as unknown as SaveManifest);
+  }
+
+  private computeChecksums(dir: string): Record<string, string> {
+    const checksums: Record<string, string> = {};
+    for (const rel of TRACKED_RELATIVE_FILES) {
+      const full = path.join(dir, rel);
+      if (fs.existsSync(full)) {
+        checksums[rel] = sha256(fs.readFileSync(full));
+      }
+    }
+    return checksums;
+  }
+
+  private refreshManifest(slotId: string): void {
+    const dir = this.slotDir(slotId);
+    const manifest = this.getManifest(slotId);
+    manifest.updatedAt = Date.now();
+    manifest.checksums = this.computeChecksums(dir);
+    writeAtomic(path.join(dir, 'save.manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+  }
+
+  public remember(slotId: string, input: {
+    id?: string;
+    scope: string;
+    content: string;
+    tags?: string[];
+    moodTag?: string | null;
+    source?: string;
+    locked?: boolean;
+    caller: CallerContext;
+  }): EpisodicEntry {
+    assertCanWriteScope(input.scope, input.caller);
+    const content = String(input.content ?? '').trim();
+    if (!content) throw new Error('Memory content cannot be empty');
+    const dir = this.slotDir(slotId);
+    const filePath = path.join(dir, 'L2-episodic', 'entries.json');
+    const entries = readJson<EpisodicEntry[]>(filePath, []);
+    const entry: EpisodicEntry = {
+      id: input.id && input.id.trim() ? input.id.trim() : `mem_${randomUUID()}`,
+      scope: input.scope,
+      content,
+      tags: Array.isArray(input.tags) ? input.tags.map((t) => String(t).trim()).filter(Boolean) : [],
+      moodTag: input.moodTag ?? null,
+      source: String(input.source ?? 'manual'),
+      createdAt: Date.now(),
+      locked: Boolean(input.locked),
+    };
+    const existingIdx = entries.findIndex((e) => e.id === entry.id && e.scope === entry.scope);
+    if (existingIdx >= 0) {
+      if (entries[existingIdx]!.locked) {
+        throw new Error(`Memory entry is locked: ${entry.id}`);
+      }
+      entries[existingIdx] = entry;
+    } else {
+      entries.push(entry);
+    }
+    writeAtomic(filePath, JSON.stringify(entries, null, 2) + '\n');
+    this.refreshManifest(slotId);
+    return entry;
+  }
+
+  public search(slotId: string, input: {
+    query: string;
+    caller: CallerContext;
+    topK?: number;
+  }): SaveSearchHit[] {
+    const dir = this.slotDir(slotId);
+    const entries = readJson<EpisodicEntry[]>(path.join(dir, 'L2-episodic', 'entries.json'), []);
+    const allowed = filterRowsByScope(entries, input.caller);
+    const qTokens = tokenize(input.query ?? '');
+    const topK = Math.max(1, Math.min(50, Math.floor(input.topK ?? 8)));
+    if (!qTokens.length) {
+      return allowed
+        .slice()
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, topK)
+        .map((entry) => ({ entry, score: 1 }));
+    }
+    const avgDocLen = allowed.reduce((sum, e) => sum + e.content.length, 0) / Math.max(1, allowed.length);
+    return allowed
+      .map((entry) => ({
+        entry,
+        score: computeBm25Score(qTokens, `${entry.content} ${entry.tags.join(' ')}`, avgDocLen),
+      }))
+      .filter((h) => h.score > 0)
+      .sort((a, b) => b.score - a.score || b.entry.createdAt - a.entry.createdAt)
+      .slice(0, topK);
+  }
+
+  public quarantineWrite(slotId: string, input: {
+    scope: string;
+    content: string;
+    tags?: string[];
+    source?: string;
+    reason: string;
+  }): QuarantineEntry {
+    const dir = this.slotDir(slotId);
+    const qPath = path.join(dir, 'quarantine', 'queue.json');
+    const queue = readJson<QuarantineEntry[]>(qPath, []);
+    const item: QuarantineEntry = {
+      id: `q_${randomUUID()}`,
+      scope: input.scope as MemoryScope,
+      content: String(input.content ?? '').trim(),
+      tags: Array.isArray(input.tags) ? input.tags.map(String) : [],
+      source: String(input.source ?? 'unknown'),
+      reason: String(input.reason ?? 'quarantined'),
+      createdAt: Date.now(),
+      status: 'pending',
+      resolvedAt: null,
+    };
+    queue.push(item);
+    writeAtomic(qPath, JSON.stringify(queue, null, 2) + '\n');
+    return item;
+  }
+
+  public listQuarantine(slotId: string, status?: 'pending' | 'approved' | 'rejected'): QuarantineEntry[] {
+    const qPath = path.join(this.slotDir(slotId), 'quarantine', 'queue.json');
+    const queue = readJson<QuarantineEntry[]>(qPath, []);
+    return status ? queue.filter((q) => q.status === status) : queue;
+  }
+
+  public resolveQuarantine(slotId: string, id: string, decision: 'approve' | 'reject', caller: CallerContext): QuarantineEntry {
+    if (caller.roomType !== 'owner_console' && !(caller.roomType === 'owner_private' && caller.isOwner)) {
+      throw new Error('Forbidden: only owner can resolve quarantine items');
+    }
+    const dir = this.slotDir(slotId);
+    const qPath = path.join(dir, 'quarantine', 'queue.json');
+    const queue = readJson<QuarantineEntry[]>(qPath, []);
+    const item = queue.find((q) => q.id === id);
+    if (!item) throw new Error(`Quarantine item not found: ${id}`);
+    if (item.status !== 'pending') throw new Error(`Quarantine item already resolved: ${id}`);
+    item.status = decision === 'approve' ? 'approved' : 'rejected';
+    item.resolvedAt = Date.now();
+    if (decision === 'approve') {
+      this.createSnapshot(slotId, `pre-quarantine-approve-${item.id}`);
+      this.remember(slotId, {
+        scope: item.scope,
+        content: item.content,
+        tags: item.tags,
+        source: `quarantine:${item.source}`,
+        caller,
+      });
+    }
+    writeAtomic(qPath, JSON.stringify(queue, null, 2) + '\n');
+    return item;
+  }
+
+  public createSnapshot(slotId: string, label = 'manual'): SnapshotMeta {
+    const dir = this.slotDir(slotId);
+    const snapshotId = `snap-${Date.now()}-${randomUUID().slice(0, 8)}`;
+    const snapDir = path.join(dir, 'snapshots', snapshotId);
+    assertInside(path.join(dir, 'snapshots'), snapDir);
+    const files: Record<string, string> = {};
+    for (const rel of TRACKED_RELATIVE_FILES) {
+      const src = path.join(dir, rel);
+      if (!fs.existsSync(src)) continue;
+      const bytes = fs.readFileSync(src);
+      const dst = path.join(snapDir, rel);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.writeFileSync(dst, bytes, { mode: 0o600 });
+      files[rel] = sha256(bytes);
+    }
+    const meta: SnapshotMeta = {
+      snapshotId,
+      label: String(label || 'manual').slice(0, 120),
+      createdAt: Date.now(),
+      files,
+    };
+    writeAtomic(path.join(snapDir, 'snapshot.json'), JSON.stringify(meta, null, 2) + '\n');
+    return meta;
+  }
+
+  public listSnapshots(slotId: string): SnapshotMeta[] {
+    const snapsRoot = path.join(this.slotDir(slotId), 'snapshots');
+    if (!fs.existsSync(snapsRoot)) return [];
+    const list: SnapshotMeta[] = [];
+    for (const ent of fs.readdirSync(snapsRoot, { withFileTypes: true })) {
+      if (!ent.isDirectory() || !SNAPSHOT_ID_RE.test(ent.name)) continue;
+      const metaPath = path.join(snapsRoot, ent.name, 'snapshot.json');
+      if (!fs.existsSync(metaPath)) continue;
+      const meta = readJson<SnapshotMeta | null>(metaPath, null);
+      if (meta) list.push(meta);
+    }
+    return list.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  public restoreSnapshot(slotId: string, snapshotId: string): { restoredFiles: string[]; safetySnapshotId: string } {
+    const safeSnap = assertSnapshotId(snapshotId);
+    const dir = this.slotDir(slotId);
+    const snapDir = path.join(dir, 'snapshots', safeSnap);
+    assertInside(path.join(dir, 'snapshots'), snapDir);
+    const metaPath = path.join(snapDir, 'snapshot.json');
+    if (!fs.existsSync(metaPath)) throw new Error(`Snapshot not found: ${safeSnap}`);
+    const meta = readJson<SnapshotMeta>(metaPath, null as unknown as SnapshotMeta);
+
+    // Fail-closed integrity verification before mutating live slot files.
+    const verifiedBytes = new Map<string, Buffer>();
+    for (const [rel, expectedHash] of Object.entries(meta.files)) {
+      if (!TRACKED_RELATIVE_FILES.includes(rel)) {
+        throw new Error(`Unexpected file in snapshot: ${rel}`);
+      }
+      const src = path.join(snapDir, rel);
+      assertInside(snapDir, src);
+      const bytes = fs.readFileSync(src);
+      if (sha256(bytes) !== expectedHash) {
+        throw new Error(`Snapshot checksum mismatch: ${rel}`);
+      }
+      verifiedBytes.set(rel, bytes);
+    }
+
+    const safety = this.createSnapshot(slotId, `pre-restore-${safeSnap}`);
+    for (const [rel, bytes] of verifiedBytes.entries()) {
+      const dst = path.join(dir, rel);
+      assertInside(dir, dst);
+      writeAtomic(dst, bytes.toString('utf8'));
+    }
+    this.refreshManifest(slotId);
+    return { restoredFiles: [...verifiedBytes.keys()], safetySnapshotId: safety.snapshotId };
+  }
+}
