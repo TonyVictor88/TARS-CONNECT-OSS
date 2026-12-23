@@ -134,6 +134,7 @@ import {
 } from './chat-knowledge.js';
 import {
   lintGroupMessages,
+  lintGroupEnglishLeaks,
   detectSessionConfigDrift,
   auditPromptHygiene,
   sanitizePromptTypography,
@@ -16715,7 +16716,9 @@ async function main() {
     const now = new Date();
     const timeLine = `【当前时间】${now.toLocaleString('zh-CN', { hour12: false })}（${Intl.DateTimeFormat().resolvedOptions().timeZone}）`;
     const parts = [timeLine];
-    if (cfg.slang?.enabled !== false) {
+    const isScheduledPrompt = /^【(?:每日计划|每日复盘|夜间反思)】/.test(String(promptText ?? '').trimStart());
+    const skipSlangIndex = opts.skipSlangIndex === true || isScheduledPrompt;
+    if (cfg.slang?.enabled !== false && !skipSlangIndex) {
       const dynamic = cfg.slang?.dynamicInject !== false;
       if (!dynamic) {
         const block = buildSlangContext(slangEntries, cfg.slang?.injectMax ?? 8);
@@ -18446,8 +18449,13 @@ async function main() {
   function planDeliver(text) {
     const key = planCfg().targetKey;
     if (typeof planDeliverOverride === 'function') return Promise.resolve(planDeliverOverride(key, text));
+    // 没有活跃主会话时绝不为定时计划/复盘新建会话，避免抢占 DSH 会话标题（如变成「群聊黑话与每日复盘」）或空转浪费 token。
+    if (!state.sessions?.[key]) {
+      log(`[plan] 当前无活跃主会话（${key}），跳过本次自动投递以避免创建新会话或污染标题`);
+      return Promise.resolve(null);
+    }
     // silent：这是给她自己的指令，不是替她对人说话；她愿意回就回，不愿意就别冒出一条消息。
-    return deliverPrompt(key, text, { silent: true });
+    return deliverPrompt(key, text, { silent: true, skipSlangIndex: true });
   }
 
   function planScheduleTick(nowMs = Date.now()) {
@@ -26080,6 +26088,14 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
                 return;
               }
             }
+            const leakRes = lintGroupEnglishLeaks(messages);
+            if (!leakRes.ok) {
+              const desc = leakRes.leaks.join('、');
+              log(`[english-leak] 群聊漏译英文拦截：${gateHead} ← ${desc} (${key})`);
+              appendActivity(`${key} [english-leak] 群聊漏译英文拦截：${desc}`);
+              sendJson({ ok: false, error: `这段话里混进了没翻译完的英文词（${desc}），请改成纯中文大白话再发。` }, 403);
+              return;
+            }
           }
           // 收件人闸：整组判一次。
           // ★ 2026-11-04 V 定：取消极短豁免 —— 连「嗯」「记住了」也要按回复目标判，
@@ -26332,6 +26348,14 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
                 sendJson({ ok: false, error: '这段太书面了，像在写笔记或做总结。请你直接像跟熟人发 QQ 一样，用平常的大白话重新发一句。' }, 403);
                 return;
               }
+            }
+            const leakRes = lintGroupEnglishLeaks(messages);
+            if (!leakRes.ok) {
+              const desc = leakRes.leaks.join('、');
+              log(`[english-leak] 群聊漏译英文拦截：${gateHead} ← ${desc} (${key})`);
+              appendActivity(`${key} [english-leak] 群聊漏译英文拦截：${desc}`);
+              sendJson({ ok: false, error: `这段话里混进了没翻译完的英文词（${desc}），请改成纯中文大白话再发。` }, 403);
+              return;
             }
           }
           // 收件人闸：整组判一次。

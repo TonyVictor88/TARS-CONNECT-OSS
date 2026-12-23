@@ -54,6 +54,72 @@ export function lintGroupMessages(messages) {
   return { ok: warnings.length === 0, warnings };
 }
 
+// 常见小模型在中文语境下意外滑出的英文实词/虚词/衔接词（仅当紧贴中文字符无空格时硬拦）。
+const ENGLISH_PROSE_LEAK_WORDS = new Set([
+  'earlier', 'later', 'before', 'after', 'actually', 'probably', 'really', 'maybe',
+  'because', 'though', 'although', 'however', 'whereas', 'whether', 'instead',
+  'already', 'still', 'always', 'never', 'just', 'only', 'very', 'quite', 'pretty',
+  'sorry', 'wait', 'well', 'yeah', 'nope', 'here', 'there', 'where', 'when', 'what',
+  'which', 'that', 'this', 'these', 'those', 'with', 'from', 'into', 'about', 'around',
+  'through', 'during', 'since', 'while', 'until', 'unless', 'between', 'without',
+  'against', 'toward', 'should', 'would', 'could', 'might', 'must', 'have', 'been',
+  'being', 'doing', 'going', 'getting', 'making', 'saying', 'thinking', 'trying',
+  'wrong', 'right', 'clean', 'dirty', 'weird', 'funny', 'thing', 'stuff', 'part',
+  'point', 'sense', 'turn', 'step', 'send', 'sent', 'reply', 'recall', 'forgot',
+  'remember', 'understand', 'understood', 'misunderstood', 'literally', 'basically',
+  'obviously', 'apparently', 'honestly', 'seriously', 'definitely', 'totally',
+  'completely', 'especially', 'anyway', 'anyways', 'meanwhile', 'otherwise',
+  'therefore', 'whatever', 'whenever', 'someone', 'anyone', 'everyone', 'something',
+  'anything', 'nothing', 'everything', 'myself', 'yourself', 'itself', 'minute',
+  'second', 'reason', 'problem', 'message', 'context', 'session', 'system', 'notice',
+  'actually', 'again', 'also', 'maybe', 'either', 'neither', 'enough', 'almost',
+  'suddenly', 'finally', 'quickly', 'slowly', 'carefully', 'directly', 'properly',
+  'mostly', 'usually', 'nearly', 'simply', 'surely', 'truly', 'fairly', 'clearly',
+  'likely', 'unlikely', 'certainly', 'actually', 'honest', 'exact', 'exactly',
+]);
+
+// 紧贴中文字符且无空格的小写英文词（至少 4 个字母，避免误伤缩写/单字母）。
+const CJK_GLUED_LOWER_WORD_RE = /[\u4e00-\u9fa5]([a-z]{4,})[\u4e00-\u9fa5]/g;
+
+/**
+ * 检测中文句子里紧贴汉字、明显属于模型语码滑移泄漏的小写英文散文词（如「我earlier缝到」）。
+ * 自动跳过 URL、行内代码与 @ 提及；常见游戏/科技缩写与带空格的外文词不会被误伤。
+ */
+export function findMixedEnglishLeaks(text) {
+  const raw = String(text ?? '').trim();
+  if (!raw) return [];
+  const cleaned = raw
+    .replace(URL_RE, ' ')
+    .replace(/`[^`]*`/g, ' ')
+    .replace(/@[^\s]+/g, ' ');
+  const leaks = [];
+  const seen = new Set();
+  for (const m of cleaned.matchAll(CJK_GLUED_LOWER_WORD_RE)) {
+    const word = m[1];
+    if (!ENGLISH_PROSE_LEAK_WORDS.has(word) || seen.has(word)) continue;
+    seen.add(word);
+    leaks.push(word);
+  }
+  return leaks;
+}
+
+/**
+ * 批量检测多条群聊气泡是否存在夹杂英文漏译词。
+ */
+export function lintGroupEnglishLeaks(messages) {
+  const list = Array.isArray(messages) ? messages : [messages];
+  const leaks = [];
+  const seen = new Set();
+  for (const item of list) {
+    for (const word of findMixedEnglishLeaks(item)) {
+      if (seen.has(word)) continue;
+      seen.add(word);
+      leaks.push(word);
+    }
+  }
+  return { ok: leaks.length === 0, leaks };
+}
+
 /**
  * 检测活跃会话实际使用的 provider / model / reasoningEffort 是否与配置期望发生漂移。
  */

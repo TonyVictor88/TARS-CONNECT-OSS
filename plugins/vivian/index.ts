@@ -36,6 +36,7 @@ import {
   createBrainRouteMonitor,
   switchBrainRoute,
 } from '../../server/data/local/brain-route.ts';
+import { bridgeApi } from '../../server/data/local/bridge-client.ts';
 
 const PLUGIN_ID = 'vivian';
 const TOKEN_FAMILY = 'vivian';
@@ -121,6 +122,102 @@ export interface VivianStatusMeta {
   summary: string;
   actionHint: string;
   technicalCode: string;
+}
+
+export type BridgeSessionRow = {
+  key?: unknown;
+  canonicalKey?: unknown;
+  sessionId?: unknown;
+  owner?: unknown;
+  isPrimary?: unknown;
+  memberKeys?: unknown;
+};
+
+export type BridgeMasterRotationSummary = {
+  rotated: Array<{
+    roomKey: string;
+    fromSessionId: string;
+    toSessionId: string;
+    tokens: number;
+    source: 'qq-bridge';
+    memberKeys: string[];
+  }>;
+  skipped: Array<{
+    roomKey: string;
+    sessionId: string;
+    reason: string;
+  }>;
+  error: string | null;
+};
+
+/**
+ * 同步轮转 qq-bridge 管理的唯一主/私聊会话（例如 private:<ownerQQ> + console:owner/watch）。
+ * 纯依赖注入，便于离线单测；桥离线或无主会话时只记录状态，不阻塞 DSH 侧轮转结果。
+ */
+export async function rotateBridgeMasterSessions(deps: {
+  fetchSessions?: () => Promise<{ sessions?: BridgeSessionRow[] }>;
+  resetSession?: (key: string, cascade: boolean) => Promise<Record<string, unknown>>;
+} = {}): Promise<BridgeMasterRotationSummary> {
+  const fetchSessions = deps.fetchSessions ?? (() => bridgeApi<{ sessions?: BridgeSessionRow[] }>('/api/sessions', { method: 'GET', timeoutMs: 3500 }));
+  const resetSession = deps.resetSession ?? ((key: string, cascade: boolean) =>
+    bridgeApi<Record<string, unknown>>('/api/session/reset', {
+      method: 'POST',
+      body: { key, cascade },
+      timeoutMs: 6000,
+    }));
+
+  const rotated: BridgeMasterRotationSummary['rotated'] = [];
+  const skipped: BridgeMasterRotationSummary['skipped'] = [];
+  let list: BridgeSessionRow[] = [];
+  try {
+    const resp = await fetchSessions();
+    list = Array.isArray(resp?.sessions) ? resp.sessions : [];
+  } catch (err: unknown) {
+    return {
+      rotated,
+      skipped,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const targets = new Map<string, { sessionId: string; memberKeys: string[] }>();
+  for (const row of list) {
+    if (!row || typeof row !== 'object') continue;
+    const isMasterLike = row.isPrimary === true || row.owner === true;
+    const sid = typeof row.sessionId === 'string' ? row.sessionId.trim() : '';
+    const canonical = typeof row.canonicalKey === 'string' && row.canonicalKey.trim()
+      ? row.canonicalKey.trim()
+      : (typeof row.key === 'string' ? row.key.trim() : '');
+    if (!isMasterLike || !sid || !canonical || targets.has(canonical)) continue;
+    const rawMembers = Array.isArray(row.memberKeys)
+      ? row.memberKeys.map((m) => String(m ?? '').trim()).filter(Boolean)
+      : [];
+    const memberKeys = rawMembers.length > 0 ? Array.from(new Set(rawMembers)) : [canonical];
+    targets.set(canonical, { sessionId: sid, memberKeys });
+  }
+
+  for (const [key, info] of targets) {
+    const cascade = info.memberKeys.length > 1;
+    try {
+      await resetSession(key, cascade);
+      rotated.push({
+        roomKey: `bridge:${key}`,
+        fromSessionId: info.sessionId,
+        toSessionId: '(new-on-next-message)',
+        tokens: 0,
+        source: 'qq-bridge',
+        memberKeys: info.memberKeys,
+      });
+    } catch (err: unknown) {
+      skipped.push({
+        roomKey: `bridge:${key}`,
+        sessionId: info.sessionId,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return { rotated, skipped, error: null };
 }
 
 /** W182-C：把探活结果翻译成「人话」。纯函数，绝不抛。 */
@@ -2037,13 +2134,24 @@ export default {
               });
               return;
             }
-            const rotated = Array.isArray(data.rotated) ? data.rotated : [];
-            const skipped = Array.isArray(data.skipped) ? data.skipped : [];
+            const rotated = Array.isArray(data.rotated) ? [...data.rotated] : [];
+            const skipped = Array.isArray(data.skipped) ? [...data.skipped] : [];
+            let bridgeMaster: BridgeMasterRotationSummary | null = null;
+            if (includeMaster && !roomKey) {
+              bridgeMaster = await rotateBridgeMasterSessions();
+              rotated.push(...bridgeMaster.rotated);
+              skipped.push(...bridgeMaster.skipped);
+            }
             ctx.json(res, 200, {
               ok: true,
               rotated,
               skipped,
               rotatedCount: rotated.length,
+              ...(bridgeMaster ? {
+                bridgeMasterRotated: bridgeMaster.rotated.length,
+                bridgeMasterSkipped: bridgeMaster.skipped.length,
+                ...(bridgeMaster.error ? { bridgeMasterError: bridgeMaster.error } : {}),
+              } : {}),
             });
             return;
           } catch (err: unknown) {

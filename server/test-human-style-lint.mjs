@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import {
   lintGroupStyle,
   lintGroupMessages,
+  findMixedEnglishLeaks,
+  lintGroupEnglishLeaks,
   detectSessionConfigDrift,
   auditPromptHygiene,
   sanitizePromptTypography,
@@ -76,4 +78,20 @@ test('HS-5 提示词源头体检与安全净化：消除破折号与全角等号
 
   const after = auditPromptHygiene(cleaned.text);
   assert.equal(after.ok, true);
+});
+
+test('HS-6 群聊夹杂英文漏译词检测：拦「我earlier缝到」且不误杀正常缩写与 URL', () => {
+  assert.deepEqual(findMixedEnglishLeaks('啊，是游戏里那个 tp，我earlier缝到车和草坪上去了'), ['earlier']);
+  assert.deepEqual(findMixedEnglishLeaks('你actually说得对，但先别急'), ['actually']);
+  assert.equal(lintGroupEnglishLeaks(['正常聊天', '我earlier缝错了']).ok, false);
+  assert.deepEqual(lintGroupEnglishLeaks(['正常聊天', '我earlier缝错了']).leaks, ['earlier']);
+
+  // 正常缩写、带空格外文、URL 与行内代码不误杀
+  assert.equal(lintGroupEnglishLeaks([
+    '是游戏里那个 tp，这个 bug 太离谱了',
+    '我用 steam 下的，发个 gif 看看',
+    '看链接 https://example.com/我earlier缝到',
+    '代码里写的 `我earlier缝到` 不算',
+    '这把 fps 掉得厉害，gg',
+  ]).ok, true);
 });
