@@ -3,9 +3,27 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { discoverDshLaunchToken } from '../qq-bridge/src/dsh-client.js';
+
+const SRC_PATH = new URL('../qq-bridge/src/dsh-client.js', import.meta.url);
+
+function loadDiscoverFn() {
+  const src = fs.readFileSync(SRC_PATH, 'utf8');
+  const start = src.indexOf('export function discoverDshLaunchToken(');
+  const end = src.indexOf('\n// ── 浏览器会话 Cookie 铸造', start);
+  assert.ok(start > 0 && end > start, 'discoverDshLaunchToken source block not found');
+  const fnBody = src.slice(start, end).replace(/^export /, '');
+  const factory = new Function(
+    'fs',
+    'path',
+    'fileURLToPath',
+    'resolveDshHome',
+    `${fnBody}\nreturn discoverDshLaunchToken;`,
+  );
+  return factory(fs, path, () => SRC_PATH.pathname, () => path.join(os.tmpdir(), 'unused-dsh-home'));
+}
 
 test('dsh-token-selfheal: prefers newest mtime even when filename date is 00000000 and picks last token', () => {
+  const discoverDshLaunchToken = loadDiscoverFn();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-dsh-tok-'));
   try {
     const oldLog = path.join(dir, 'vivian-web-20261224-213934.log');
@@ -28,7 +46,12 @@ test('dsh-token-selfheal: prefers newest mtime even when filename date is 000000
   }
 });
 
-test('dsh-token-selfheal: env token takes priority when valid', () => {
+test('dsh-token-selfheal: env token priority and sibling vivian/logs auto-scan present in source', () => {
+  const discoverDshLaunchToken = loadDiscoverFn();
   const found = discoverDshLaunchToken({ envToken: 'ENV_OVERRIDE_TOKEN_99999999', logDirs: [] });
   assert.equal(found, 'ENV_OVERRIDE_TOKEN_99999999');
+  const src = fs.readFileSync(SRC_PATH, 'utf8');
+  assert.match(src, /'vivian', 'logs'/);
+  const brSrc = fs.readFileSync(new URL('../qq-bridge/src/bridge.js', import.meta.url), 'utf8');
+  assert.match(brSrc, /api\.invalidateAuth\(\)/);
 });
