@@ -577,9 +577,9 @@ const POLL_MS = 1500;
 const LIVE_PREVIEW_OK_DELAY_MS = 150;
 const LIVE_PREVIEW_ERR_DELAY_MS = 3000;
 const LIVE_PREVIEW_LOAD_TIMEOUT_MS = 7500;
-const LIVE_PREVIEW_MAX_WIDTH = 960;
+const LIVE_PREVIEW_MAX_WIDTH = 640;
 /* W229-D：浏览器原生 multipart 视频流的目标帧率（服务端 /api/see/stream 按此限速）。 */
-const LIVE_PREVIEW_STREAM_FPS = 15;
+const LIVE_PREVIEW_STREAM_FPS = 5;
 /* W229-D：连续两次连不上视频流即降级单帧轮询；首帧 2s 无响应按一次失败处理。 */
 const LIVE_PREVIEW_STREAM_MAX_FAILS = 3;
 const LIVE_PREVIEW_STREAM_FIRST_FRAME_MS = 12000;
@@ -776,8 +776,8 @@ function createState(root) {
       activeSource: '',
       userSelectedSource: false,
       showOcrOverlay: true,
-      /* W219-C：默认直接实时预览；用户点「预览：静止」才停拉流锁帧。 */
-      previewMode: 'live',
+      /* 默认静止预览（零抓屏、零 DWM 开销）；用户点「预览：实时」才拉 5fps/640px 低开销流。 */
+      previewMode: 'still',
       previewModeManual: false,
       /* W218-B：下拉/输入框的实时选中值，每帧由 collectLiveUiState 覆盖后再进 buildObsViewModel。 */
       monitorId: '',
@@ -1021,7 +1021,7 @@ function adoptLiveFrameObjectUrl(state, url) {
 
 function createLivePreviewController(state, { fetchFrameUrl, onError } = {}) {
   state.uiState = state.uiState || {};
-  if (state.uiState.previewMode !== 'still') state.uiState.previewMode = 'live';
+  if (state.uiState.previewMode !== 'live') state.uiState.previewMode = 'still';
 
   const ui = state.ui;
   let timer = null;

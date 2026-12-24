@@ -48,19 +48,27 @@ export function compareScreenFrames(beforeBuf, afterBuf) {
  * - 重复静止帧不入视觉窗，仅记一次「无变化」提醒；
  * - 超过 maxFrames 时驱逐最旧原始帧图像，浓缩进 rolling summaryText。
  */
-export function createActionFrameTracker({ maxFrames = 12 } = {}) {
+export function createActionFrameTracker({ maxFrames = 12, stuckThreshold = 2 } = {}) {
   const cap = Math.max(1, Math.min(36, Math.floor(Number(maxFrames) || 12)));
+  const stuckLimit = Math.max(2, Math.min(8, Math.floor(Number(stuckThreshold) || 2)));
   const active = [];
   const evictedNotes = [];
   let lastBuf = null;
   let deduped = 0;
+  let consecutiveUnchanged = 0;
 
   function push({ step = 0, action = '', buf = null, note = '' } = {}) {
     const cmp = compareScreenFrames(lastBuf, buf);
     if (!cmp.changed && cmp.reason === 'unchanged') {
       deduped += 1;
-      return { kept: false, deduped: true, ...cmp };
+      consecutiveUnchanged += 1;
+      const stuck = consecutiveUnchanged >= stuckLimit;
+      const reflectionHint = stuck
+        ? `连续 ${consecutiveUnchanged} 步界面无变化：停下来确认你正在做什么，先换策略（focus_window / scroll / 查技能本 / 换入口）或向主人确认，不要盲目连点。`
+        : '';
+      return { kept: false, deduped: true, consecutiveUnchanged, stuck, reflectionHint, ...cmp };
     }
+    consecutiveUnchanged = 0;
     if (buf && Buffer.isBuffer(buf) && buf.length > 0) lastBuf = buf;
     const cleanNote = String(note || action || '').trim();
     const safeNote = isRawPerceptionDump(cleanNote).isRaw ? '[已过滤原始感知流]' : cleanNote.slice(0, 80);
@@ -71,7 +79,7 @@ export function createActionFrameTracker({ maxFrames = 12 } = {}) {
       evictedNotes.push(`#${old.step} ${old.note || old.action}`);
       if (evictedNotes.length > 40) evictedNotes.splice(0, evictedNotes.length - 40);
     }
-    return { kept: true, deduped: false, ...cmp };
+    return { kept: true, deduped: false, consecutiveUnchanged: 0, stuck: false, reflectionHint: '', ...cmp };
   }
 
   function snapshot() {
@@ -82,6 +90,8 @@ export function createActionFrameTracker({ maxFrames = 12 } = {}) {
       activeCount: active.length,
       evictedCount: evictedNotes.length,
       dedupedCount: deduped,
+      consecutiveUnchanged,
+      stuck: consecutiveUnchanged >= stuckLimit,
       activeFrames: [...active],
       summaryText,
     };
