@@ -230,6 +230,33 @@ export class DiscoveryRegistry {
     }
     return out;
   }
+
+  /** Pure serializable snapshot (metadata only, zero message bodies) for host persistence. */
+  public snapshot(): DiscoveryRecord[] {
+    return [...this.records.values()].map((r) => ({ ...r }));
+  }
+
+  /** Restore validated metadata-only records; ignores malformed entries cleanly. */
+  public restore(items: unknown): number {
+    if (!Array.isArray(items)) return 0;
+    let loaded = 0;
+    for (const raw of items) {
+      if (!raw || typeof raw !== 'object') continue;
+      const r = raw as Record<string, unknown>;
+      const resource = typeof r.resource === 'string' ? r.resource.trim() : '';
+      const state = r.state;
+      if (!resource) continue;
+      if (state !== 'pending' && state !== 'approved' && state !== 'rejected' && state !== 'expired') continue;
+      const firstSeenAt = typeof r.firstSeenAt === 'number' && Number.isFinite(r.firstSeenAt) ? r.firstSeenAt : Date.now();
+      const lastSeenAt = typeof r.lastSeenAt === 'number' && Number.isFinite(r.lastSeenAt) ? r.lastSeenAt : firstSeenAt;
+      const expiresAt = typeof r.expiresAt === 'number' && Number.isFinite(r.expiresAt) ? r.expiresAt : lastSeenAt + this.pendingTtlMs;
+      const cooldownUntil = typeof r.cooldownUntil === 'number' && Number.isFinite(r.cooldownUntil) ? r.cooldownUntil : 0;
+      const seenCount = typeof r.seenCount === 'number' && Number.isFinite(r.seenCount) && r.seenCount >= 1 ? Math.floor(r.seenCount) : 1;
+      this.records.set(resource, { resource, state, firstSeenAt, lastSeenAt, expiresAt, cooldownUntil, seenCount });
+      loaded += 1;
+    }
+    return loaded;
+  }
 }
 
 export interface GrantRecord {

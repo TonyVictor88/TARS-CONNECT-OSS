@@ -69,6 +69,13 @@ test('entity-bridge: DiscoveryRegistry deduplicates, cools down rejections, and 
   // After cooldown lapses, a fresh discovery creates a new pending record that expires at TTL.
   assert.equal(reg.recordDiscovery(r, 70_000).state, 'pending');
   assert.equal(reg.get(r, 85_000)?.state, 'expired');
+
+  // Snapshot / restore preserves metadata-only state across restarts.
+  const priv = formatResourceKey({ platform: 'qq', accountId: '100', kind: 'private', nativeId: '555', generation: 0 });
+  reg.recordDiscovery(priv, 1000);
+  const restored = new DiscoveryRegistry({ pendingTtlMs: 10_000, rejectCooldownMs: 60_000 });
+  assert.equal(restored.restore(reg.snapshot()), 2);
+  assert.equal(restored.get(priv, 2000)?.state, 'pending');
 });
 
 test('entity-bridge: GrantTable enforces default-deny, audience match, one-shot consumption, and kill-switch', () => {

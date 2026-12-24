@@ -1,7 +1,7 @@
 // gate · 安全与动作闸（合并动作总闸与运行时安全监管平面）
 // GET /api/gate 本机直读 config.json actionGate + 桥在线读回；POST /api/gate 仍由核心路由 server/routes/gate.ts 接管。
 // 同步自注册 /api/safety-supervisor/* 全部只读与受控写路由（L0硬闸、记忆检疫、四态熔断、联网纠错）。
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -366,7 +366,26 @@ export default {
       { readOnly: false, timeoutMs: 4000 },
     );
 
+    const discoveryFile = join(REPO_ROOT, 'runtime', 'discovery-registry.json');
     const discovery = new DiscoveryRegistry();
+    try {
+      if (existsSync(discoveryFile)) {
+        const parsed = JSON.parse(readFileSync(discoveryFile, 'utf8')) as { records?: unknown };
+        discovery.restore(parsed?.records);
+      }
+    } catch (err) {
+      console.warn('[gate/discovery] restore failed:', err instanceof Error ? err.message : String(err));
+    }
+    const persistDiscovery = () => {
+      try {
+        mkdirSync(join(REPO_ROOT, 'runtime'), { recursive: true });
+        const tmp = `${discoveryFile}.tmp-${process.pid}-${Date.now()}`;
+        writeFileSync(tmp, JSON.stringify({ schema: 'tars-discovery-v1', updatedAt: Date.now(), records: discovery.snapshot() }, null, 2) + '\n', 'utf8');
+        renameSync(tmp, discoveryFile);
+      } catch (err) {
+        console.warn('[gate/discovery] persist failed:', err instanceof Error ? err.message : String(err));
+      }
+    };
 
     function readPolicyMeta(): {
       present: boolean;
@@ -406,6 +425,7 @@ export default {
       membershipApi: 'available' | 'unavailable';
       reason: string;
       remotePending: Array<{ groupId: string; groupName?: string; status?: string; firstSeenAt?: number }>;
+      remotePendingPrivates: Array<{ userId: string; nickname?: string; status?: string; firstSeenAt?: number }>;
     }> {
       try {
         const dRes = await fetch('http://127.0.0.1:3100/api/discovery/pending?scan=1', {
@@ -417,6 +437,7 @@ export default {
             roleMode?: unknown;
             allowGroupsCount?: unknown;
             pending?: Array<{ groupId: string; groupName?: string; status?: string; firstSeenAt?: number }>;
+            pendingPrivates?: Array<{ userId: string; nickname?: string; status?: string; firstSeenAt?: number }>;
           };
           return {
             bridgeOnline: true,
@@ -426,13 +447,14 @@ export default {
             membershipApi: 'available',
             reason: 'ok',
             remotePending: Array.isArray(dj.pending) ? dj.pending : [],
+            remotePendingPrivates: Array.isArray(dj.pendingPrivates) ? dj.pendingPrivates : [],
           };
         }
         const res = await fetch('http://127.0.0.1:3100/api/status', {
           signal: AbortSignal.timeout(1500),
         });
         if (!res.ok) {
-          return { bridgeOnline: false, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'unavailable', reason: `bridge_http_${res.status}`, remotePending: [] };
+          return { bridgeOnline: false, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'unavailable', reason: `bridge_http_${res.status}`, remotePending: [], remotePendingPrivates: [] };
         }
         const st = (await res.json()) as { dshReady?: unknown; roleMode?: unknown; allowGroups?: unknown };
         return {
@@ -443,9 +465,10 @@ export default {
           membershipApi: 'unavailable',
           reason: 'membership_endpoint_absent',
           remotePending: [],
+          remotePendingPrivates: [],
         };
       } catch {
-        return { bridgeOnline: false, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'unavailable', reason: 'bridge_unreachable', remotePending: [] };
+        return { bridgeOnline: false, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'unavailable', reason: 'bridge_unreachable', remotePending: [], remotePendingPrivates: [] };
       }
     }
 
@@ -457,8 +480,10 @@ export default {
       membershipApi: 'available' | 'unavailable';
       reason: string;
       remotePending?: Array<{ groupId: string; groupName?: string; status?: string; firstSeenAt?: number }>;
+      remotePendingPrivates?: Array<{ userId: string; nickname?: string; status?: string; firstSeenAt?: number }>;
     }) {
       const policy = readPolicyMeta();
+      let dirty = false;
       if (probe?.remotePending?.length) {
         for (const item of probe.remotePending) {
           if (!item?.groupId || !/^\d+$/.test(String(item.groupId))) continue;
@@ -471,9 +496,27 @@ export default {
               generation: 0,
             });
             discovery.recordDiscovery(key);
+            dirty = true;
           } catch { /* ignore malformed metadata */ }
         }
       }
+      if (probe?.remotePendingPrivates?.length) {
+        for (const item of probe.remotePendingPrivates) {
+          if (!item?.userId || !/^\d+$/.test(String(item.userId))) continue;
+          try {
+            const key = formatResourceKey({
+              platform: 'qq',
+              accountId: 'default',
+              kind: 'private',
+              nativeId: String(item.userId),
+              generation: 0,
+            });
+            discovery.recordDiscovery(key);
+            dirty = true;
+          } catch { /* ignore malformed metadata */ }
+        }
+      }
+      if (dirty) persistDiscovery();
       return {
         ok: true,
         policy,
@@ -484,7 +527,7 @@ export default {
         membershipApi: probe ? probe.membershipApi : 'unknown',
         reason: probe ? probe.reason : 'not_checked',
         pending: discovery.listPending(),
-        boundaryNote: '未授权资源仅存元数据（正文绝不进模型）；QQ 桥会自动探知新群并向主人私聊申请权限，回 /allow <群号> 即刻生效。',
+        boundaryNote: '未授权资源仅存元数据（正文绝不进模型）；QQ 桥事件触发发现新群/新私聊并向主人申请，回 /allow <群号> 或 /allow private <QQ号> 即刻生效。',
       };
     }
 
@@ -515,6 +558,7 @@ export default {
               generation: typeof c.generation === 'number' ? c.generation : 0,
             });
             discovery.recordDiscovery(key);
+            persistDiscovery();
             registered = key;
           } catch (err) {
             ctx.json(res, 400, { ok: false, error: err instanceof Error ? err.message : 'invalid_candidate' });
@@ -547,6 +591,7 @@ export default {
           ctx.json(res, 404, { ok: false, error: 'discovery_not_found' });
           return;
         }
+        persistDiscovery();
         ctx.json(res, 200, { ...buildDiscoverySnapshot(), updated });
       },
       { readOnly: false, timeoutMs: 4000 },
