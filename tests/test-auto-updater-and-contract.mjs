@@ -104,9 +104,11 @@ test('updater-api: auto-upgrade runs cleanly on safe target and pauses with agen
       targetDir: cleanDir,
       upgradeImpl: async ({ dryRun }) => {
         calls.push(dryRun);
-        return dryRun
-          ? { ok: true, toVersion: '0.4.3', created: ['a.ts'], replaced: ['server/index.ts'], conflicts: [] }
-          : { ok: true, toVersion: '0.4.3', created: ['a.ts'], replaced: ['server/index.ts'], backupDir: '.rollback/txn-1' };
+        if (dryRun) {
+          return { ok: true, toVersion: '0.4.3', sha256: 'abc', created: ['a.ts'], replaced: ['server/index.ts'], conflicts: [], hasBaseline: true, modifiedFiles: [] };
+        }
+        fs.writeFileSync(path.join(cleanDir, 'package.json'), JSON.stringify({ version: '0.4.3' }));
+        return { ok: true, toVersion: '0.4.3', created: ['a.ts'], replaced: ['server/index.ts'], backupDir: '.rollback/txn-1' };
       },
     });
     const resClean = mockRes();

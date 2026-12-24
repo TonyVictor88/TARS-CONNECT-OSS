@@ -121,9 +121,38 @@ export function migrateConfigDefaults(current = {}, defaults = {}) {
   return out;
 }
 
-export async function checkLatestRelease({ repo, currentVersion = '0.2.0', fetchImpl = fetch } = {}) {
+export const VARIANT_SPECS = Object.freeze({
+  full: { manifest: 'manifest.json', zipPrefix: 'tars-connect-oss-v' },
+  core: { manifest: 'manifest-core.json', zipPrefix: 'tars-connect-oss-core-v' },
+  'full-portable': { manifest: 'manifest-portable.json', zipPrefix: 'tars-connect-oss-portable-v' },
+  'core-portable': { manifest: 'manifest-core-portable.json', zipPrefix: 'tars-connect-oss-core-portable-v' },
+});
+
+/** Detect installation flavor (`full` | `core` | `full-portable` | `core-portable`). */
+export function detectInstallVariant(targetDir = process.cwd()) {
+  try {
+    const pkgPath = path.join(targetDir, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      const explicit = String(pkg?.tarsVariant || '').trim().toLowerCase();
+      if (explicit && Object.prototype.hasOwnProperty.call(VARIANT_SPECS, explicit)) return explicit;
+    }
+  } catch { /* fall through to filesystem layout detection */ }
+  const hasPortableNode = fs.existsSync(path.join(targetDir, 'runtime', 'node', 'node.exe'));
+  const hasBridge = fs.existsSync(path.join(targetDir, 'qq-bridge'));
+  if (hasBridge && hasPortableNode) return 'full-portable';
+  if (!hasBridge && hasPortableNode) return 'core-portable';
+  if (hasBridge) return 'full';
+  return 'core';
+}
+
+export async function checkLatestRelease({ repo, currentVersion = '0.2.0', variant = 'full', fetchImpl = fetch } = {}) {
   if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
     return { ok: false, error: 'repo 必须是 owner/name 格式' };
+  }
+  const spec = VARIANT_SPECS[variant] || null;
+  if (!spec) {
+    return { ok: false, error: `未知安装形态 variant=${String(variant)}` };
   }
   const url = `https://api.github.com/repos/${repo}/releases/latest`;
   const res = await fetchImpl(url, {
@@ -134,19 +163,22 @@ export async function checkLatestRelease({ repo, currentVersion = '0.2.0', fetch
   const release = await res.json();
   const latest = String(release.tag_name || '').replace(/^v/, '');
   const assets = Array.isArray(release.assets) ? release.assets : [];
-  const manifestAsset = assets.find((a) => a.name === 'manifest.json');
-  const expectedMainZip = `tars-connect-oss-v${latest}.zip`;
-  const zipAsset = assets.find((a) => a.name === expectedMainZip)
-    || assets.find((a) => /^tars-connect-oss-v[\d.]+\.zip$/.test(String(a.name || '')));
+  const manifestAsset = assets.find((a) => a.name === spec.manifest);
+  const expectedMainZip = `${spec.zipPrefix}${latest}.zip`;
+  // Strictly match requested variant — never silently fall back from core to full.
+  const zipAsset = assets.find((a) => a.name === expectedMainZip);
   const hasUpdate = compareSemver(latest, currentVersion) > 0;
   return {
     ok: true,
     repo,
+    variant,
     currentVersion,
     latestVersion: latest,
     hasUpdate,
     releaseUrl: release.html_url || '',
+    manifestName: spec.manifest,
     manifestUrl: manifestAsset?.browser_download_url || null,
+    zipName: expectedMainZip,
     zipUrl: zipAsset?.browser_download_url || null,
     assets: assets.map((a) => ({ name: a.name, url: a.browser_download_url, size: a.size })),
     notes: String(release.body || '').slice(0, 600),
@@ -202,6 +234,9 @@ export function classifyAutoUpdatePreflight({
   currentVersion = '0.0.0',
   targetVersion = '0.0.0',
   releaseUrl = '',
+  modifiedFiles = [],
+  hasBaseline = true,
+  requireBaseline = false,
 } = {}) {
   if (!dryRunResult || dryRunResult.ok === false) {
     const reason = String(dryRunResult?.error || 'preflight_failed');
@@ -256,6 +291,39 @@ export function classifyAutoUpdatePreflight({
       }),
     };
   }
+  const hitModified = Array.isArray(modifiedFiles) && modifiedFiles.length > 0
+    ? modifiedFiles
+    : (Array.isArray(dryRunResult.modifiedFiles) ? dryRunResult.modifiedFiles : []);
+  if (hitModified.length > 0) {
+    return {
+      action: 'needs_agent',
+      reason: 'local_file_modified',
+      affectedFiles: hitModified,
+      agentPrompt: buildAgentInterventionPrompt({
+        currentVersion,
+        latestVersion: targetVersion,
+        reason: 'local_file_modified',
+        detail: '检测到即将被覆盖的文件存在相对官方基线的本地改动，为防丢失已自动暂停',
+        divergedFiles: hitModified,
+        releaseUrl,
+      }),
+    };
+  }
+  const effectiveHasBaseline = dryRunResult.hasBaseline === false ? false : hasBaseline;
+  if (requireBaseline && !effectiveHasBaseline && replaced.length > 0) {
+    return {
+      action: 'needs_agent',
+      reason: 'baseline_unverified',
+      affectedFiles: replaced.slice(0, 12),
+      agentPrompt: buildAgentInterventionPrompt({
+        currentVersion,
+        latestVersion: targetVersion,
+        reason: 'baseline_unverified',
+        detail: '当前安装缺少官方文件哈希基线（runtime/official-hashes.json），无法确认待覆盖文件是否存在本地定制；请核对后由 CLI 或 Agent 确认更新',
+        releaseUrl,
+      }),
+    };
+  }
   return { action: 'auto_safe', reason: 'clean_fast_forward', agentPrompt: null };
 }
 
@@ -281,10 +349,46 @@ export function readCurrentVersion(targetDir = process.cwd(), fallback = '0.4.1'
   return String(fallback).replace(/^v/, '');
 }
 
-/** 按更新包清单（manifest.json）校验并拉取远程更新包，再安全应用 */
+/** Normalize CRLF/LF text endings before hashing so Windows line endings do not trigger false edits. */
+export function normalizedFileHash(filePath) {
+  const buf = fs.readFileSync(filePath);
+  const textExt = /\.(?:mjs|cjs|js|ts|json|md|css|html|ps1|bat|yml|yaml|txt)$/i.test(filePath);
+  if (textExt) {
+    const normalized = Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
+    return hash(normalized);
+  }
+  return hash(buf);
+}
+
+const OFFICIAL_HASHES_REL = 'runtime/official-hashes.json';
+
+export function loadOfficialHashes(targetDir) {
+  try {
+    const p = path.join(targetDir, OFFICIAL_HASHES_REL);
+    if (!fs.existsSync(p)) return null;
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (!raw || typeof raw !== 'object' || !raw.files || typeof raw.files !== 'object') return null;
+    return raw.files;
+  } catch {
+    return null;
+  }
+}
+
+export function saveOfficialHashes(targetDir, version, variant, filesMap) {
+  const p = path.join(targetDir, OFFICIAL_HASHES_REL);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const tmp = `${p}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify({ schema: 'tars-official-hashes-v1', version, variant, updatedAt: new Date().toISOString(), files: filesMap }, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmp, p);
+}
+
+/** 按更新包清单（manifest*.json）校验并拉取远程更新包，严格锁死安装形态与预检哈希 */
 export async function upgradeFromRelease({
   repo,
   currentVersion = null,
+  variant = null,
+  expectedVersion = null,
+  expectedSha256 = null,
   targetDir = process.cwd(),
   dryRun = false,
   backupRoot = null,
@@ -292,15 +396,28 @@ export async function upgradeFromRelease({
   extractImpl = extractZip,
 } = {}) {
   const curVer = currentVersion ? String(currentVersion).replace(/^v/, '') : readCurrentVersion(targetDir);
-  const info = await checkLatestRelease({ repo, currentVersion: curVer, fetchImpl });
+  const resolvedVariant = variant || detectInstallVariant(targetDir);
+  const info = await checkLatestRelease({ repo, currentVersion: curVer, variant: resolvedVariant, fetchImpl });
   if (!info.ok) return info;
+  if (expectedVersion && String(info.latestVersion || '') !== String(expectedVersion).replace(/^v/, '')) {
+    return {
+      ok: false,
+      error: 'release_changed_since_preflight',
+      expectedVersion: String(expectedVersion).replace(/^v/, ''),
+      latestVersion: info.latestVersion,
+      variant: resolvedVariant,
+      releaseUrl: info.releaseUrl,
+    };
+  }
   if (!info.hasUpdate) {
-    return { ok: true, upToDate: true, currentVersion: curVer, latestVersion: info.latestVersion, releaseUrl: info.releaseUrl };
+    return { ok: true, upToDate: true, currentVersion: curVer, latestVersion: info.latestVersion, variant: resolvedVariant, releaseUrl: info.releaseUrl };
   }
   if (!info.manifestUrl || !info.zipUrl) {
     return {
       ok: false,
-      error: '最新 Release 缺少 manifest.json 或 .zip 更新包附件',
+      error: 'variant_asset_missing',
+      detail: `最新 Release 缺少 ${info.manifestName || 'manifest.json'} 或 ${info.zipName || '对应安装包'}`,
+      variant: resolvedVariant,
       latestVersion: info.latestVersion,
       releaseUrl: info.releaseUrl,
     };
@@ -309,16 +426,28 @@ export async function upgradeFromRelease({
     headers: { Accept: 'application/json', 'User-Agent': 'tars-connect-oss-updater' },
     signal: AbortSignal.timeout(15000),
   });
-  if (!mRes.ok) return { ok: false, error: `下载 manifest.json 失败：HTTP ${mRes.status}` };
+  if (!mRes.ok) return { ok: false, error: `下载 ${info.manifestName || 'manifest.json'} 失败：HTTP ${mRes.status}` };
   const manifest = await mRes.json();
-  if (!manifest?.sha256) return { ok: false, error: 'manifest.json 缺少 sha256 字段' };
+  if (!manifest?.sha256) return { ok: false, error: `${info.manifestName || 'manifest.json'} 缺少 sha256 字段` };
+  if (expectedSha256 && String(manifest.sha256).trim().toLowerCase() !== String(expectedSha256).trim().toLowerCase()) {
+    return {
+      ok: false,
+      error: 'release_changed_since_preflight',
+      expectedSha256: String(expectedSha256).trim().toLowerCase(),
+      latestSha256: String(manifest.sha256).trim().toLowerCase(),
+      variant: resolvedVariant,
+      latestVersion: info.latestVersion,
+      releaseUrl: info.releaseUrl,
+    };
+  }
 
   const manifestFile = manifest.file ? path.basename(String(manifest.file)) : '';
-  const resolvedZipUrl = (manifestFile && Array.isArray(info.assets))
-    ? (info.assets.find((a) => a.name === manifestFile)?.url || info.zipUrl)
-    : info.zipUrl;
+  if (manifestFile && manifestFile !== info.zipName) {
+    return { ok: false, error: 'variant_manifest_mismatch', detail: `期望 ${info.zipName}，清单指向 ${manifestFile}`, variant: resolvedVariant };
+  }
+  const resolvedZipUrl = info.zipUrl;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-oss-pkg-'));
-  const zipName = manifestFile || `tars-connect-oss-v${info.latestVersion}.zip`;
+  const zipName = info.zipName || manifestFile || `tars-connect-oss-v${info.latestVersion}.zip`;
   const zipPath = path.join(tmpDir, zipName);
   const extDir = path.join(tmpDir, 'extracted');
   try {
@@ -336,10 +465,22 @@ export async function upgradeFromRelease({
     if (!chk.ok) return chk;
     extractImpl(zipPath, extDir);
     const applied = applyExtractedDir({ extractedDir: extDir, targetDir, dryRun, backupRoot });
+    if (applied.ok && !dryRun) {
+      try {
+        const nextHashes = {};
+        for (const rel of listFilesRecursive(extDir)) {
+          if (isProtectedRelPath(rel)) continue;
+          const src = checkedPath(extDir, rel);
+          nextHashes[rel] = normalizedFileHash(src);
+        }
+        saveOfficialHashes(targetDir, info.latestVersion, resolvedVariant, nextHashes);
+      } catch { /* non-fatal: backup & apply already succeeded */ }
+    }
     return {
       ...applied,
       fromVersion: curVer,
       toVersion: info.latestVersion,
+      variant: resolvedVariant,
       packageFile: zipName,
       sha256: chk.sha256,
       releaseUrl: info.releaseUrl,
@@ -449,10 +590,22 @@ export function applyExtractedDir({ extractedDir, targetDir, dryRun = false, bac
         plan.push({ rel: CONFIG, before, after: hash(migration), mode: fs.statSync(cfg).mode & 0o777 });
       }
     }
+    const replacedRels = plan.filter(f => f.before !== null && f.rel !== CONFIG).map(f => f.rel);
+    const baseline = loadOfficialHashes(targetDir);
+    const hasBaseline = Boolean(baseline);
+    const modifiedFiles = hasBaseline
+      ? replacedRels.filter((rel) => {
+          const expected = baseline[rel];
+          if (!expected) return false;
+          try { return normalizedFileHash(checkedPath(targetDir, rel)) !== expected; } catch { return true; }
+        })
+      : [];
     const summary = {
       ok: true, dryRun, updatedCount: update.length, skippedProtected, skippedPolicy,
       created: plan.filter(f => f.before === null).map(f => f.rel),
-      replaced: plan.filter(f => f.before !== null && f.rel !== CONFIG).map(f => f.rel),
+      replaced: replacedRels,
+      hasBaseline,
+      modifiedFiles,
       migrateConfig: !!migration,
     };
     if (dryRun) return summary;

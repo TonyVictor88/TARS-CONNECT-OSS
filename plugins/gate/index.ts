@@ -1,7 +1,7 @@
 // gate · 安全与动作闸（合并动作总闸与运行时安全监管平面）
 // GET /api/gate 本机直读 config.json actionGate + 桥在线读回；POST /api/gate 仍由核心路由 server/routes/gate.ts 接管。
 // 同步自注册 /api/safety-supervisor/* 全部只读与受控写路由（L0硬闸、记忆检疫、四态熔断、联网纠错）。
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -376,15 +376,31 @@ export default {
     } catch (err) {
       console.warn('[gate/discovery] restore failed:', err instanceof Error ? err.message : String(err));
     }
-    const persistDiscovery = () => {
+    const persistDiscoveryStrict = (): { ok: true } | { ok: false; error: string } => {
+      const tmp = `${discoveryFile}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
       try {
         mkdirSync(join(REPO_ROOT, 'runtime'), { recursive: true });
-        const tmp = `${discoveryFile}.tmp-${process.pid}-${Date.now()}`;
         writeFileSync(tmp, JSON.stringify({ schema: 'tars-discovery-v1', updatedAt: Date.now(), records: discovery.snapshot() }, null, 2) + '\n', 'utf8');
         renameSync(tmp, discoveryFile);
+        return { ok: true };
       } catch (err) {
-        console.warn('[gate/discovery] persist failed:', err instanceof Error ? err.message : String(err));
+        try {
+          if (existsSync(tmp)) rmSync(tmp, { force: true });
+        } catch { /* ignore cleanup error */ }
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn('[gate/discovery] persist failed:', msg);
+        return { ok: false, error: msg };
       }
+    };
+    const commitDiscoveryMutation = (mutate: () => void): { ok: true } | { ok: false; error: string } => {
+      const before = discovery.snapshot();
+      mutate();
+      const saved = persistDiscoveryStrict();
+      if (!saved.ok) {
+        discovery.restore(before);
+        return saved;
+      }
+      return { ok: true };
     };
 
     function readPolicyMeta(): {
@@ -422,7 +438,7 @@ export default {
       dshReady: boolean | null;
       roleMode: string | null;
       liveAllowGroupsCount: number | null;
-      membershipApi: 'available' | 'unavailable';
+      membershipApi: 'available' | 'unavailable' | 'error';
       reason: string;
       remotePending: Array<{ groupId: string; groupName?: string; status?: string; firstSeenAt?: number }>;
       remotePendingPrivates: Array<{ userId: string; nickname?: string; status?: string; firstSeenAt?: number }>;
@@ -432,13 +448,27 @@ export default {
           signal: AbortSignal.timeout(4000),
         });
         if (dRes.ok) {
-          const dj = (await dRes.json()) as {
-            dshReady?: unknown;
-            roleMode?: unknown;
-            allowGroupsCount?: unknown;
-            pending?: Array<{ groupId: string; groupName?: string; status?: string; firstSeenAt?: number }>;
-            pendingPrivates?: Array<{ userId: string; nickname?: string; status?: string; firstSeenAt?: number }>;
-          };
+          let dj: Record<string, unknown> | null = null;
+          try {
+            const parsed = await dRes.json();
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              dj = parsed as Record<string, unknown>;
+            }
+          } catch {
+            dj = null;
+          }
+          if (!dj) {
+            return { bridgeOnline: true, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'error', reason: 'membership_invalid_json', remotePending: [], remotePendingPrivates: [] };
+          }
+          if (dj.ok === false) {
+            return { bridgeOnline: true, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'error', reason: String(dj.error || 'membership_business_error'), remotePending: [], remotePendingPrivates: [] };
+          }
+          if (dj.pending !== undefined && !Array.isArray(dj.pending)) {
+            return { bridgeOnline: true, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'error', reason: 'membership_invalid_shape', remotePending: [], remotePendingPrivates: [] };
+          }
+          if (dj.pendingPrivates !== undefined && !Array.isArray(dj.pendingPrivates)) {
+            return { bridgeOnline: true, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'error', reason: 'membership_invalid_shape', remotePending: [], remotePendingPrivates: [] };
+          }
           return {
             bridgeOnline: true,
             dshReady: typeof dj.dshReady === 'boolean' ? dj.dshReady : null,
@@ -446,8 +476,8 @@ export default {
             liveAllowGroupsCount: typeof dj.allowGroupsCount === 'number' ? dj.allowGroupsCount : null,
             membershipApi: 'available',
             reason: 'ok',
-            remotePending: Array.isArray(dj.pending) ? dj.pending : [],
-            remotePendingPrivates: Array.isArray(dj.pendingPrivates) ? dj.pendingPrivates : [],
+            remotePending: Array.isArray(dj.pending) ? (dj.pending as Array<{ groupId: string; groupName?: string; status?: string; firstSeenAt?: number }>) : [],
+            remotePendingPrivates: Array.isArray(dj.pendingPrivates) ? (dj.pendingPrivates as Array<{ userId: string; nickname?: string; status?: string; firstSeenAt?: number }>) : [],
           };
         }
         const res = await fetch('http://127.0.0.1:3100/api/status', {
@@ -477,46 +507,50 @@ export default {
       dshReady?: boolean | null;
       roleMode?: string | null;
       liveAllowGroupsCount?: number | null;
-      membershipApi: 'available' | 'unavailable';
+      membershipApi: 'available' | 'unavailable' | 'error';
       reason: string;
       remotePending?: Array<{ groupId: string; groupName?: string; status?: string; firstSeenAt?: number }>;
       remotePendingPrivates?: Array<{ userId: string; nickname?: string; status?: string; firstSeenAt?: number }>;
     }) {
       const policy = readPolicyMeta();
-      let dirty = false;
-      if (probe?.remotePending?.length) {
-        for (const item of probe.remotePending) {
-          if (!item?.groupId || !/^\d+$/.test(String(item.groupId))) continue;
-          try {
-            const key = formatResourceKey({
-              platform: 'qq',
-              accountId: 'default',
-              kind: 'group',
-              nativeId: String(item.groupId),
-              generation: 0,
-            });
-            discovery.recordDiscovery(key);
-            dirty = true;
-          } catch { /* ignore malformed metadata */ }
-        }
+      let persistError: string | null = null;
+      const hasRemoteItems = Boolean(probe?.remotePending?.length || probe?.remotePendingPrivates?.length);
+      if (hasRemoteItems) {
+        const res = commitDiscoveryMutation(() => {
+          if (probe?.remotePending?.length) {
+            for (const item of probe.remotePending) {
+              if (!item?.groupId || !/^\d+$/.test(String(item.groupId))) continue;
+              try {
+                const key = formatResourceKey({
+                  platform: 'qq',
+                  accountId: 'default',
+                  kind: 'group',
+                  nativeId: String(item.groupId),
+                  generation: 0,
+                });
+                discovery.recordDiscovery(key);
+              } catch { /* ignore malformed metadata */ }
+            }
+          }
+          if (probe?.remotePendingPrivates?.length) {
+            for (const item of probe.remotePendingPrivates) {
+              if (!item?.userId || !/^\d+$/.test(String(item.userId))) continue;
+              try {
+                const key = formatResourceKey({
+                  platform: 'qq',
+                  accountId: 'default',
+                  kind: 'private',
+                  nativeId: String(item.userId),
+                  generation: 0,
+                });
+                discovery.recordDiscovery(key);
+              } catch { /* ignore malformed metadata */ }
+            }
+          }
+        });
+        if (!res.ok) persistError = res.error;
       }
-      if (probe?.remotePendingPrivates?.length) {
-        for (const item of probe.remotePendingPrivates) {
-          if (!item?.userId || !/^\d+$/.test(String(item.userId))) continue;
-          try {
-            const key = formatResourceKey({
-              platform: 'qq',
-              accountId: 'default',
-              kind: 'private',
-              nativeId: String(item.userId),
-              generation: 0,
-            });
-            discovery.recordDiscovery(key);
-            dirty = true;
-          } catch { /* ignore malformed metadata */ }
-        }
-      }
-      if (dirty) persistDiscovery();
+      const pending = discovery.listPending();
       return {
         ok: true,
         policy,
@@ -525,8 +559,9 @@ export default {
         roleMode: probe?.roleMode ?? null,
         liveAllowGroupsCount: probe?.liveAllowGroupsCount ?? null,
         membershipApi: probe ? probe.membershipApi : 'unknown',
-        reason: probe ? probe.reason : 'not_checked',
-        pending: discovery.listPending(),
+        reason: persistError ? 'discovery_persist_failed' : (probe ? probe.reason : 'not_checked'),
+        ...(persistError ? { persistError } : {}),
+        pending,
         boundaryNote: '未授权资源仅存元数据（正文绝不进模型）；QQ 桥事件触发发现新群/新私聊并向主人申请，回 /allow <群号> 或 /allow private <QQ号> 即刻生效。',
       };
     }
@@ -549,29 +584,55 @@ export default {
         let registered: string | null = null;
         if (body.candidate && typeof body.candidate === 'object') {
           const c = body.candidate as Record<string, unknown>;
+          let key = '';
           try {
-            const key = formatResourceKey({
+            key = formatResourceKey({
               platform: String(c.platform ?? ''),
               accountId: String(c.accountId ?? ''),
               kind: String(c.kind ?? 'group'),
               nativeId: String(c.nativeId ?? ''),
               generation: typeof c.generation === 'number' ? c.generation : 0,
             });
-            discovery.recordDiscovery(key);
-            persistDiscovery();
-            registered = key;
           } catch (err) {
             ctx.json(res, 400, { ok: false, error: err instanceof Error ? err.message : 'invalid_candidate' });
             return;
           }
+          const saved = commitDiscoveryMutation(() => { discovery.recordDiscovery(key); });
+          if (!saved.ok) {
+            ctx.json(res, 500, { ok: false, error: 'discovery_persist_failed', detail: saved.error });
+            return;
+          }
+          registered = key;
         }
-        const status = registered ? 'recorded' : probe.membershipApi === 'available' ? 'checked' : 'unavailable';
+        const snap = buildDiscoverySnapshot(probe);
+        if (snap.persistError) {
+          ctx.json(res, 500, { ok: false, error: 'discovery_persist_failed', detail: snap.persistError });
+          return;
+        }
+        const remoteCount = (probe.remotePending?.length || 0) + (probe.remotePendingPrivates?.length || 0);
+        const status = registered
+          ? 'recorded'
+          : !probe.bridgeOnline
+            ? 'offline'
+            : probe.membershipApi === 'available'
+              ? 'checked'
+              : probe.membershipApi === 'error'
+                ? 'error'
+                : 'unavailable';
         const message = registered
           ? `已登记只读候选项 ${registered}（正文未入脑）`
           : !probe.bridgeOnline
             ? '未连接 QQ 桥（或为极简核心包），当前无法确认是否加入新群。'
-            : 'QQ 桥在线，但当前未提供只读成员列表接口，无法自动确认是否加入新群。';
-        ctx.json(res, 200, { ...buildDiscoverySnapshot(probe), status, registered, message });
+            : probe.membershipApi === 'error'
+              ? `QQ 桥成员列表接口返回异常（${probe.reason}），请检查桥日志。`
+              : probe.membershipApi === 'available'
+                ? (remoteCount > 0
+                    ? `已检查完成，桥端返回 ${remoteCount} 条待审元数据候选（当前共 ${snap.pending.length} 条待审）。`
+                    : (snap.pending.length > 0
+                        ? `已检查完成，桥端本次无新增候选（本地仍保留 ${snap.pending.length} 条未过期历史待审）。`
+                        : '已检查完成，当前暂无待审新增群或私聊。'))
+                : 'QQ 桥在线，但当前未提供只读成员列表接口，无法自动确认是否加入新群。';
+        ctx.json(res, 200, { ...snap, status, registered, message });
       },
       { readOnly: false, timeoutMs: 5000 },
     );
@@ -586,12 +647,18 @@ export default {
           ctx.json(res, 400, { ok: false, error: 'resource_required' });
           return;
         }
+        const before = discovery.snapshot();
         const updated = discovery.reject(resource, Date.now(), body.permanent === true);
         if (!updated) {
           ctx.json(res, 404, { ok: false, error: 'discovery_not_found' });
           return;
         }
-        persistDiscovery();
+        const saved = persistDiscoveryStrict();
+        if (!saved.ok) {
+          discovery.restore(before);
+          ctx.json(res, 500, { ok: false, error: 'discovery_persist_failed', detail: saved.error });
+          return;
+        }
         ctx.json(res, 200, { ...buildDiscoverySnapshot(), updated });
       },
       { readOnly: false, timeoutMs: 4000 },
@@ -608,19 +675,40 @@ export default {
             fetch(`${dshBase}/api/vivian/commitments`, { signal: AbortSignal.timeout(1200) }),
           ]);
           if (!exRes.ok || !cmRes.ok) {
-            ctx.json(res, 200, { ok: true, online: false, directive: null, commitments: [] });
+            ctx.json(res, 200, { ok: false, online: false, error: `dsh_http_${!exRes.ok ? exRes.status : cmRes.status}`, directive: null, commitments: [] });
             return;
           }
-          const exJson = (await exRes.json().catch(() => ({}))) as { directive?: unknown };
-          const cmJson = (await cmRes.json().catch(() => ({}))) as { commitments?: unknown[] };
+          let exJson: Record<string, unknown> | null = null;
+          let cmJson: Record<string, unknown> | null = null;
+          try {
+            const p1 = await exRes.json();
+            if (p1 && typeof p1 === 'object' && !Array.isArray(p1)) exJson = p1 as Record<string, unknown>;
+          } catch { exJson = null; }
+          try {
+            const p2 = await cmRes.json();
+            if (p2 && typeof p2 === 'object' && !Array.isArray(p2)) cmJson = p2 as Record<string, unknown>;
+          } catch { cmJson = null; }
+          if (!exJson || !cmJson) {
+            ctx.json(res, 200, { ok: false, online: false, error: 'dsh_invalid_json', directive: null, commitments: [] });
+            return;
+          }
+          if (exJson.ok !== true || cmJson.ok !== true) {
+            ctx.json(res, 200, { ok: false, online: false, error: String(exJson.error || cmJson.error || 'dsh_business_error'), directive: null, commitments: [] });
+            return;
+          }
+          const directiveValid = exJson.directive === null || exJson.directive === undefined || (typeof exJson.directive === 'object' && !Array.isArray(exJson.directive));
+          if (!directiveValid || !Array.isArray(cmJson.commitments)) {
+            ctx.json(res, 200, { ok: false, online: false, error: 'dsh_invalid_shape', directive: null, commitments: [] });
+            return;
+          }
           ctx.json(res, 200, {
             ok: true,
             online: true,
             directive: exJson.directive ?? null,
-            commitments: Array.isArray(cmJson.commitments) ? cmJson.commitments : [],
+            commitments: cmJson.commitments,
           });
         } catch {
-          ctx.json(res, 200, { ok: true, online: false, directive: null, commitments: [] });
+          ctx.json(res, 200, { ok: false, online: false, error: 'dsh_unreachable', directive: null, commitments: [] });
         }
       },
       { readOnly: true, timeoutMs: 3000 },

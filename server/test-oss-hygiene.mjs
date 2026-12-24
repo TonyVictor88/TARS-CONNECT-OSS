@@ -152,7 +152,7 @@ test('OSS-9: upgradeFromRelease 按更新包清单校验大小与 SHA-256 并安
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-pkg-upd-'));
   const tgtDir = path.join(tmp, 'tgt');
   fs.mkdirSync(tgtDir, { recursive: true });
-  fs.writeFileSync(path.join(tgtDir, 'package.json'), JSON.stringify({ version: '0.2.1' }));
+  fs.writeFileSync(path.join(tgtDir, 'package.json'), JSON.stringify({ version: '0.2.1', tarsVariant: 'full' }));
   fs.writeFileSync(path.join(tgtDir, 'app.js'), 'old');
   const fakeZip = Buffer.from('FAKE_ZIP_CONTENT_V022');
   const goodSha = crypto.createHash('sha256').update(fakeZip).digest('hex');

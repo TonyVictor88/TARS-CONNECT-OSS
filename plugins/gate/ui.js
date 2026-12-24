@@ -755,11 +755,13 @@ export default {
         checkBtn.disabled = true;
         msgEl.textContent = '正在核对桥状态与成员列表接口…';
         try {
-          const r = await ctx.actions.invoke({
+          const r = await postWithWriteGate(ctx, {
+            pluginId: PLUGIN_ID,
             family: 'safety-supervisor',
             action: 'discovery-check',
             url: '/api/gate/discovery/check',
             body: {},
+            buttonEl: checkBtn,
             lockKey: 'gate-discovery-check',
           });
           if (r && r.ok && r.data) {
@@ -792,14 +794,20 @@ export default {
           rejBtn.addEventListener('click', async () => {
             rejBtn.disabled = true;
             try {
-              const r = await ctx.actions.invoke({
+              const r = await postWithWriteGate(ctx, {
+                pluginId: PLUGIN_ID,
                 family: 'safety-supervisor',
                 action: 'discovery-reject',
                 url: '/api/gate/discovery/reject',
                 body: { resource: item.resource },
+                buttonEl: rejBtn,
                 lockKey: `gate-disc-rej-${item.resource}`,
               });
-              if (r && r.ok && r.data) paintDiscovery(r.data, `已暂缓 ${item.resource}（冷却期内不重复提醒）`);
+              if (r && r.ok && r.data) {
+                paintDiscovery(r.data, `已暂缓 ${item.resource}（冷却期内不重复提醒）`);
+              } else {
+                msgEl.textContent = `操作失败：${String((r && r.error) || 'request_failed')}`;
+              }
             } catch (err) {
               msgEl.textContent = `操作失败：${String((err && err.message) || err)}`;
             } finally {
@@ -820,9 +828,12 @@ export default {
     const paintExecutive = (snap, noteText) => {
       sbExecutive.body.replaceChildren();
       const online = Boolean(snap && snap.online);
+      const execErr = snap && snap.error ? String(snap.error) : '';
       const ex = online && snap.directive ? snap.directive : null;
       const statusText = !online
-        ? '主脑 DSH 未连接（纯核心模式或服务重启中；连接后可在此下发跨通道统一口径）'
+        ? (execErr
+            ? `主脑 DSH 状态读取异常（${execErr}），请勿误判为未设置口径`
+            : '主脑 DSH 未连接（纯核心模式或服务重启中；连接后可在此下发跨通道统一口径）')
         : ex
           ? `当前主控口径 rev=${ex.revision} · 范围=${ex.audience === 'public_groups' ? '仅公开群' : '全部外部通道'}`
           : '当前未设置主控口径（所有通道按默认自由互动）';
@@ -900,7 +911,8 @@ export default {
             lockKey: 'gate-executive-save',
           });
           if (r && r.ok) {
-            await reloadExec('已下发，所有通道下一轮同步遵循');
+            const chosenAud = audSelect.value === 'public_groups' ? '仅公开群' : '全部外部通道';
+            await reloadExec(`已下发（${chosenAud}下一轮遵循）`);
           } else {
             msgEl.textContent = `下发失败：${String((r && r.error) || 'request_failed')}`;
           }

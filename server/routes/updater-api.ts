@@ -11,6 +11,7 @@ import {
   buildAgentInterventionPrompt,
   checkLatestRelease,
   classifyAutoUpdatePreflight,
+  detectInstallVariant,
   readCurrentVersion,
   upgradeFromRelease,
 } from '../../scripts/updater.mjs';
@@ -62,14 +63,16 @@ export function createUpdaterApiHandler(options?: {
 
     if (req.method === 'GET' && pathname === '/api/updater/check') {
       const currentVersion = readCurrentVersion(targetDir);
+      const variant = detectInstallVariant(targetDir);
       try {
-        const info = await checkImpl({ repo, currentVersion });
+        const info = await checkImpl({ repo, currentVersion, variant });
         const divergedFiles = detectLocalForkGuards(targetDir);
         if (!info.ok) {
           sendJson(res, 200, {
             ok: false,
             mode: 'needs_agent',
             currentVersion,
+            variant,
             error: info.error || 'check_failed',
             agentPrompt: buildAgentInterventionPrompt({
               currentVersion,
@@ -83,6 +86,7 @@ export function createUpdaterApiHandler(options?: {
         sendJson(res, 200, {
           ok: true,
           currentVersion,
+          variant,
           latestVersion: info.latestVersion,
           hasUpdate: Boolean(info.hasUpdate),
           releaseUrl: info.releaseUrl || '',
@@ -121,22 +125,29 @@ export function createUpdaterApiHandler(options?: {
       }
       busy = true;
       const currentVersion = readCurrentVersion(targetDir);
+      const variant = detectInstallVariant(targetDir);
       try {
-        // Step 1: Always dry-run first (downloads to temp, checks size + SHA-256, touches 0 target files).
+        // Step 1: Always dry-run first (downloads to temp, locks variant + version + sha256, touches 0 target files).
         const divergedFiles = detectLocalForkGuards(targetDir);
-        const dry = await upgradeImpl({ repo, currentVersion, targetDir, dryRun: true });
+        const dry = await upgradeImpl({ repo, currentVersion, variant, targetDir, dryRun: true });
+        const expectedVersion = dry?.toVersion ? String(dry.toVersion).replace(/^v/, '') : '';
+        const expectedSha256 = dry?.sha256 ? String(dry.sha256).trim().toLowerCase() : '';
         const verdict = classifyAutoUpdatePreflight({
           dryRunResult: dry,
           divergedFiles,
           currentVersion,
-          targetVersion: String(dry?.toVersion || dry?.latestVersion || 'unknown'),
+          targetVersion: String(expectedVersion || dry?.latestVersion || 'unknown'),
           releaseUrl: String(dry?.releaseUrl || ''),
+          modifiedFiles: Array.isArray(dry?.modifiedFiles) ? dry.modifiedFiles : [],
+          hasBaseline: dry?.hasBaseline !== false,
+          requireBaseline: true,
         });
         if (verdict.action === 'up_to_date') {
           sendJson(res, 200, {
             ok: true,
             mode: 'up_to_date',
             currentVersion,
+            variant,
             latestVersion: String(dry?.latestVersion || currentVersion),
           });
           return true;
@@ -147,29 +158,65 @@ export function createUpdaterApiHandler(options?: {
             mode: 'needs_agent',
             reason: verdict.reason,
             currentVersion,
-            latestVersion: String(dry?.toVersion || dry?.latestVersion || 'unknown'),
+            variant,
+            latestVersion: String(expectedVersion || dry?.latestVersion || 'unknown'),
             affectedFiles: verdict.affectedFiles ?? dry?.conflicts ?? [],
             agentPrompt: verdict.agentPrompt,
           });
           return true;
         }
 
-        // Step 2: Clean fast-forward — apply automatically with full backup & additive config migration.
-        const applied = await upgradeImpl({ repo, currentVersion, targetDir, dryRun: false });
-        if (!applied || applied.ok === false) {
+        // Step 2: Apply bound to the exact preflight variant, version, and SHA-256.
+        const applied = await upgradeImpl({
+          repo,
+          currentVersion,
+          variant,
+          expectedVersion: expectedVersion || null,
+          expectedSha256: expectedSha256 || null,
+          targetDir,
+          dryRun: false,
+        });
+        if (!applied || applied.ok === false || applied.upToDate === true) {
+          const reason = applied?.upToDate === true
+            ? 'release_changed_since_preflight'
+            : String(applied?.error || 'apply_failed');
           sendJson(res, 200, {
             ok: false,
             mode: 'needs_agent',
-            reason: String(applied?.error || 'apply_failed'),
+            reason,
             currentVersion,
-            latestVersion: String(applied?.toVersion || dry?.toVersion || 'unknown'),
+            variant,
+            latestVersion: String(applied?.toVersion || applied?.latestVersion || expectedVersion || 'unknown'),
             backupDir: applied?.backupDir || null,
             agentPrompt: buildAgentInterventionPrompt({
               currentVersion,
-              latestVersion: String(applied?.toVersion || dry?.toVersion || 'unknown'),
-              reason: String(applied?.error || 'apply_failed'),
+              latestVersion: String(applied?.toVersion || applied?.latestVersion || expectedVersion || 'unknown'),
+              reason,
               backupDir: applied?.backupDir || null,
               conflicts: applied?.conflicts || [],
+              releaseUrl: String(applied?.releaseUrl || dry?.releaseUrl || ''),
+            }),
+          });
+          return true;
+        }
+        // Step 3: Verify actual on-disk package.json version matches expected target before claiming auto_applied.
+        const afterVersion = readCurrentVersion(targetDir);
+        if (expectedVersion && afterVersion !== expectedVersion) {
+          sendJson(res, 200, {
+            ok: false,
+            mode: 'needs_agent',
+            reason: 'post_apply_version_mismatch',
+            detail: `预期落盘版本 v${expectedVersion}，实读 v${afterVersion}`,
+            currentVersion: afterVersion,
+            variant,
+            latestVersion: expectedVersion,
+            backupDir: applied.backupDir || null,
+            agentPrompt: buildAgentInterventionPrompt({
+              currentVersion: afterVersion,
+              latestVersion: expectedVersion,
+              reason: 'post_apply_version_mismatch',
+              detail: `预期落盘版本 v${expectedVersion}，实读 v${afterVersion}`,
+              backupDir: applied.backupDir || null,
               releaseUrl: String(applied?.releaseUrl || dry?.releaseUrl || ''),
             }),
           });
@@ -178,8 +225,9 @@ export function createUpdaterApiHandler(options?: {
         sendJson(res, 200, {
           ok: true,
           mode: 'auto_applied',
+          variant,
           fromVersion: currentVersion,
-          toVersion: String(applied.toVersion || dry?.toVersion || ''),
+          toVersion: afterVersion || expectedVersion,
           backupDir: applied.backupDir || null,
           createdCount: Array.isArray(applied.created) ? applied.created.length : 0,
           replacedCount: Array.isArray(applied.replaced) ? applied.replaced.length : 0,
