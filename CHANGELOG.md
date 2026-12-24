@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.4.4 (2026-12-24)
+稳定性加固、全动态化与插件中心统一版本：完整修净 GPT `v0.4.3` 独立复测全部 7 项问题，主发行包内置官方哈希基线，并将发现接口与动态唤醒元信息同步至开源 `qq-bridge`。
+
+- **`v0.4.3` 独立复测全量修复（`V043-01`、`MAIN43-01..06`）**：
+  - `V043-01`：`plugins/gate/ui.js` 移除不存在的 `ctx.actions.invoke`，统一改为 `postWithWriteGate`。
+  - `MAIN43-01`：`scripts/updater.mjs` 与 `server/routes/updater-api.ts` 新增 `VARIANT_SPECS` 与 `detectInstallVariant()`，严格锁定 `core` / `full` / `core-portable` / `full-portable`，禁止跨形态回退拉包。
+  - `MAIN43-02`：新增归一化 SHA-256 基线校验（`runtime/official-hashes.json` → 发行包根目录 `official-hashes.json`）并在缺失基线且 `requireBaseline: true` 时保守暂停（`baseline_unverified`）。
+  - `MAIN43-03`：自动更新在 preflight → apply 之间锁定 `expectedVersion` 与 `expectedSha256`，并在落盘后校验 `readCurrentVersion()`，消除竞态伪成功。
+  - `MAIN43-04..06`：`DiscoveryRegistry` 改用 `persistDiscoveryStrict()` + 失败原地回滚（HTTP `500 discovery_persist_failed`）；校验 `GET /api/discovery/pending` 的 `ok: false` 与结构异常；`GET /api/gate/executive` 严格拦截损坏 JSON 与业务错误并按实际受众回显。
+- **发行包内置官方哈希基线**：
+  - `scripts/pack-release.mjs` 直接向全部 4 个主发行包写入根目录 `official-hashes.json`（含 `version`、`variant`、`commit` 与非受保护文件归一化 SHA-256），并在 `manifest*.json` 中标注 `variant` 与 `officialBaselineFile`。
+  - `scripts/updater.mjs` 的 `detectInstallVariant()` 与 `loadOfficialHashes()` 兼容 `runtime/official-hashes.json` 与包内根目录 `official-hashes.json`。
+- **开源 `qq-bridge` 动态化与资源发现同步**：
+  - 移除 `'private:100000000'` 兜底硬编码，改从 `cfg.ownerQQ` 动态推导。
+  - 管理端 `GET /api/status` 新增动态 `botQQ` / `botName` / `wakeKeywords`（智能体视图维持精简隔离）。
+  - 新增只读、仅元数据接口 `GET /api/discovery/pending`（拒绝 `x-agent-token` / `x-agent-call` 返回 `403`，可选 `?scan=1` 走 OneBot `POST /get_group_list` 且如实回报错误，零轮询、零消息正文）。
+  - 在 `appendSocialV2Message` 之前计算 `atSelf` / `quoteSelf` / `atOthers` 并随 `wakeKeywords` 透传至 `publishSuperagentEvent`（保留 OSS 既有第 13 参数 `sourceAccountId`，`mentionMeta` 置为可选第 14 参数）。
+- **归一化实体、帮助指南与插件市场统一**：
+  - `plugins/contract/ui.js` 升级为正式《引导、帮助与契约》（含人类指引与可复制 AI 提示词，移除重复设置面板）。
+  - `plugins/gate` 新增「统一意识 · 主控口径与跨通道承诺」卡片，并与 `bridgeSwitch` 解耦。
+  - `plugins/marketplace` 统一接管已安装、未安装、`local_only` 与更新统计/筛选视图。
+
 ## v0.4.3 (2026-12-24)
 稳定性收口与通用软件桥（Entity-First v0.1）版本：修净 `v0.4.2` 独立复测全部 6 项问题、统一 `W143-A` 名单判据，并落地零 `qq-bridge` 依赖的通用软件桥纯核心与 `gate` 只读资源发现面板。
 

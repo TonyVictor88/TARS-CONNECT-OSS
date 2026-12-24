@@ -42,7 +42,13 @@ function fixture(t) {
     assert.ok(!fs.readdirSync(path.dirname(zip)).some(f => f.startsWith('pack-')));
     const entries = readZipEntries(fs.readFileSync(zip), { maxBytes: 8e6, maxEntries: 200, maxUnzipped: 12e6 });
     const members = entries.filter(e => !e.isDirectory);
-    assert.deepEqual(members.map(e => e.name).sort(), [...files].sort());
+    assert.deepEqual(members.map(e => e.name).sort(), [...files, 'official-hashes.json'].sort());
+    const baselineEntry = members.find(e => e.name === 'official-hashes.json');
+    const baseline = JSON.parse(baselineEntry.data.toString('utf8'));
+    assert.equal(baseline.schema, 'tars-official-hashes-v1');
+    assert.equal(baseline.variant, 'full');
+    assert.equal(manifest.officialBaselineFile, 'official-hashes.json');
+    assert.ok(baseline.files['package.json']);
     for (const { name, data } of members) assert.ok(!data.includes('PRIVATE_FIXTURE'), name);
     return manifest.sha256;
   };

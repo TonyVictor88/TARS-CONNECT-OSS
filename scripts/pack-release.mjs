@@ -8,7 +8,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { readZipEntries } from '../server/plugins/zip.ts';
-import { sha256File, PROTECTED_PATHS } from './updater.mjs';
+import { sha256File, PROTECTED_PATHS, isProtectedRelPath } from './updater.mjs';
+import crypto from 'node:crypto';
+
+function normalizedBlobHash(buf, relName) {
+  const textExt = /\.(?:mjs|cjs|js|ts|json|md|css|html|ps1|bat|yml|yaml|txt)$/i.test(relName);
+  const payload = textExt ? Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8') : buf;
+  return crypto.createHash('sha256').update(payload).digest('hex');
+}
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const args = process.argv.slice(2);
@@ -96,6 +103,26 @@ if (isCore && members.some((m) => m.startsWith('qq-bridge/'))) {
   throw new Error('core 发行包不允许包含 qq-bridge/ 文件');
 }
 
+const variant = isCore
+  ? (isPortable ? 'core-portable' : 'core')
+  : (isPortable ? 'full-portable' : 'full');
+const officialFiles = {};
+for (const rel of members) {
+  if (isProtectedRelPath(rel)) continue;
+  const blob = execFileSync('git', ['--literal-pathspecs', 'show', `${commit}:${rel}`], {
+    cwd: ROOT,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  officialFiles[rel] = normalizedBlobHash(blob, rel);
+}
+const officialHashesPayload = JSON.stringify({
+  schema: 'tars-official-hashes-v1',
+  version,
+  variant,
+  commit,
+  files: officialFiles,
+}, null, 2) + '\n';
+
 const relDir = path.join(ROOT, 'release');
 fs.mkdirSync(relDir, { recursive: true });
 const fileName = isCore
@@ -109,26 +136,35 @@ const staging = fs.mkdtempSync(path.join(relDir, 'pack-'));
 try {
   const tmp = path.join(staging, fileName);
   git('archive', '--format=zip', '--output=' + tmp, commit, '--', ...members);
+  const hashFile = path.join(staging, 'official-hashes.json');
+  fs.writeFileSync(hashFile, officialHashesPayload, 'utf8');
+  const commitIso = git('show', '-s', '--format=%cI', commit).trim();
+  const q = (s) => s.replace(/'/g, "''");
+  const psLines = [
+    'Add-Type -AssemblyName System.IO.Compression',
+    'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+    `$stamp = [System.DateTimeOffset]::Parse('${q(commitIso)}')`,
+    `$zip = [System.IO.Compression.ZipFile]::Open('${q(tmp)}', [System.IO.Compression.ZipArchiveMode]::Update)`,
+    'try {',
+    "  $oldHash = $zip.GetEntry('official-hashes.json'); if ($oldHash) { $oldHash.Delete() }",
+    "  $hEntry = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, '" + q(hashFile) + "', 'official-hashes.json', [System.IO.Compression.CompressionLevel]::Optimal)",
+    '  $hEntry.LastWriteTime = $stamp',
+  ];
   if (isPortable) {
-    const extDir = path.join(staging, 'ext');
-    fs.mkdirSync(extDir, { recursive: true });
-    execFileSync('powershell', [
-      '-NoProfile', '-Command',
-      `Expand-Archive -LiteralPath '${tmp.replace(/'/g, "''")}' -DestinationPath '${extDir.replace(/'/g, "''")}' -Force`,
-    ], { stdio: 'inherit' });
-    const nodeDstDir = path.join(extDir, 'runtime', 'node');
-    fs.mkdirSync(nodeDstDir, { recursive: true });
-    fs.copyFileSync(nodeBinPath, path.join(nodeDstDir, path.basename(nodeBinPath)));
-    fs.unlinkSync(tmp);
-    execFileSync('powershell', [
-      '-NoProfile', '-Command',
-      `Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath '${extDir.replace(/'/g, "''")}' | ForEach-Object { $_.FullName }) -DestinationPath '${tmp.replace(/'/g, "''")}' -Force`,
-    ], { stdio: 'inherit' });
-  } else {
+    const nodeEntry = `runtime/node/${path.basename(nodeBinPath)}`;
+    psLines.push(
+      `  $oldNode = $zip.GetEntry('${q(nodeEntry)}'); if ($oldNode) { $oldNode.Delete() }`,
+      `  $nEntry = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, '${q(nodeBinPath)}', '${q(nodeEntry)}', [System.IO.Compression.CompressionLevel]::Optimal)`,
+      '  $nEntry.LastWriteTime = $stamp',
+    );
+  }
+  psLines.push('} finally { $zip.Dispose() }');
+  execFileSync('powershell', ['-NoProfile', '-Command', psLines.join('; ')], { stdio: 'inherit' });
+  if (!isPortable) {
     const entries = readZipEntries(fs.readFileSync(tmp), {
       maxEntries: 16000, maxBytes: 128 * 1024 * 1024, maxUnzipped: 256 * 1024 * 1024,
     });
-    const expected = new Set(members);
+    const expected = new Set([...members, 'official-hashes.json']);
     for (const entry of entries) {
       if (!entry.isDirectory && !expected.delete(entry.name)) throw new Error('未批准的发行成员：' + entry.name);
     }
@@ -144,6 +180,7 @@ const sizeBytes = fs.statSync(zipPath).size;
 const manifest = {
   schema: 'tars-oss-manifest-v1',
   flavor,
+  variant,
   ...(isPortable ? { portable: true, bundledNode: path.basename(nodeBinPath), nodeVersion: process.version } : {}),
   version,
   commit,
@@ -151,6 +188,7 @@ const manifest = {
   file: fileName,
   sizeBytes,
   sha256,
+  officialBaselineFile: 'official-hashes.json',
   createdAt: new Date().toISOString(),
   protectedPaths: [...PROTECTED_PATHS],
 };

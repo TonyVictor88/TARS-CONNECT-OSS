@@ -137,7 +137,16 @@ export function detectInstallVariant(targetDir = process.cwd()) {
       const explicit = String(pkg?.tarsVariant || '').trim().toLowerCase();
       if (explicit && Object.prototype.hasOwnProperty.call(VARIANT_SPECS, explicit)) return explicit;
     }
-  } catch { /* fall through to filesystem layout detection */ }
+  } catch { /* fall through */ }
+  for (const rel of [OFFICIAL_HASHES_REL, 'official-hashes.json']) {
+    try {
+      const p = path.join(targetDir, rel);
+      if (!fs.existsSync(p)) continue;
+      const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+      const v = String(raw?.variant || '').trim().toLowerCase();
+      if (v && Object.prototype.hasOwnProperty.call(VARIANT_SPECS, v)) return v;
+    } catch { /* ignore */ }
+  }
   const hasPortableNode = fs.existsSync(path.join(targetDir, 'runtime', 'node', 'node.exe'));
   const hasBridge = fs.existsSync(path.join(targetDir, 'qq-bridge'));
   if (hasBridge && hasPortableNode) return 'full-portable';
@@ -363,15 +372,15 @@ export function normalizedFileHash(filePath) {
 const OFFICIAL_HASHES_REL = 'runtime/official-hashes.json';
 
 export function loadOfficialHashes(targetDir) {
-  try {
-    const p = path.join(targetDir, OFFICIAL_HASHES_REL);
-    if (!fs.existsSync(p)) return null;
-    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
-    if (!raw || typeof raw !== 'object' || !raw.files || typeof raw.files !== 'object') return null;
-    return raw.files;
-  } catch {
-    return null;
+  for (const rel of [OFFICIAL_HASHES_REL, 'official-hashes.json']) {
+    try {
+      const p = path.join(targetDir, rel);
+      if (!fs.existsSync(p)) continue;
+      const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (raw && typeof raw === 'object' && raw.files && typeof raw.files === 'object') return raw.files;
+    } catch { /* try next baseline location */ }
   }
+  return null;
 }
 
 export function saveOfficialHashes(targetDir, version, variant, filesMap) {

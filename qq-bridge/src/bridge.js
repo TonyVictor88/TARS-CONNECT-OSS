@@ -3388,12 +3388,13 @@ function loadConfig() {
       const s = String(v ?? '').trim();
       return /^([01]\d|2[0-3]):[0-5]\d$/.test(s) ? s : fallback;
     };
+    const defaultOwnerKey = /^\d+$/.test(String(cfg.ownerQQ ?? '').trim()) ? `private:${String(cfg.ownerQQ).trim()}` : '';
     const key = String(input.targetKey ?? '').trim();
     cfg.socialV2.plan = {
       enabled: input.enabled === true,
       planAt: hhmm(input.planAt, '09:30'),
       reviewAt: hhmm(input.reviewAt, '22:30'),
-      targetKey: /^(?:private|group):\d+$/.test(key) ? key : 'private:100000000'
+      targetKey: /^(?:private|group):\d+$/.test(key) ? key : defaultOwnerKey
     };
   }
 
@@ -3875,6 +3876,8 @@ async function publishSuperagentEvent(roomKey, msg) {
     event: 'message',
     room_key: String(roomKey),
     seq: Number(msg?.seq) || 0,
+    ...(typeof msg?.atOthers === 'boolean' ? { atOthers: msg.atOthers } : {}),
+    ...(Array.isArray(msg?.wakeKeywords) && msg.wakeKeywords.length ? { wakeKeywords: msg.wakeKeywords } : {}),
     message: {
       seq: Number(msg?.seq) || 0,
       message_id: msg?.messageId ?? null,
@@ -3882,6 +3885,9 @@ async function publishSuperagentEvent(roomKey, msg) {
       user_id: msg?.userId ?? null,
       text: redactSensitiveText(String(msg?.plain ?? msg?.text ?? '')).slice(0, textCap),
       is_owner: msg?.isOwner === true,
+      ...(typeof msg?.atSelf === 'boolean' ? { atSelf: msg.atSelf } : {}),
+      ...(typeof msg?.quoteSelf === 'boolean' ? { quoteSelf: msg.quoteSelf } : {}),
+      ...(typeof msg?.atOthers === 'boolean' ? { atOthers: msg.atOthers } : {}),
       has_media: msg?.hasMedia === true,
       media_kind: Array.isArray(msg?.media) && msg.media.length ? String(msg.media[0]?.kind ?? '') : '',
       // W170-A：入站它本来就带 forwardIds（segments 解析产物）时必须原样透传，别先清成 [] 再指望富化补回。
@@ -18062,8 +18068,9 @@ async function main() {
   //   ② id / state / op 走白名单校验，title / note 做长度与穿越标记校验；
   //   ③ 写盘一律「临时文件 + rename」，半截 JSON 不会被下一次读到。
   const PLAN_STATES = ['todo', 'doing', 'done', 'dropped'];
+  const defaultOwnerTargetKey = () => (/^\d+$/.test(String(cfg.ownerQQ ?? '').trim()) ? `private:${String(cfg.ownerQQ).trim()}` : '');
   // loadConfig 已经归一化过（enabled 布尔 + HH:MM + targetKey），这里只兜"配置被整体替换"的情况。
-  const planCfg = () => cfg.socialV2?.plan ?? { enabled: false, planAt: '09:30', reviewAt: '22:30', targetKey: 'private:100000000' };
+  const planCfg = () => cfg.socialV2?.plan ?? { enabled: false, planAt: '09:30', reviewAt: '22:30', targetKey: defaultOwnerTargetKey() };
   const PLAN_ID_RE = /^p-[0-9a-z]{8}$/;
   const PLAN_TITLE_MAX = 200;
   const PLAN_NOTE_MAX = 4000;
@@ -18085,12 +18092,12 @@ async function main() {
   const planDailyPath = (date = planLocalDate()) => path.join(planRootDir(), 'daily', `${date}.md`);
 
   // VIVIAN 三件套：任务板/闹钟/笔记本。数据在 <sessionCwd>/vivian-self/，与 plan/ 完全分库。
-  // 闹钟兜底投递会话沿用计划槽的 targetKey（默认主人私聊 private:100000000）。
+  // 闹钟兜底投递会话沿用计划槽的 targetKey（未配时从 cfg.ownerQQ 动态推导）。
   const vivianSelf = createVivianSelf({
     wsRoot: cfg.sessionCwd || path.join(ROOT, 'ws'),
     log,
     deliverPrompt,
-    fallbackKey: planCfg().targetKey || 'private:100000000'
+    fallbackKey: planCfg().targetKey || defaultOwnerTargetKey()
   });
 
   function planReadTasks() {
@@ -20309,6 +20316,12 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             dshMuxReady: dshMuxReady && !api.muxQueueStats().overloaded,
             queues: { prompts: promptScheduler.snapshot(), mux: api.muxQueueStats() },
             ownerQQ: cfg.ownerQQ ?? null,
+            botQQ: (typeof selfUserId === 'string' && selfUserId) ? selfUserId : null,
+            botName: ((typeof selfDisplayName === 'string' && selfDisplayName) ? selfDisplayName : ((selfNickname && selfNickname !== 'deepseek') ? selfNickname : null)) || rs.role || null,
+            wakeKeywords: [...new Set([
+              ...(Array.isArray(cfg.socialV2?.wake?.recommendedKeywords) ? cfg.socialV2.wake.recommendedKeywords : []),
+              ...((typeof selfDisplayName === 'string' && selfDisplayName) ? [selfDisplayName] : []),
+            ].map((w) => String(w ?? '').trim()).filter((w) => w && w.length <= 24))].slice(0, 16),
             allowGroups: cfg.allow?.groups ?? [],
             allowPrivate: cfg.allow?.private ?? [],
             socialV2Paused: socialV2.paused,
@@ -20316,6 +20329,73 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             // 属于管理侧观测，不该进 QQ 会话里那个受限的智能体视图。
             snowluma: snowlumaHealthSnapshot(),
             activity: readActivityTail(100)
+          });
+          return;
+        }
+        // 只读、仅元数据的新资源发现待审列表（拒绝任何 agent token / x-agent-call，绝不返回消息正文）。
+        if (req.method === 'GET' && url.pathname === '/api/discovery/pending') {
+          if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+            sendJson({ ok: false, error: 'forbidden_for_agent' }, 403);
+            return;
+          }
+          const rsDisc = readRoleState();
+          const allowG = Array.isArray(cfg.allow?.groups) ? cfg.allow.groups.map(String) : [];
+          const allowP = Array.isArray(cfg.allow?.private) ? cfg.allow.private.map(String) : [];
+          const pendingGroups = [];
+          const pendingPrivates = [];
+          const scan = url.searchParams.get('scan') === '1';
+          if (scan) {
+            const httpUrl = String(cfg.snowluma?.httpUrl || '').trim().replace(/\/+$/, '');
+            if (!httpUrl) {
+              sendJson({ ok: false, error: 'onebot_http_url_unconfigured' }, 200);
+              return;
+            }
+            try {
+              const gRes = await fetch(`${httpUrl}/get_group_list`, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  ...(cfg.snowluma?.accessToken ? { authorization: `Bearer ${cfg.snowluma.accessToken}` } : {}),
+                },
+                body: '{}',
+                signal: AbortSignal.timeout(4000),
+              });
+              if (!gRes.ok) {
+                sendJson({ ok: false, error: `onebot_http_${gRes.status}` }, 200);
+                return;
+              }
+              const payload = await gRes.json();
+              const rawList = Array.isArray(payload) ? payload : (Array.isArray(payload?.data) ? payload.data : null);
+              if (!rawList) {
+                sendJson({ ok: false, error: 'onebot_invalid_shape' }, 200);
+                return;
+              }
+              const allowSet = new Set(allowG);
+              const denySet = new Set(Array.isArray(cfg.deny?.groups) ? cfg.deny.groups.map(String) : []);
+              for (const g of rawList) {
+                const gid = String(g?.group_id ?? '').trim();
+                if (!/^\d+$/.test(gid) || allowSet.has(gid) || denySet.has(gid)) continue;
+                pendingGroups.push({
+                  groupId: gid,
+                  groupName: String(g?.group_name ?? '').slice(0, 64),
+                  status: 'pending',
+                });
+              }
+            } catch (err) {
+              log(`[discovery] get_group_list degraded: ${err?.message ?? err}`);
+              sendJson({ ok: false, error: 'onebot_unreachable' }, 200);
+              return;
+            }
+          }
+          sendJson({
+            ok: true,
+            membershipApi: 'available',
+            dshReady,
+            roleMode: rsDisc.mode ?? 'active',
+            allowGroupsCount: allowG.length,
+            allowPrivateCount: allowP.length,
+            pending: pendingGroups,
+            pendingPrivates,
           });
           return;
         }
@@ -41389,7 +41469,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     return lines.join('\n');
   }
 
-  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], link = null, forwardPreview = '', sourceAccountId = '') {
+  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], link = null, forwardPreview = '', sourceAccountId = '', mentionMeta = null) {
     const st = getSocialV2State(key);
     if (alreadyReceivedV2(st, messageId, sourceAccountId)) return false;
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
@@ -41479,6 +41559,11 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       tail: cardLink ? cardText(plainContent ?? textContent) : truncateTextTail(String(plainContent ?? textContent), 200),
       ...(cardLink ? { link: cardLink } : {}),
       quoteTargetIsSelf: !!quoteTargetIsSelf,
+      ...(mentionMeta && typeof mentionMeta === 'object' ? {
+        atSelf: mentionMeta.atSelf === true,
+        quoteSelf: mentionMeta.quoteSelf === true,
+        atOthers: mentionMeta.atOthers === true,
+      } : {}),
       isOwner: !!isOwner,
       ownerLabel: isOwner ? `管理员（ownerQQ ${cfg.ownerQQ ?? ''}）` : '',
       isSelf: false,
@@ -41531,7 +41616,28 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     }
     maybeCompressDiaryV2(key, st);
     saveSocialV2State();
-    void publishSuperagentEvent(key, msg).catch((err) =>
+    const wakeKeywords = (() => {
+      const seen = new Set();
+      const out = [];
+      const raw = [
+        ...(Array.isArray(st?.wakeConfig?.triggers?.keywords) ? st.wakeConfig.triggers.keywords : []),
+        ...(Array.isArray(cfg.socialV2?.wake?.recommendedKeywords) ? cfg.socialV2.wake.recommendedKeywords : []),
+        ...((typeof selfDisplayName === 'string' && selfDisplayName) ? [selfDisplayName] : []),
+        ...((typeof selfNickname === 'string' && selfNickname && selfNickname !== 'deepseek') ? [selfNickname] : []),
+      ];
+      for (const item of raw) {
+        const w = String(item ?? '').trim();
+        if (!w || w.length > 24) continue;
+        const low = w.toLowerCase();
+        if (seen.has(low)) continue;
+        seen.add(low);
+        out.push(w);
+        if (out.length >= 16) break;
+      }
+      return out;
+    })();
+    const publishMsg = wakeKeywords.length > 0 ? { ...msg, wakeKeywords } : msg;
+    void publishSuperagentEvent(key, publishMsg).catch((err) =>
       console.warn('[spine] superagent publish degraded:', err?.message ?? err));
     return true;
   }
@@ -44539,16 +44645,24 @@ if (!lines.length) return '';
           || !isSessionAllowedInCurrentMode(key)) return;
       // 进线前先快照是否处于服务端收尾观察窗口（appendSocialV2Message 会清掉旧观察窗口）
       const preSleepObsActive = isInPreSleepObservationV2(getSocialV2State(key));
+      const atSegsV2 = Array.isArray(event?.message)
+        ? event.message.filter((seg) => seg?.type === 'at' && String(seg?.data?.qq ?? '') !== '' && String(seg?.data?.qq ?? '') !== 'all')
+        : [];
+      const atSelfV2 = atSegsV2.some((seg) => String(seg?.data?.qq) === String(event?.self_id ?? ''));
+      const atOthersV2 = !atSelfV2 && !quoteTargetIsSelf && atSegsV2.length > 0;
       if (!appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner,
         event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null,
-        extractForwardIds(event.message ?? []), linkCard, forwardPreview, String(event.self_id ?? ''))) return;
+        extractForwardIds(event.message ?? []), linkCard, forwardPreview, String(event.self_id ?? ''), {
+          atSelf: atSelfV2,
+          quoteSelf: !!quoteTargetIsSelf,
+          atOthers: atOthersV2,
+        })) return;
       // W96：入站判定处也留一次（与 append 内的记录幂等，只推进主人时间戳）。
       if (isPresenceBusEnabled()) recordOwnerPresence(socialV2.ownerPresence, { key, at: Date.now(), isOwner, kind: 'message' });
       // 情绪滚动条：所有会话（private:* / group:*）的互动都推动情绪。
       // 这里只做「记账」，不改任何收发行为；内部全 try/catch，失败只落一行日志。
       // 判定与唤醒触发共用同一套语义：at 段指向自己 / 引用了自己 / 明确在问 AI。
       {
-        const atSelfV2 = Array.isArray(event?.message) && event.message.some((seg) => seg?.type === 'at' && String(seg?.data?.qq) === String(event?.self_id ?? ''));
         const nameCallV2 = !!selfNickname && String(plainContent ?? '').toLowerCase().includes(String(selfNickname).toLowerCase());
         // W96：群→主单向动态环只记群聊；私聊/console 一律由模块拒绝，绝不反向泄露。
         if (String(key).startsWith('group:')) {

@@ -8,6 +8,7 @@ import {
   checkLatestRelease,
   classifyAutoUpdatePreflight,
   detectInstallVariant,
+  loadOfficialHashes,
   normalizedFileHash,
   saveOfficialHashes,
 } from '../scripts/updater.mjs';
@@ -159,4 +160,34 @@ test('MAIN43-04..06: gate static contracts enforce atomic persist, error validat
   assert.ok(idxSrc.includes('dsh_invalid_json'), 'corrupt JSON from DSH must not appear as online empty state');
   assert.ok(idxSrc.includes('dsh_business_error'), 'DSH ok:false must not appear as online empty state');
   assert.ok(uiSrc.includes("chosenAud = audSelect.value === 'public_groups' ? '仅公开群' : '全部外部通道'"), 'UI feedback must reflect selected audience');
+});
+
+test('v0.4.4: updater reads root official-hashes.json fallback for baseline and variant', () => {
+  const dir = makeTempDir('tars-root-base-');
+  try {
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ version: '0.4.4' }));
+    fs.writeFileSync(path.join(dir, 'official-hashes.json'), JSON.stringify({
+      schema: 'tars-official-hashes-v1',
+      version: '0.4.4',
+      variant: 'full-portable',
+      files: { 'ui/app.js': 'deadbeef' },
+    }));
+    assert.equal(detectInstallVariant(dir), 'full-portable');
+    assert.deepEqual(loadOfficialHashes(dir), { 'ui/app.js': 'deadbeef' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v0.4.4: OSS qq-bridge exposes discovery/pending and dynamic mention/wake metadata without 100000000 hardcode', () => {
+  const bridgeSrc = readFileSync(new URL('../qq-bridge/src/bridge.js', import.meta.url), 'utf8');
+  assert.equal(bridgeSrc.includes("'private:100000000'"), false, 'must not hardcode private:100000000 fallback');
+  assert.ok(bridgeSrc.includes("url.pathname === '/api/discovery/pending'"), 'must expose /api/discovery/pending');
+  assert.ok(bridgeSrc.includes('/get_group_list'), 'discovery scan must use OneBot POST /get_group_list');
+  assert.ok(bridgeSrc.includes("membershipApi: 'available'"), 'discovery must advertise membershipApi');
+  assert.ok(bridgeSrc.includes('botQQ:'), 'status must include dynamic botQQ');
+  assert.ok(bridgeSrc.includes('wakeKeywords'), 'status/superagent events must forward dynamic wakeKeywords');
+  assert.ok(bridgeSrc.includes('atSelf: atSelfV2'), 'inbound metadata must compute atSelf');
+  assert.ok(bridgeSrc.includes('quoteSelf: !!quoteTargetIsSelf'), 'inbound metadata must compute quoteSelf');
+  assert.ok(bridgeSrc.includes('atOthers: atOthersV2'), 'inbound metadata must compute atOthers');
 });
