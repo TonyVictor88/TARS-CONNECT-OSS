@@ -1250,7 +1250,7 @@ const PHONE_MODE_BLOCKED_TOOLS = [
   'qq_get_unread_messages', 'qq_get_message_detail', 'qq_get_message_images', 'qq_tag_image',
   'qq_get_forward_msg', 'qq_send_forward', 'qq_get_recent_messages', 'qq_get_my_recent_messages',
   'qq_mark_read', 'qq_wait_for_messages',
-  'qq_get_group_members', 'qq_get_active_members', 'qq_list_groups',
+  'qq_get_group_members', 'qq_get_active_members', 'qq_list_groups', 'qq_list_unlisted_groups',
   'qq_send_voice', 'qq_list_voices',
   'qq_image', 'qq_get_self_image',
   'qq_send_sticker', 'qq_list_stickers', 'qq_get_sticker_image', 'qq_collect_sticker', 'qq_delete_sticker',
@@ -1378,6 +1378,7 @@ const CATALOG_SUMMARIES = {
   vivian_skill_delete: '主人删除一条软技能',
   // 消息读写
   qq_list_groups: '列出机器人所在的白名单 QQ 群（只读）：群号、群名。主脑可读；群/私聊子代理由工具白名单隔离。',
+  qq_list_unlisted_groups: '列出机器人已加入但未进白名单（且不在黑名单）的 QQ 群元数据（仅群号和群名，无消息正文），主人私聊说拉进新群时立即查询并提示 /allow <群号>。',
   qq_get_group_history: '取群的最近消息历史（群子代理需本群 token；主脑可传主人私聊 token 跨允许群只读）',
   qq_get_group_members: '列群成员拿 QQ 号（要 @ 某人时用）',
   qq_get_prompt: '看当前提示词/角色/唤醒配置',
@@ -1742,6 +1743,27 @@ server.tool(
       const list = (Array.isArray(data) ? data : (data?.data ?? []))
           .filter((g) => isAllowed(a.allowGroups, a.denyGroups, g.group_id, a.allowAllWhenEmpty))
           .map((g) => ({ group_id: g.group_id, group_name: g.group_name }));
+      return { content: [{ type: 'text', text: serializeModelData(list) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `查询失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_list_unlisted_groups',
+  '列出机器人已加入但尚未进白名单（且不在黑名单）的 QQ 群元数据（只读：仅群号和群名，不含任何消息正文）。主人私聊说“我把你拉进新群了”时用于立刻发现新群，然后请主人发送 /allow <群号> 放行。',
+  {},
+  async () => {
+    try {
+      const a = getAccess();
+      const data = await onebot('get_group_list');
+      const list = (Array.isArray(data) ? data : (data?.data ?? []))
+          .filter((g) => {
+            const gid = String(g.group_id);
+            return !a.denyGroups.includes(gid) && !isAllowed(a.allowGroups, a.denyGroups, gid, a.allowAllWhenEmpty);
+          })
+          .map((g) => ({ group_id: String(g.group_id), group_name: String(g.group_name || ''), status: 'joined_not_allowed' }));
       return { content: [{ type: 'text', text: serializeModelData(list) }] };
     } catch (error) {
       return { content: [{ type: 'text', text: `查询失败：${error?.message ?? error}` }], isError: true };

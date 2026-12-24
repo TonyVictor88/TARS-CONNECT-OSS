@@ -400,31 +400,58 @@ export default {
 
     async function probeBridgeDiscoveryMeta(): Promise<{
       bridgeOnline: boolean;
+      dshReady: boolean | null;
+      roleMode: string | null;
+      liveAllowGroupsCount: number | null;
       membershipApi: 'available' | 'unavailable';
       reason: string;
     }> {
       try {
-        const res = await fetch('http://127.0.0.1:3100/api/socialV2/status', {
-          signal: AbortSignal.timeout(1200),
+        const res = await fetch('http://127.0.0.1:3100/api/status', {
+          signal: AbortSignal.timeout(1500),
         });
-        if (!res.ok) return { bridgeOnline: false, membershipApi: 'unavailable', reason: 'bridge_status_error' };
-        // Current qq-bridge does not expose a read-only membership-diff API; report honestly rather than claiming 0 new groups.
-        return { bridgeOnline: true, membershipApi: 'unavailable', reason: 'membership_endpoint_absent' };
+        if (!res.ok) {
+          return { bridgeOnline: false, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'unavailable', reason: `bridge_http_${res.status}` };
+        }
+        const st = (await res.json()) as {
+          dshReady?: unknown;
+          roleMode?: unknown;
+          allowGroups?: unknown;
+        };
+        return {
+          bridgeOnline: true,
+          dshReady: typeof st.dshReady === 'boolean' ? st.dshReady : null,
+          roleMode: typeof st.roleMode === 'string' ? st.roleMode : null,
+          liveAllowGroupsCount: Array.isArray(st.allowGroups) ? st.allowGroups.length : null,
+          // Current qq-bridge REST API does not expose a membership-diff list; owner can check via qq_list_unlisted_groups or enroll via /allow <群号>.
+          membershipApi: 'unavailable',
+          reason: 'membership_endpoint_absent',
+        };
       } catch {
-        return { bridgeOnline: false, membershipApi: 'unavailable', reason: 'bridge_unreachable' };
+        return { bridgeOnline: false, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'unavailable', reason: 'bridge_unreachable' };
       }
     }
 
-    function buildDiscoverySnapshot(probe?: { bridgeOnline: boolean; membershipApi: 'available' | 'unavailable'; reason: string }) {
+    function buildDiscoverySnapshot(probe?: {
+      bridgeOnline: boolean;
+      dshReady?: boolean | null;
+      roleMode?: string | null;
+      liveAllowGroupsCount?: number | null;
+      membershipApi: 'available' | 'unavailable';
+      reason: string;
+    }) {
       const policy = readPolicyMeta();
       return {
         ok: true,
         policy,
         bridgeOnline: probe ? probe.bridgeOnline : null,
+        dshReady: probe?.dshReady ?? null,
+        roleMode: probe?.roleMode ?? null,
+        liveAllowGroupsCount: probe?.liveAllowGroupsCount ?? null,
         membershipApi: probe ? probe.membershipApi : 'unknown',
         reason: probe ? probe.reason : 'not_checked',
         pending: discovery.listPending(),
-        boundaryNote: '未授权资源仅存元数据（正文绝不进模型）；同桌面具备键鼠控制权时，扩大授权请由本人在独立管理端或配置完成。',
+        boundaryNote: '未授权资源仅存元数据（正文绝不进模型）；主人私聊发 /allow <群号> 可即时热生效，或由独立管理端/配置完成。',
       };
     }
 
