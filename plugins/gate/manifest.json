@@ -94,6 +94,21 @@
       "method": "POST",
       "path": "/api/gate/discovery/reject",
       "readOnly": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/gate/executive",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/gate/executive",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/gate/commitments",
+      "readOnly": false
     }
   ],
   "actions": [
@@ -224,6 +239,28 @@
       "path": "/api/gate/discovery/reject",
       "method": "POST",
       "style": "warn",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "executive-update",
+      "family": "safety-supervisor",
+      "label": "更新主控口径",
+      "path": "/api/gate/executive",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "commitment-update",
+      "family": "safety-supervisor",
+      "label": "更新跨通道承诺",
+      "path": "/api/gate/commitments",
+      "method": "POST",
+      "style": "ghost",
       "enableWhen": "always",
       "multi": "single",
       "body": {}

@@ -705,10 +705,12 @@ export default {
     rightCol.style.gap = '16px';
     rightCol.style.minWidth = '0';
     const sbOverview = makeSafetyBlock(ui, '安全态势与四态熔断控制');
+    const sbExecutive = makeSafetyBlock(ui, '统一意识 · 主控口径与跨通道承诺');
     const sbDiscovery = makeSafetyBlock(ui, '通用软件桥 · 资源发现（仅元数据）');
     const sbEvents = makeSafetyBlock(ui, '实时监管事件流');
     const sbProposals = makeSafetyBlock(ui, '记忆检疫与联网纠错提案');
     rightCol.appendChild(sbOverview.block);
+    rightCol.appendChild(sbExecutive.block);
     rightCol.appendChild(sbDiscovery.block);
     rightCol.appendChild(sbEvents.block);
     rightCol.appendChild(sbProposals.block);
@@ -723,7 +725,7 @@ export default {
       actionHost.style.maxWidth = '100%';
       sbOverview.head.appendChild(actionHost);
       ctx.actions.render(actionHost, { family: 'safety-supervisor', selection: [] });
-      const hiddenLabels = new Set(['应用闸位', '审计上报', '提案裁决', '快照回滚', '检查新增资源', '暂缓拒绝资源']);
+      const hiddenLabels = new Set(['应用闸位', '审计上报', '提案裁决', '快照回滚', '检查新增资源', '暂缓拒绝资源', '更新主控口径', '更新跨通道承诺']);
       Array.from(actionHost.children).forEach((btn) => {
         if (hiddenLabels.has(String(btn.textContent || '').trim())) {
           btn.style.display = 'none';
@@ -814,6 +816,225 @@ export default {
         sbDiscovery.body.appendChild(bNote);
       }
     };
+
+    const paintExecutive = (snap, noteText) => {
+      sbExecutive.body.replaceChildren();
+      const online = Boolean(snap && snap.online);
+      const ex = online && snap.directive ? snap.directive : null;
+      const statusText = !online
+        ? '主脑 DSH 未连接（纯核心模式或服务重启中；连接后可在此下发跨通道统一口径）'
+        : ex
+          ? `当前主控口径 rev=${ex.revision} · 范围=${ex.audience === 'public_groups' ? '仅公开群' : '全部外部通道'}`
+          : '当前未设置主控口径（所有通道按默认自由互动）';
+      sbExecutive.body.appendChild(ui.el('div', 'block-sub', statusText));
+
+      const stanceInput = ui.el('input', 'tool-input');
+      stanceInput.type = 'text';
+      stanceInput.placeholder = '统一方向 / 立场（如：今天统一口径下周发布）';
+      stanceInput.value = ex && ex.stance ? String(ex.stance) : '';
+      stanceInput.style.width = '100%';
+      stanceInput.style.marginTop = '6px';
+      stanceInput.disabled = !online;
+      sbExecutive.body.appendChild(stanceInput);
+
+      const ruleInput = ui.el('input', 'tool-input');
+      ruleInput.type = 'text';
+      ruleInput.placeholder = '跨通道禁区，逗号分隔（如：不要剧透定价, 别提内测密码）';
+      ruleInput.value = ex && Array.isArray(ex.doNotSay) ? ex.doNotSay.join(', ') : '';
+      ruleInput.style.width = '100%';
+      ruleInput.style.marginTop = '6px';
+      ruleInput.disabled = !online;
+      sbExecutive.body.appendChild(ruleInput);
+
+      const exBtnRow = ui.el('div', 'tlx-chip-row');
+      exBtnRow.style.display = 'flex';
+      exBtnRow.style.flexWrap = 'wrap';
+      exBtnRow.style.alignItems = 'center';
+      exBtnRow.style.gap = '6px';
+      exBtnRow.style.marginTop = '6px';
+
+      const audSelect = ui.el('select', 'tool-input');
+      const optAll = ui.el('option', '', '全部外部通道');
+      optAll.value = 'all_channels';
+      const optGrp = ui.el('option', '', '仅公开群');
+      optGrp.value = 'public_groups';
+      audSelect.appendChild(optAll);
+      audSelect.appendChild(optGrp);
+      audSelect.value = ex && ex.audience === 'public_groups' ? 'public_groups' : 'all_channels';
+      audSelect.disabled = !online;
+      exBtnRow.appendChild(audSelect);
+
+      const msgEl = ui.el('span', 'block-sub', noteText || '');
+
+      const reloadExec = async (okMsg) => {
+        try {
+          const fresh = await ctx.api.get('/api/gate/executive');
+          paintExecutive(fresh, okMsg);
+        } catch (err) {
+          msgEl.textContent = `刷新失败：${String((err && err.message) || err)}`;
+        }
+      };
+
+      const saveBtn = ui.el('button', 'tool-btn', '下发统一口径');
+      saveBtn.type = 'button';
+      saveBtn.disabled = !online;
+      saveBtn.addEventListener('click', async () => {
+        const rules = String(ruleInput.value || '')
+          .split(/[,，]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 5);
+        saveBtn.disabled = true;
+        msgEl.textContent = '正在下发...';
+        try {
+          const r = await postWithWriteGate(ctx, {
+            pluginId: PLUGIN_ID,
+            family: 'safety-supervisor',
+            action: 'executive-update',
+            url: '/api/gate/executive',
+            body: {
+              stance: String(stanceInput.value || '').trim(),
+              doNotSay: rules,
+              audience: audSelect.value === 'public_groups' ? 'public_groups' : 'all_channels',
+            },
+            lockKey: 'gate-executive-save',
+          });
+          if (r && r.ok) {
+            await reloadExec('已下发，所有通道下一轮同步遵循');
+          } else {
+            msgEl.textContent = `下发失败：${String((r && r.error) || 'request_failed')}`;
+          }
+        } catch (err) {
+          msgEl.textContent = `下发失败：${String((err && err.message) || err)}`;
+        } finally {
+          saveBtn.disabled = !online;
+        }
+      });
+      exBtnRow.appendChild(saveBtn);
+
+      const clearBtn = ui.el('button', 'tool-btn', '清空');
+      clearBtn.type = 'button';
+      clearBtn.disabled = !online || !ex;
+      clearBtn.addEventListener('click', async () => {
+        clearBtn.disabled = true;
+        try {
+          const r = await postWithWriteGate(ctx, {
+            pluginId: PLUGIN_ID,
+            family: 'safety-supervisor',
+            action: 'executive-update',
+            url: '/api/gate/executive',
+            body: { clear: true },
+            lockKey: 'gate-executive-clear',
+          });
+          if (r && r.ok) await reloadExec('已清空统一口径');
+          else msgEl.textContent = `清空失败：${String((r && r.error) || 'request_failed')}`;
+        } catch (err) {
+          msgEl.textContent = `清空失败：${String((err && err.message) || err)}`;
+        } finally {
+          clearBtn.disabled = !online;
+        }
+      });
+      exBtnRow.appendChild(clearBtn);
+      exBtnRow.appendChild(msgEl);
+      sbExecutive.body.appendChild(exBtnRow);
+
+      const cmHeader = ui.el('div', 'block-sub', '跨通道承诺与进行中事项（私聊条目绝不泄入公开群）：');
+      cmHeader.style.marginTop = '10px';
+      sbExecutive.body.appendChild(cmHeader);
+
+      const cmAddRow = ui.el('div', 'tlx-chip-row');
+      cmAddRow.style.display = 'flex';
+      cmAddRow.style.gap = '6px';
+      cmAddRow.style.marginTop = '4px';
+      const cmInput = ui.el('input', 'tool-input');
+      cmInput.type = 'text';
+      cmInput.placeholder = '新增承诺/事项（如：晚点发群链接）';
+      cmInput.style.flex = '1 1 160px';
+      cmInput.disabled = !online;
+      const cmAud = ui.el('select', 'tool-input');
+      const cmPub = ui.el('option', '', '公开');
+      cmPub.value = 'public';
+      const cmPriv = ui.el('option', '', '仅私聊');
+      cmPriv.value = 'owner_private';
+      cmAud.appendChild(cmPub);
+      cmAud.appendChild(cmPriv);
+      cmAud.disabled = !online;
+      const cmAddBtn = ui.el('button', 'tool-btn', '记下');
+      cmAddBtn.type = 'button';
+      cmAddBtn.disabled = !online;
+      cmAddBtn.addEventListener('click', async () => {
+        const text = String(cmInput.value || '').trim();
+        if (!text) return;
+        cmAddBtn.disabled = true;
+        try {
+          const r = await postWithWriteGate(ctx, {
+            pluginId: PLUGIN_ID,
+            family: 'safety-supervisor',
+            action: 'commitment-update',
+            url: '/api/gate/commitments',
+            body: { action: 'add', text, audience: cmAud.value === 'public' ? 'public' : 'owner_private' },
+            lockKey: 'gate-commitment-add',
+          });
+          if (r && r.ok) await reloadExec('已记入跨通道承诺账本');
+          else msgEl.textContent = `记录失败：${String((r && r.error) || 'request_failed')}`;
+        } catch (err) {
+          msgEl.textContent = `记录失败：${String((err && err.message) || err)}`;
+        } finally {
+          cmAddBtn.disabled = !online;
+        }
+      });
+      cmAddRow.appendChild(cmInput);
+      cmAddRow.appendChild(cmAud);
+      cmAddRow.appendChild(cmAddBtn);
+      sbExecutive.body.appendChild(cmAddRow);
+
+      const cms = online && Array.isArray(snap.commitments) ? snap.commitments : [];
+      if (cms.length === 0) {
+        const empty = ui.el('div', 'block-sub', '暂无进行中承诺');
+        empty.style.marginTop = '6px';
+        sbExecutive.body.appendChild(empty);
+      } else {
+        for (const c of cms.slice(0, 8)) {
+          const cRow = ui.el('div', 'block-sub');
+          cRow.style.display = 'flex';
+          cRow.style.justifyContent = 'space-between';
+          cRow.style.alignItems = 'center';
+          cRow.style.gap = '8px';
+          cRow.style.marginTop = '4px';
+          const tag = c.audience === 'public' ? '公开' : c.audience === 'room' ? `房:${c.sourceRoomKey || ''}` : '私聊';
+          cRow.appendChild(ui.el('span', '', `[${tag}] ${String(c.text || '')}`));
+          const doneBtn = ui.el('button', 'tool-btn', '已完成');
+          doneBtn.type = 'button';
+          doneBtn.addEventListener('click', async () => {
+            doneBtn.disabled = true;
+            try {
+              const r = await postWithWriteGate(ctx, {
+                pluginId: PLUGIN_ID,
+                family: 'safety-supervisor',
+                action: 'commitment-update',
+                url: '/api/gate/commitments',
+                body: { action: 'done', id: String(c.id || '') },
+                lockKey: `gate-cm-done-${c.id || ''}`,
+              });
+              if (r && r.ok) await reloadExec('已标记完成');
+            } catch (err) {
+              msgEl.textContent = `操作失败：${String((err && err.message) || err)}`;
+            } finally {
+              doneBtn.disabled = false;
+            }
+          });
+          cRow.appendChild(doneBtn);
+          sbExecutive.body.appendChild(cRow);
+        }
+      }
+    };
+
+    try {
+      const execJson = await ctx.api.get('/api/gate/executive');
+      paintExecutive(execJson, '');
+    } catch (err) {
+      sbExecutive.body.appendChild(ui.el('div', 'block-sub', `统一意识加载失败：${String((err && err.message) || err)}`));
+    }
 
     try {
       const discResp = await fetch('/api/gate/discovery', { cache: 'no-store' });

@@ -23,7 +23,28 @@ const EXAMPLE_CHOICES = [
 /* 引导与设置文案：逐字取自仓库内 docs/plugin-onboarding.md（§零 一屏入口 / §一 文件结构 /
    §四 actions schema / §4.1 token 口径 / §六 开关边界），页面内一律用相对说法，不出现宿主机路径。 */
 
-/* ① 快速开始 · 一句话指令（§零 L18，去掉宿主机绝对路径） */
+/* ① 正式帮助中心：面向所有人类用户的零门槛上手指南（置顶展示） */
+const HUMAN_GUIDE_STEPS = [
+  '启动控制台：双击 start.bat（或 node server/index.ts）打开 http://127.0.0.1:3210；首次使用点顶部「首次启动向导」按 4 步填完即可。',
+  '无 QQ 也能聊：在「对话」页配置任意 OpenAI 兼容地址与模型（Lite 直连模式），自动接入 .tars-save 四层存档与记忆。',
+  '接入 QQ 桥（全自动发现）：新群/新私聊触发事件后会自动申请，管理员只需私聊发 /allow add <群号>（或 /allow add private <QQ号>）。QQ 桥是唯一准入真源，机器人昵称、QQ 号与唤醒词全部动态读取，无需改源码或填双份名单。',
+  '统一主意识（告别左右脑互搏）：在主人私聊/控制台说清方向，或在「安全与动作闸 → 统一意识」卡片下发主控口径、跨通道禁区（0ms 拦截外发）与跨通道承诺账本（私聊条目绝不泄露至公开群）。',
+  '全自动更新：点本页顶部「检查更新 → 一键全自动更新」。无冲突自动备份至 .rollback/ 并无感升级；如遇本地定制分叉/冲突会自动安全暂停并弹出可复制的脱敏 AI 提示词。',
+  '交流与反馈：技术交流 QQ 群 1141377556（部署答疑、插件开发、本地模型调优与体验反馈）。',
+];
+
+/* ① 面向所有 AI Agent 的一键复制协作契约 */
+const AI_GUIDE_PROMPT = [
+  '你正在协助操作 TARS-CONNECT 控制台与扩展生态，请严格遵守以下唯一真源与红线：',
+  '1. 【单一准入真源】群/私聊白名单只允许保存在接入桥 qq-bridge/config.json，严禁在下游宿主或插件再维护第二份列表；会话角色统一分为 master / group / external_private / task。',
+  '2. 【零硬编码环境】严禁写死群号、QQ 号、角色名/唤醒词正则；身份、名单、唤醒词与投递目标必须从运行时配置源（如 /api/status 或事件信封）动态读取，缺结构化事实宁可降级中性也不要用文本正则硬猜。',
+  '3. 【事件驱动禁轮询】资源发现、权限申请与状态同步优先使用原生事件触发器，默认不新增 setInterval 后台轮询。',
+  '4. 【归一化单一实体】通道统一投影为 owner_private / group_public / external_private / console；master 单向发布非隐私主控口径（ExecutiveDirective），共享受众隔离承诺账本（EntityCommitment），外发出口过 0ms 一致性硬仲裁闸。',
+  '5. 【安全与更新边界】发现≠准入；默认拒绝且读档不复活已撤销权限；更新器先 dry-run 校验 SHA-256，遇到本地分叉/冲突立即暂停并输出脱敏提示词，绝不打印或提交 .env / API Key / token。',
+  '6. 【开发与验证闭环】新增插件前必须查重，复制 plugins/_template/ 并跑 node tools/verify/plugin-check.mjs --id <id> 到 0 FAIL；前端严禁拼接 HTML 字符串、硬编码色值、数值透明色与空异常吞没；社区交流 QQ 群：1141377556。',
+].join('\n');
+
+/* ① 快速开始 · 插件开发一句话指令（§零 L18，去掉宿主机绝对路径） */
 const QUICK_LEAD = '读仓库内 docs/plugin-onboarding.md §零 + §四，复制 plugins/_template 改成 plugins/<id>，在仓库根跑 node tools/verify/plugin-check.mjs --id <id> 到 0 FAIL，再按 §4.1 取 token 调 rescan/enabled。';
 
 /* ① 文件结构树（§一 L25-30）：四文件各自职责 */
@@ -369,6 +390,28 @@ const SAMPLE_UI = [
 function fillQuick(ui, box) {
   box.replaceChildren();
 
+  box.appendChild(ui.el('div', 'section-title', '新手与日常使用指南（零门槛 · 所有人照做）'));
+  HUMAN_GUIDE_STEPS.forEach((line, i) => {
+    const row = ui.el('div', 'onboard-step');
+    row.appendChild(ui.el('span', 'onboard-step-no', String(i + 1)));
+    row.appendChild(ui.el('div', 'onboard-step-text', line));
+    box.appendChild(row);
+  });
+
+  const aiHead = ui.el('div', 'group-head');
+  aiHead.style.marginTop = '12px';
+  aiHead.appendChild(ui.el('span', 'section-title', '给所有 AI Agent 的统一操作契约（可整段复制）'));
+  const copyAiBtn = ui.el('span', 'tool-btn', '复制 AI 指南');
+  copyAiBtn.setAttribute('role', 'button');
+  aiHead.appendChild(copyAiBtn);
+  box.appendChild(aiHead);
+  const aiPre = ui.el('pre', 'dt-cell-mono');
+  aiPre.textContent = AI_GUIDE_PROMPT;
+  aiPre.style.whiteSpace = 'pre-wrap';
+  onActivate(copyAiBtn, () => { void copyText(AI_GUIDE_PROMPT, copyAiBtn, aiPre); });
+  box.appendChild(aiPre);
+
+  box.appendChild(ui.el('div', 'section-title', '插件开发快速开始'));
   box.appendChild(ui.el('div', 'onboard-lead', QUICK_LEAD));
 
   box.appendChild(ui.el('div', 'section-title', '文件结构'));
@@ -1357,7 +1400,7 @@ function buildShell(ui) {
 
   const headBox = ui.el('div', 'group-head');
   const titleBox = ui.el('div');
-  titleBox.appendChild(ui.el('div', 'page-title', '引导与设置'));
+  titleBox.appendChild(ui.el('div', 'page-title', '引导、帮助与契约'));
   const meta = ui.el('span', 'page-meta', '');
   meta.style.display = 'block';
   meta.style.marginTop = '12px';

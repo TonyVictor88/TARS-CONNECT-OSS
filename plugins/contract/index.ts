@@ -662,6 +662,7 @@ export function buildSpec(): Record<string, unknown> | SpecFailure {
       { tag: '事件驱动禁轮询', text: '资源发现与权限申请默认挂接原生事件触发器（入群通知/未准入元数据事件/手动检查），设计上默认不加 setInterval 轮询以压低系统负担。' },
       { tag: '单一准入真源', text: '下游 Agent/宿主严禁维护第二份白名单，统一以接入桥为唯一真源；会话清晰分工为 master / group / external_private / task 四类。' },
       { tag: '零硬编码环境', text: '业务代码与插件严禁写死群号、QQ 号、角色名/唤醒词正则；身份、名单、唤醒词全部从单一运行时配置源动态读取，缺结构化事实宁可中性也不正则硬猜。' },
+      { tag: '归一化单一实体', text: '通道统一投影为 owner_private / group_public / external_private / console；master 单向发布 ExecutiveDirective，共享受众隔离承诺账本，外发出口过 0ms 一致性硬仲裁闸。' },
       { tag: '接新软件 3 步', text: '① 实现薄适配器 emit(PerceptionEvent) / read(cursor) / act(intent)；② 用 sanitizePerceptionEvent 洗信封并挂 formatResourceKey；③ 复用 gate 发现面板与 GrantTable，勿反向导入 qq-bridge/。' },
     ],
     autoUpdater: [

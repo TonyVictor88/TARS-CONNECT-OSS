@@ -598,6 +598,79 @@ export default {
     );
 
     ctx.addRoute(
+      'GET',
+      '/api/gate/executive',
+      async (_req, res) => {
+        const dshBase = (process.env.TARS_DSH_URL || 'http://127.0.0.1:3220').replace(/\/+$/, '');
+        try {
+          const [exRes, cmRes] = await Promise.all([
+            fetch(`${dshBase}/api/vivian/executive-directive`, { signal: AbortSignal.timeout(1200) }),
+            fetch(`${dshBase}/api/vivian/commitments`, { signal: AbortSignal.timeout(1200) }),
+          ]);
+          if (!exRes.ok || !cmRes.ok) {
+            ctx.json(res, 200, { ok: true, online: false, directive: null, commitments: [] });
+            return;
+          }
+          const exJson = (await exRes.json().catch(() => ({}))) as { directive?: unknown };
+          const cmJson = (await cmRes.json().catch(() => ({}))) as { commitments?: unknown[] };
+          ctx.json(res, 200, {
+            ok: true,
+            online: true,
+            directive: exJson.directive ?? null,
+            commitments: Array.isArray(cmJson.commitments) ? cmJson.commitments : [],
+          });
+        } catch {
+          ctx.json(res, 200, { ok: true, online: false, directive: null, commitments: [] });
+        }
+      },
+      { readOnly: true, timeoutMs: 3000 },
+    );
+
+    ctx.addRoute(
+      'POST',
+      '/api/gate/executive',
+      async (req, res) => {
+        const dshBase = (process.env.TARS_DSH_URL || 'http://127.0.0.1:3220').replace(/\/+$/, '');
+        const body = await readJsonBody(req);
+        try {
+          const r = await fetch(`${dshBase}/api/vivian/executive-directive`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(2500),
+          });
+          const data = await r.json().catch(() => ({ ok: false, error: 'dsh_bad_response' }));
+          ctx.json(res, r.ok ? 200 : r.status, data);
+        } catch {
+          ctx.json(res, 502, { ok: false, error: 'dsh_unreachable' });
+        }
+      },
+      { readOnly: false, timeoutMs: 4000 },
+    );
+
+    ctx.addRoute(
+      'POST',
+      '/api/gate/commitments',
+      async (req, res) => {
+        const dshBase = (process.env.TARS_DSH_URL || 'http://127.0.0.1:3220').replace(/\/+$/, '');
+        const body = await readJsonBody(req);
+        try {
+          const r = await fetch(`${dshBase}/api/vivian/commitments`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(2500),
+          });
+          const data = await r.json().catch(() => ({ ok: false, error: 'dsh_bad_response' }));
+          ctx.json(res, r.ok ? 200 : r.status, data);
+        } catch {
+          ctx.json(res, 502, { ok: false, error: 'dsh_unreachable' });
+        }
+      },
+      { readOnly: false, timeoutMs: 4000 },
+    );
+
+    ctx.addRoute(
       'POST',
       '/api/safety-supervisor/policy',
       async (req, res) => {
