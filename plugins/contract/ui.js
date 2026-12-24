@@ -1387,6 +1387,13 @@ function setSection(acc, sec, expand) {
   sec.body.hidden = !expand;
   sec.head.setAttribute('aria-expanded', String(expand));
   sec.head.classList.toggle('is-open', expand);
+  sec.head.style.borderLeftColor = expand ? 'var(--led)' : 'var(--line-strong)';
+  sec.head.style.borderBottomColor = expand ? 'var(--led)' : 'var(--line-strong)';
+  if (sec.arrow) {
+    sec.arrow.textContent = expand ? '收起 ▴' : '展开 ▾';
+    sec.arrow.style.color = expand ? 'var(--led-hi)' : 'var(--led)';
+    sec.arrow.style.borderColor = expand ? 'var(--led)' : 'var(--line-strong)';
+  }
 }
 
 function buildAccordion(ui) {
@@ -1400,9 +1407,11 @@ function buildAccordion(ui) {
     head.style.display = 'flex';
     head.style.alignItems = 'center';
     head.style.justifyContent = 'space-between';
-    head.style.gap = '8px';
-    head.style.padding = '8px 10px';
-    head.style.borderBottom = '1px solid var(--line)';
+    head.style.gap = '12px';
+    head.style.padding = '10px 14px';
+    head.style.marginTop = '6px';
+    head.style.border = '1px solid var(--line-strong)';
+    head.style.borderLeft = '3px solid var(--line-strong)';
     head.style.cursor = 'pointer';
     head.setAttribute('role', 'button');
     head.tabIndex = 0;
@@ -1412,22 +1421,39 @@ function buildAccordion(ui) {
     const title = ui.el('span', 'help-section-title', def.title);
     title.style.display = 'inline-flex';
     title.style.alignItems = 'center';
+    title.style.flex = '0 0 auto';
     title.style.minHeight = '24px';
-    title.style.padding = '2px 9px';
+    title.style.padding = '2px 10px';
     title.style.background = 'var(--led)';
     title.style.color = 'var(--bg)';
-    const arrow = ui.el('span', 'help-section-arrow', '▾');
+    const rail = ui.el('span', 'help-section-rail', '');
+    rail.style.flex = '1 1 auto';
+    rail.style.height = '1px';
+    rail.style.background = 'var(--line-strong)';
+    rail.style.minWidth = '24px';
+    const arrow = ui.el('span', 'help-section-arrow', '展开 ▾');
     arrow.style.flex = '0 0 auto';
-    arrow.style.marginLeft = 'auto';
+    arrow.style.display = 'inline-flex';
+    arrow.style.alignItems = 'center';
+    arrow.style.padding = '2px 10px';
+    arrow.style.fontSize = '13px';
+    arrow.style.fontWeight = '600';
+    arrow.style.lineHeight = '1.3';
+    arrow.style.color = 'var(--led)';
+    arrow.style.border = '1px solid var(--line-strong)';
+    arrow.style.whiteSpace = 'nowrap';
     head.appendChild(title);
+    head.appendChild(rail);
     head.appendChild(arrow);
 
     const body = ui.el('div', 'help-section-body');
-    body.style.padding = '8px 10px';
+    body.style.padding = '10px 14px';
+    body.style.border = '1px solid var(--line)';
+    body.style.borderTop = 'none';
     body.id = 'help-body-' + def.id;
     body.hidden = true;
 
-    const sec = { def, head, body };
+    const sec = { def, head, body, arrow };
     onActivate(head, () => setSection(accRef, sec, sec.body.hidden));
 
     root.appendChild(head);
