@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { getGate } from '../../server/data/local/gate.ts';
+import { BRIDGE_CONFIG } from '../../server/config.ts';
+import { DiscoveryRegistry, formatResourceKey } from '../../server/core/entity-bridge.ts';
 import {
   createSafetySupervisor,
   type AuditInput,
@@ -360,6 +362,132 @@ export default {
         const state = String(body.state || 'NORMAL') as CircuitState;
         sup.setCircuit(target, state);
         ctx.json(res, 200, { ok: true, target, state });
+      },
+      { readOnly: false, timeoutMs: 4000 },
+    );
+
+    const discovery = new DiscoveryRegistry();
+
+    function readPolicyMeta(): {
+      present: boolean;
+      allowGroupsCount: number | null;
+      denyGroupsCount: number | null;
+      allowAllWhenEmpty: boolean | null;
+      status: 'ok' | 'missing' | 'corrupt';
+    } {
+      if (!existsSync(BRIDGE_CONFIG)) {
+        return { present: false, allowGroupsCount: null, denyGroupsCount: null, allowAllWhenEmpty: null, status: 'missing' };
+      }
+      try {
+        const cfg = JSON.parse(readFileSync(BRIDGE_CONFIG, 'utf8')) as {
+          allow?: { groups?: unknown };
+          deny?: { groups?: unknown };
+          allowAllWhenEmpty?: unknown;
+        };
+        const ag = Array.isArray(cfg?.allow?.groups) ? cfg.allow.groups.length : 0;
+        const dg = Array.isArray(cfg?.deny?.groups) ? cfg.deny.groups.length : 0;
+        return {
+          present: true,
+          allowGroupsCount: ag,
+          denyGroupsCount: dg,
+          allowAllWhenEmpty: cfg?.allowAllWhenEmpty === true,
+          status: 'ok',
+        };
+      } catch {
+        return { present: true, allowGroupsCount: null, denyGroupsCount: null, allowAllWhenEmpty: null, status: 'corrupt' };
+      }
+    }
+
+    async function probeBridgeDiscoveryMeta(): Promise<{
+      bridgeOnline: boolean;
+      membershipApi: 'available' | 'unavailable';
+      reason: string;
+    }> {
+      try {
+        const res = await fetch('http://127.0.0.1:3100/api/socialV2/status', {
+          signal: AbortSignal.timeout(1200),
+        });
+        if (!res.ok) return { bridgeOnline: false, membershipApi: 'unavailable', reason: 'bridge_status_error' };
+        // Current qq-bridge does not expose a read-only membership-diff API; report honestly rather than claiming 0 new groups.
+        return { bridgeOnline: true, membershipApi: 'unavailable', reason: 'membership_endpoint_absent' };
+      } catch {
+        return { bridgeOnline: false, membershipApi: 'unavailable', reason: 'bridge_unreachable' };
+      }
+    }
+
+    function buildDiscoverySnapshot(probe?: { bridgeOnline: boolean; membershipApi: 'available' | 'unavailable'; reason: string }) {
+      const policy = readPolicyMeta();
+      return {
+        ok: true,
+        policy,
+        bridgeOnline: probe ? probe.bridgeOnline : null,
+        membershipApi: probe ? probe.membershipApi : 'unknown',
+        reason: probe ? probe.reason : 'not_checked',
+        pending: discovery.listPending(),
+        boundaryNote: '未授权资源仅存元数据（正文绝不进模型）；同桌面具备键鼠控制权时，扩大授权请由本人在独立管理端或配置完成。',
+      };
+    }
+
+    ctx.addRoute(
+      'GET',
+      '/api/gate/discovery',
+      (_req, res) => {
+        ctx.json(res, 200, buildDiscoverySnapshot());
+      },
+      { readOnly: true, timeoutMs: 4000 },
+    );
+
+    ctx.addRoute(
+      'POST',
+      '/api/gate/discovery/check',
+      async (req, res) => {
+        const body = await readJsonBody(req);
+        const probe = await probeBridgeDiscoveryMeta();
+        let registered: string | null = null;
+        if (body.candidate && typeof body.candidate === 'object') {
+          const c = body.candidate as Record<string, unknown>;
+          try {
+            const key = formatResourceKey({
+              platform: String(c.platform ?? ''),
+              accountId: String(c.accountId ?? ''),
+              kind: String(c.kind ?? 'group'),
+              nativeId: String(c.nativeId ?? ''),
+              generation: typeof c.generation === 'number' ? c.generation : 0,
+            });
+            discovery.recordDiscovery(key);
+            registered = key;
+          } catch (err) {
+            ctx.json(res, 400, { ok: false, error: err instanceof Error ? err.message : 'invalid_candidate' });
+            return;
+          }
+        }
+        const status = registered ? 'recorded' : probe.membershipApi === 'available' ? 'checked' : 'unavailable';
+        const message = registered
+          ? `已登记只读候选项 ${registered}（正文未入脑）`
+          : !probe.bridgeOnline
+            ? '未连接 QQ 桥（或为极简核心包），当前无法确认是否加入新群。'
+            : 'QQ 桥在线，但当前未提供只读成员列表接口，无法自动确认是否加入新群。';
+        ctx.json(res, 200, { ...buildDiscoverySnapshot(probe), status, registered, message });
+      },
+      { readOnly: false, timeoutMs: 5000 },
+    );
+
+    ctx.addRoute(
+      'POST',
+      '/api/gate/discovery/reject',
+      async (req, res) => {
+        const body = await readJsonBody(req);
+        const resource = String(body.resource || '').trim();
+        if (!resource) {
+          ctx.json(res, 400, { ok: false, error: 'resource_required' });
+          return;
+        }
+        const updated = discovery.reject(resource, Date.now(), body.permanent === true);
+        if (!updated) {
+          ctx.json(res, 404, { ok: false, error: 'discovery_not_found' });
+          return;
+        }
+        ctx.json(res, 200, { ...buildDiscoverySnapshot(), updated });
       },
       { readOnly: false, timeoutMs: 4000 },
     );

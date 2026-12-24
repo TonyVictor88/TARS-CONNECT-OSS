@@ -79,6 +79,21 @@
       "method": "POST",
       "path": "/api/safety-supervisor/policy",
       "readOnly": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/gate/discovery",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/gate/discovery/check",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/gate/discovery/reject",
+      "readOnly": false
     }
   ],
   "actions": [
@@ -185,6 +200,28 @@
       "family": "safety-supervisor",
       "label": "快照回滚",
       "path": "/api/safety-supervisor/rollback",
+      "method": "POST",
+      "style": "warn",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "discovery-check",
+      "family": "safety-supervisor",
+      "label": "检查新增资源",
+      "path": "/api/gate/discovery/check",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "discovery-reject",
+      "family": "safety-supervisor",
+      "label": "暂缓拒绝资源",
+      "path": "/api/gate/discovery/reject",
       "method": "POST",
       "style": "warn",
       "enableWhen": "always",

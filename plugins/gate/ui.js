@@ -705,9 +705,11 @@ export default {
     rightCol.style.gap = '16px';
     rightCol.style.minWidth = '0';
     const sbOverview = makeSafetyBlock(ui, '安全态势与四态熔断控制');
+    const sbDiscovery = makeSafetyBlock(ui, '通用软件桥 · 资源发现（仅元数据）');
     const sbEvents = makeSafetyBlock(ui, '实时监管事件流');
     const sbProposals = makeSafetyBlock(ui, '记忆检疫与联网纠错提案');
     rightCol.appendChild(sbOverview.block);
+    rightCol.appendChild(sbDiscovery.block);
     rightCol.appendChild(sbEvents.block);
     rightCol.appendChild(sbProposals.block);
     root.appendChild(rightCol);
@@ -721,12 +723,104 @@ export default {
       actionHost.style.maxWidth = '100%';
       sbOverview.head.appendChild(actionHost);
       ctx.actions.render(actionHost, { family: 'safety-supervisor', selection: [] });
-      const hiddenLabels = new Set(['应用闸位', '审计上报', '提案裁决', '快照回滚']);
+      const hiddenLabels = new Set(['应用闸位', '审计上报', '提案裁决', '快照回滚', '检查新增资源', '暂缓拒绝资源']);
       Array.from(actionHost.children).forEach((btn) => {
         if (hiddenLabels.has(String(btn.textContent || '').trim())) {
           btn.style.display = 'none';
         }
       });
+    }
+
+    const paintDiscovery = (snap, noteText) => {
+      sbDiscovery.body.replaceChildren();
+      const pol = snap && snap.policy ? snap.policy : null;
+      const polText = !pol || !pol.present
+        ? '策略配置：未检测到 QQ 桥配置（核心模式或未连接）'
+        : pol.status === 'corrupt'
+          ? '策略配置：文件损坏，已停止写入'
+          : `策略配置：白名单群 ${pol.allowGroupsCount} · 黑名单群 ${pol.denyGroupsCount} · 空名单放行=${pol.allowAllWhenEmpty ? '开' : '关'}`;
+      sbDiscovery.body.appendChild(ui.el('div', 'block-sub', polText));
+      const statusRow = ui.el('div', 'tlx-chip-row');
+      statusRow.style.display = 'flex';
+      statusRow.style.flexWrap = 'wrap';
+      statusRow.style.alignItems = 'center';
+      statusRow.style.gap = '8px';
+      statusRow.style.marginTop = '8px';
+      const checkBtn = ui.el('button', 'tool-btn', '主动检查新增资源');
+      checkBtn.type = 'button';
+      const msgEl = ui.el('span', 'block-sub', noteText || (snap && snap.message) || '尚未主动检查；不将“无消息”视为“未入群”。');
+      checkBtn.addEventListener('click', async () => {
+        checkBtn.disabled = true;
+        msgEl.textContent = '正在核对桥状态与成员列表接口…';
+        try {
+          const r = await ctx.actions.invoke({
+            family: 'safety-supervisor',
+            action: 'discovery-check',
+            url: '/api/gate/discovery/check',
+            body: {},
+            lockKey: 'gate-discovery-check',
+          });
+          if (r && r.ok && r.data) {
+            paintDiscovery(r.data, r.data.message || '检查完成');
+          } else {
+            msgEl.textContent = `检查失败：${String((r && r.error) || 'request_failed')}`;
+          }
+        } catch (err) {
+          msgEl.textContent = `检查失败：${String((err && err.message) || err)}`;
+        } finally {
+          checkBtn.disabled = false;
+        }
+      });
+      statusRow.appendChild(checkBtn);
+      statusRow.appendChild(msgEl);
+      sbDiscovery.body.appendChild(statusRow);
+
+      const pending = Array.isArray(snap && snap.pending) ? snap.pending : [];
+      if (pending.length > 0) {
+        for (const item of pending) {
+          const row = ui.el('div', 'block-sub');
+          row.style.display = 'flex';
+          row.style.justifyContent = 'space-between';
+          row.style.alignItems = 'center';
+          row.style.gap = '8px';
+          row.style.marginTop = '6px';
+          row.appendChild(ui.el('span', '', `待审：${item.resource}（观察 ${item.seenCount || 1} 次）`));
+          const rejBtn = ui.el('button', 'tool-btn', '暂缓拒绝');
+          rejBtn.type = 'button';
+          rejBtn.addEventListener('click', async () => {
+            rejBtn.disabled = true;
+            try {
+              const r = await ctx.actions.invoke({
+                family: 'safety-supervisor',
+                action: 'discovery-reject',
+                url: '/api/gate/discovery/reject',
+                body: { resource: item.resource },
+                lockKey: `gate-disc-rej-${item.resource}`,
+              });
+              if (r && r.ok && r.data) paintDiscovery(r.data, `已暂缓 ${item.resource}（冷却期内不重复提醒）`);
+            } catch (err) {
+              msgEl.textContent = `操作失败：${String((err && err.message) || err)}`;
+            } finally {
+              rejBtn.disabled = false;
+            }
+          });
+          row.appendChild(rejBtn);
+          sbDiscovery.body.appendChild(row);
+        }
+      }
+      if (snap && snap.boundaryNote) {
+        const bNote = ui.el('div', 'block-sub', snap.boundaryNote);
+        bNote.style.marginTop = '8px';
+        sbDiscovery.body.appendChild(bNote);
+      }
+    };
+
+    try {
+      const discResp = await fetch('/api/gate/discovery', { cache: 'no-store' });
+      const discJson = discResp.ok ? await discResp.json() : null;
+      paintDiscovery(discJson, '');
+    } catch (err) {
+      sbDiscovery.body.appendChild(ui.el('div', 'block-sub', `发现状态加载失败：${String((err && err.message) || err)}`));
     }
 
     const safetyBodies = {

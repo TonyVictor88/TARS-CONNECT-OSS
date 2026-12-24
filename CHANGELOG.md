@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.4.3 (2026-12-24)
+稳定性收口与通用软件桥（Entity-First v0.1）版本：修净 `v0.4.2` 独立复测全部 6 项问题、统一 `W143-A` 名单判据，并落地零 `qq-bridge` 依赖的通用软件桥纯核心与 `gate` 只读资源发现面板。
+
+- **`v0.4.2` 复测修复（`V042-01` → `V042-06`）**：
+  - `V042-01`：`server/memory/idle-compaction.ts` 与 `server/routes/saves-api.ts` 新增 `snapshot_only` 状态——未绑定运行时压缩器时如实返回 `compacted: false`、`afterTokens: null`、`estimatedAfterTokens` 与 `note: 'runtime_compactor_unbound'`，并按 `(slotId, sessionId, currentSeq)` 去重防止重放反复建快照。
+  - `V042-02`：`scripts/pack-plugins.mjs` 改用 `--prefix=<id>/` 打包，不放宽 `ZIP_IMPORT_ALLOWLIST`；`tts` 与 `archive` 通过真实 `importPluginZip`，官方直装达到 **9/9（13 包中 9/13）**。
+  - `V042-03`：`server/runtime/brain-contract.ts` `assembleUserWithDelta` 支持 `memoryItems` 并精确返回 `includedMemoryIds` / `truncatedMemoryIds`；`plugins/chat/index.ts` 仅对完整进入请求且生成成功的记忆累加 `citeCount`。
+  - `V042-04`：`tests/test-v043-memory-and-market.mjs` 在缺失 `plugins/tts` 的 `core` 树下跳过该目录并通过独立 `assets/sample.css` 夹具验证白名单契约。
+  - `V042-05` / `V042-06`：`server/eval/chat-eval.ts` 仅去 `pathname` 尾斜杠（保留 `?route=TeamA/`），并在 `compareEvalReports` 拦截重复 case ID 与行数不符（`duplicate_or_count_mismatch` / `inconclusive`）。
+- **权限判据统一（`W143-A`）**：
+  - `qq-bridge/src/mcp-snowluma-safe.js` 主人跨群只读前置分支改为复用 `isAllowed(access.allowGroups, access.denyGroups, gid, access.allowAllWhenEmpty)`。
+- **通用软件桥（Entity-First v0.1）**：
+  - 新增纯核心 `server/core/entity-bridge.ts` 与契约图档 `docs/entity-bridge-contract.md`：提供 `formatResourceKey`（`platform:accountId:kind:nativeId:gen`）、`sanitizePerceptionEvent`、`DiscoveryRegistry`、`GrantTable`、`intersectAudiences` 与 `routeEventFastPath`（0 LLM 直返 / 1 跳单域 / 跨软件规划）。
+  - `plugins/gate` 新增「通用软件桥 · 资源发现（仅元数据）」只读面板与 `GET /api/gate/discovery`、`POST /api/gate/discovery/check`、`POST /api/gate/discovery/reject` 路由（未连接桥或缺失成员接口时诚实报 `unavailable`，绝不将“无消息”视为“未入群”）。
+- **验证**：全量 `oss-ci.yml`（86 文件 / 444+ 单测）、真实 `importPluginZip`（9/9 direct）与模拟 `core`（无 `qq-bridge`/`plugins/tts`）均通过。
+
 ## v0.4.2 (2026-12-23)
 稳定收口与生态闭环版本：完成多轮独立复测全部阻断与体验问题修复，上线动态记忆引用加权、空闲两阶段整理入口、10 用例独立裁判 Eval 门禁与透明化插件市场注册表。
 
