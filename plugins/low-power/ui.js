@@ -1067,8 +1067,8 @@ function buildPipelineLoopView(snapshot, nowMs) {
     hbTone = 'is-ok';
   }
 
-  /* W245 / M0：DSH 旁路时绝不伪造 60s 稳态或 30:00 假倒计时 */
-  const isPassive = pl.passiveOnly === true || hb.passiveOnly === true;
+  /* W245 / M0 / #08：DSH 旁路时绝不伪造 60s 稳态或 30:00 假倒计时 */
+  const isPassive = pl.passiveOnly === true || hb.passiveOnly === true || hb.mode === 'passive';
   if (isPassive) {
     hbText = '桥仅采集（由 DSH 主调度）';
     hbTone = 'is-neutral';
@@ -2551,6 +2551,7 @@ async function refresh(ctx, st, force) {
     if (!st.status) setReceipt(st.receipts.lowPower, 'err', 'ERR · GET /api/low-power 取不到数据，稍后自动重试');
     return;
   }
+  if (typeof st.refreshPolicy === 'function') void st.refreshPolicy();
   const sig = signatureOf(got.lowPower) + '#' + st.svcSig;
   if (!force && sig === st.lastSig) return;
   st.lastSig = sig;
@@ -3341,6 +3342,7 @@ export default {
     let policyState = null;
     let previewLevel = null;
     let policyBusy = false;
+    let policyReqSeq = 0;
 
     const heatReadout = ui.el('div', 'setting-hint', '读取策略中…');
     const saveRow = ui.el('div', '');
@@ -3364,6 +3366,7 @@ export default {
       const rt = policyState.runtime || {};
       const eff = policyState.effective || {};
       const pol = policyState.policy || {};
+      const rcpt = policyState.schedulerReceipt || {};
       const paused = policyState.paused === true;
       const scope = scopeSel.value;
       const space = (rt.profile === 'cloud_manual' || rt.profile === 'cloud_auto_fallback') ? 'cloud' : 'local';
@@ -3371,7 +3374,13 @@ export default {
       const baseLvl = scope === 'global'
         ? (space === 'cloud' ? pol.cloudDefault : pol.localDefault)
         : (ov ? ov.level : (space === 'cloud' ? pol.cloudDefault : pol.localDefault));
-      const shownLvl = previewLevel || baseLvl || 'normal';
+      const nowMs = Date.now();
+      const activeBoost = space === 'local'
+        ? (scope === 'global'
+            ? (pol.localBoost && pol.localBoost.expiresAt > nowMs ? pol.localBoost : null)
+            : (ov && ov.boost && ov.boost.expiresAt > nowMs ? ov.boost : null))
+        : null;
+      const shownLvl = previewLevel || (activeBoost ? activeBoost.level : baseLvl) || 'normal';
 
       heatBtnMap.forEach((btn, id) => {
         btn.className = id === shownLvl ? 'tool-btn is-active' : 'tool-btn';
@@ -3387,9 +3396,12 @@ export default {
         : (rt.dshAwake === false ? '休息中' : '醒睡未知（DSH 未响应）');
       const ownerLabel = rt.schedulerConfirmed ? 'DSH 已接管调度' : '桥仅采集，调度待确认';
       stateLine.textContent = awakeLabel + ' · ' + ownerLabel;
+      const receiptHint = rcpt.applied === true
+        ? '调度已确认 r' + String(rcpt.appliedRevision || pol.revision || 1)
+        : '已保存，等待调度器确认 r' + String(pol.revision || 1);
       schedLine.textContent = paused
         ? '已手动暂停主动至 ' + fmtClock(policyState.pauseUntil) + '（不影响被动回复 @ 或私聊）'
-        : (rt.schedulerConfirmed ? '有新消息即时评估 · 零空转模型轮询' : '当前不展示假倒计时 · 等待 DSH 调度回执');
+        : (rt.schedulerConfirmed ? '有新消息即时评估 · 零空转模型轮询 · ' + receiptHint : '当前不展示假倒计时 · ' + receiptHint);
 
       if (eff.blocked && eff.reasonText) {
         whyLabel.textContent = '为什么没说话（' + text(eff.reasonCode || 'blocked', 32) + '）';
@@ -3404,29 +3416,40 @@ export default {
       }
 
       const spec = eff.spec || {};
+      const boostNote = activeBoost
+        ? ' · 临时近实时至 ' + fmtClock(activeBoost.expiresAt) + '（到期恢复 ' + text(baseLvl, 16) + '）'
+        : '';
       heatReadout.textContent = '环境 ' + text(rt.profile || 'unverified', 24)
         + ' · 最短间隔 ' + String(spec.coolMin || 0) + ' 分钟'
         + ' · 每小时最多 ' + String(spec.hourCap || 0) + ' 条'
         + ' · 24h 最多 ' + String(spec.dayCap || 0) + ' 条'
-        + (eff.paidCallsAllowed ? ' · 云端已授权' : ' · 主动付费 calls=0');
+        + (eff.paidCallsAllowed ? ' · 云端已授权' : ' · 主动付费 calls=0')
+        + boostNote;
+      const gpuTag = rt.targetGpuIndex != null ? ('GPU' + String(rt.targetGpuIndex)) : '全卡';
       evidenceSummary.textContent = '真源：DSH(:3220) 唯一醒睡真源 · 策略版本 r' + String(pol.revision || 1)
+        + '（' + receiptHint + '）'
         + ' · 群主动总开关：' + (pol.globalGroupsEnabled ? '开' : '关（默认收紧）')
-        + ' · 显卡占用让路：' + (rt.gpuBusy ? ('降档中（' + (Array.isArray(rt.gpuReasons) && rt.gpuReasons.length ? rt.gpuReasons.join('/') : 'busy') + (rt.gpuFreeMiB != null ? ' · 余 ' + String(rt.gpuFreeMiB) + ' MiB' : '') + '）') : ('空闲' + (rt.gpuFreeMiB != null ? '（余 ' + String(rt.gpuFreeMiB) + ' MiB）' : '')))
+        + ' · 显卡占用让路（' + gpuTag + '）：' + (rt.gpuBusy ? ('降档中（' + (Array.isArray(rt.gpuReasons) && rt.gpuReasons.length ? rt.gpuReasons.join('/') : 'busy') + (rt.gpuFreeMiB != null ? ' · 余 ' + String(rt.gpuFreeMiB) + ' MiB' : '') + '）') : ('空闲' + (rt.gpuFreeMiB != null ? '（余 ' + String(rt.gpuFreeMiB) + ' MiB）' : '')))
         + ' · 费用边界：' + (rt.profile === 'cloud_auto_fallback' ? '自动回云已冻结主动付费' : (eff.paidCallsAllowed ? '手动云端受限' : '纯本地 / 零自动付费'));
     };
 
     const loadPolicy = async () => {
+      const seq = ++policyReqSeq;
+      const scope = scopeSel.value;
       try {
-        const res = await ctx.api.get('/api/low-power/activity-policy');
+        const res = await ctx.api.get('/api/low-power/activity-policy?scope=' + encodeURIComponent(scope));
+        if (seq !== policyReqSeq) return;
         if (res && res.ok) {
           policyState = res;
           renderPolicyDeck();
         }
       } catch (err) {
+        if (seq !== policyReqSeq) return;
         noteDegrade(st, 'activity-policy-load', err);
         heatReadout.textContent = '读取主动策略失败：' + text(err && err.message ? err.message : err, 80);
       }
     };
+    st.refreshPolicy = loadPolicy;
 
     HEAT_DEFS.forEach(([id, label]) => {
       const btn = ui.el('span', 'tool-btn', label);
@@ -3450,6 +3473,7 @@ export default {
     scopeSel.addEventListener('change', () => {
       previewLevel = null;
       renderPolicyDeck();
+      void loadPolicy();
     });
 
     const savePolicy = async (extra) => {

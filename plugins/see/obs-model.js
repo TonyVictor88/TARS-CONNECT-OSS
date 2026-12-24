@@ -365,7 +365,15 @@ export function buildObsViewModel(watchData, shotsData, uiState) {
   });
 
   const rawShots = Array.isArray(s.shots) ? s.shots : [];
-  const lastShot = rawShots.length ? rawShots[rawShots.length - 1] : null;
+  // listSeeShots 返回最新在前；按时间戳兜底取最新一条，避免错取最旧的冷启动样本。
+  const lastShot = rawShots.length
+    ? rawShots.reduce((best, cur) => {
+        if (!best) return cur;
+        const bt = Date.parse(String(best.at || '')) || 0;
+        const ct = Date.parse(String(cur.at || '')) || 0;
+        return ct >= bt ? cur : best;
+      }, null)
+    : null;
   // GET /api/see/shot 必须带 n（1~6），缺省 n=1，否则 400 bad_params。
   const shotUrl = lastShot && lastShot.dir
     ? `/api/see/shot?dir=${encodeURIComponent(lastShot.dir)}&n=1`

@@ -69,9 +69,14 @@ function createGpuProbeCache(ttlMs = 3000) {
           queryGpuMem().catch(() => []),
           getTtsServiceStatus().catch(() => null),
         ]);
+        const rawTargetGpu = process.env.TARS_INFERENCE_GPU_INDEX;
+        const targetGpuIndex = rawTargetGpu !== undefined && rawTargetGpu !== '' && Number.isInteger(Number(rawTargetGpu)) && Number(rawTargetGpu) >= 0
+          ? Number(rawTargetGpu)
+          : null;
         cached = evaluateGpuContention({
           cards,
           ttsRunning: Boolean(tts && tts.running === true),
+          targetGpuIndex,
         });
         cachedAt = Date.now();
         return cached;
@@ -116,8 +121,18 @@ const handleActivityPolicy = createActivityPolicyHandler({
       gpuReasons: gpu.reasons,
       gpuFreeMiB: gpu.freeMiB,
       gpuUsedRatio: gpu.usedRatio,
+      targetGpuIndex: gpu.targetGpuIndex,
       ttsRunning: gpu.ttsRunning,
       routeSwitching: switching,
+      appliedRevision: Number.isInteger((aw as { appliedRevision?: unknown } | null)?.appliedRevision)
+        ? Number((aw as { appliedRevision: number }).appliedRevision)
+        : null,
+      lastDecisionAt: Number.isFinite(Number((aw as { lastDecisionAt?: unknown } | null)?.lastDecisionAt))
+        ? Number((aw as { lastDecisionAt: number }).lastDecisionAt)
+        : null,
+      lastDecisionReason: typeof (aw as { lastDecisionReason?: unknown } | null)?.lastDecisionReason === 'string'
+        ? (aw as { lastDecisionReason: string }).lastDecisionReason
+        : null,
     };
   },
 });

@@ -466,6 +466,9 @@ await test('W17-LP-13 manifest 与 pageMeta：三档动作 + 四挡切挡 / 权�
     { method: 'POST', path: '/api/low-power/stop', readOnly: false },
     { method: 'POST', path: '/api/low-power/restart', readOnly: false },
     { method: 'POST', path: '/api/low-power/standalone', readOnly: false },
+    { method: 'GET', path: '/api/low-power/activity-policy', readOnly: true },
+    { method: 'POST', path: '/api/low-power/activity-policy', readOnly: false },
+    { method: 'POST', path: '/api/low-power/activity-pause', readOnly: false },
   ]);
   assert.equal(manifest.actions.length, 7, '三条既有 mode 动作 + 四条切挡动作');
   const modes = manifest.actions.filter((a) => a.body && a.body.mode).map((a) => a.body.mode).sort();

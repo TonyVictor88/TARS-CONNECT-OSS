@@ -38,32 +38,54 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
-export function loadActivityPolicy(filePath = ACTIVITY_POLICY_FILE): ActivityPolicyState {
-  try {
-    if (!fs.existsSync(filePath)) return createDefaultActivityPolicy();
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<ActivityPolicyState>;
-    if (!raw || typeof raw !== 'object') return createDefaultActivityPolicy();
-    const base = createDefaultActivityPolicy();
-    return {
-      schema: 'tars-activity-policy-v1',
-      revision: Number.isInteger(raw.revision) && Number(raw.revision) > 0 ? Number(raw.revision) : 1,
-      updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : base.updatedAt,
-      localDefault: isHeatLevel(raw.localDefault) ? raw.localDefault : base.localDefault,
-      cloudDefault: (raw.cloudDefault === 'normal' || raw.cloudDefault === 'quiet') ? raw.cloudDefault : 'quiet',
-      cloudBudgetAuthorized: raw.cloudBudgetAuthorized === true,
-      pauseUntil: raw.pauseUntil == null ? null : (Number.isFinite(Number(raw.pauseUntil)) ? Number(raw.pauseUntil) : null),
-      quietStart: isValidHHMM(raw.quietStart) ? raw.quietStart : base.quietStart,
-      quietEnd: isValidHHMM(raw.quietEnd) ? raw.quietEnd : base.quietEnd,
-      globalGroupsEnabled: raw.globalGroupsEnabled === true,
-      groupConsent: raw.groupConsent && typeof raw.groupConsent === 'object' ? { ...raw.groupConsent } : {},
-      overrides: {
-        local: raw.overrides?.local && typeof raw.overrides.local === 'object' ? { ...raw.overrides.local } : {},
-        cloud: raw.overrides?.cloud && typeof raw.overrides.cloud === 'object' ? { ...raw.overrides.cloud } : {},
-      },
-    };
-  } catch {
-    return createDefaultActivityPolicy();
+export class ActivityPolicyCorruptError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ActivityPolicyCorruptError';
   }
+}
+
+export function loadActivityPolicy(filePath = ACTIVITY_POLICY_FILE): ActivityPolicyState {
+  let rawText: string;
+  try {
+    rawText = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return createDefaultActivityPolicy();
+    // Corrupt/unreadable file MUST NOT silently wipe pauseUntil or reset revision (#06 fix).
+    throw new ActivityPolicyCorruptError(`policy_unreadable:${String((err as Error)?.message ?? err)}`);
+  }
+  let raw: Partial<ActivityPolicyState> | null = null;
+  try {
+    raw = JSON.parse(rawText) as Partial<ActivityPolicyState>;
+  } catch (err) {
+    throw new ActivityPolicyCorruptError(`policy_invalid_json:${String((err as Error)?.message ?? err)}`);
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ActivityPolicyCorruptError('policy_invalid_shape');
+  }
+  const base = createDefaultActivityPolicy();
+  const rawBoost = (raw as { localBoost?: unknown }).localBoost;
+  const localBoost = rawBoost && typeof rawBoost === 'object' && isHeatLevel((rawBoost as { level?: unknown }).level) && Number.isFinite(Number((rawBoost as { expiresAt?: unknown }).expiresAt))
+    ? { level: (rawBoost as { level: HeatLevel }).level, expiresAt: Number((rawBoost as { expiresAt: number }).expiresAt) }
+    : null;
+  return {
+    schema: 'tars-activity-policy-v1',
+    revision: Number.isInteger(raw.revision) && Number(raw.revision) > 0 ? Number(raw.revision) : 1,
+    updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : base.updatedAt,
+    localDefault: isHeatLevel(raw.localDefault) ? raw.localDefault : base.localDefault,
+    localBoost,
+    cloudDefault: (raw.cloudDefault === 'normal' || raw.cloudDefault === 'quiet') ? raw.cloudDefault : 'quiet',
+    cloudBudgetAuthorized: raw.cloudBudgetAuthorized === true,
+    pauseUntil: raw.pauseUntil == null ? null : (Number.isFinite(Number(raw.pauseUntil)) ? Number(raw.pauseUntil) : null),
+    quietStart: isValidHHMM(raw.quietStart) ? raw.quietStart : base.quietStart,
+    quietEnd: isValidHHMM(raw.quietEnd) ? raw.quietEnd : base.quietEnd,
+    globalGroupsEnabled: raw.globalGroupsEnabled === true,
+    groupConsent: raw.groupConsent && typeof raw.groupConsent === 'object' ? { ...raw.groupConsent } : {},
+    overrides: {
+      local: raw.overrides?.local && typeof raw.overrides.local === 'object' ? { ...raw.overrides.local } : {},
+      cloud: raw.overrides?.cloud && typeof raw.overrides.cloud === 'object' ? { ...raw.overrides.cloud } : {},
+    },
+  };
 }
 
 export function saveActivityPolicyAtomic(state: ActivityPolicyState, filePath = ACTIVITY_POLICY_FILE): void {
@@ -81,8 +103,14 @@ export interface ActivityPolicyRuntimeContext {
   gpuReasons?: string[];
   gpuFreeMiB?: number | null;
   gpuUsedRatio?: number | null;
+  targetGpuIndex?: number | null;
   ttsRunning?: boolean;
   routeSwitching: boolean;
+  unansweredCount?: number;
+  allowlisted?: boolean;
+  appliedRevision?: number | null;
+  lastDecisionAt?: number | null;
+  lastDecisionReason?: string | null;
 }
 
 export function createActivityPolicyHandler(options?: {
@@ -112,16 +140,27 @@ export function createActivityPolicyHandler(options?: {
       scopeKind,
       scopeKey,
       nowMs: now,
+      allowlisted: rt.allowlisted,
       gpuBusy: rt.gpuBusy,
+      unansweredCount: rt.unansweredCount,
       dshAwake: rt.dshAwake,
       schedulerConfirmed: rt.schedulerConfirmed,
       routeSwitching: rt.routeSwitching,
     });
+    const schedulerApplied = rt.appliedRevision != null && Number(rt.appliedRevision) === policy.revision;
     return {
       ok: true,
       policy,
       runtime: rt,
       effective,
+      schedulerReceipt: {
+        applied: schedulerApplied,
+        appliedRevision: rt.appliedRevision ?? null,
+        pendingRevision: schedulerApplied ? null : policy.revision,
+        status: schedulerApplied ? 'confirmed' : 'awaiting_confirmation',
+        lastDecisionAt: rt.lastDecisionAt ?? null,
+        lastDecisionReason: rt.lastDecisionReason ?? null,
+      },
       levels: HEAT_LEVELS.map((id) => ({ id, label: HEAT_LABELS[id] })),
       paused: policy.pauseUntil != null && policy.pauseUntil > now,
       pauseUntil: policy.pauseUntil != null && policy.pauseUntil > now ? policy.pauseUntil : null,
@@ -136,8 +175,17 @@ export function createActivityPolicyHandler(options?: {
 
     if (req.method === 'GET' && pathname === '/api/low-power/activity-policy') {
       try {
-        sendJson(res, 200, await buildResponse());
+        const u = new URL(req.url ?? pathname, 'http://127.0.0.1');
+        const scopeParam = (u.searchParams.get('scope') ?? 'owner_private').trim().slice(0, 64) || 'owner_private';
+        const scopeKind: ScopeKind = scopeParam === 'global'
+          ? 'global'
+          : (scopeParam.startsWith('group:') ? 'group_public' : 'owner_private');
+        sendJson(res, 200, await buildResponse(scopeKind, scopeParam));
       } catch (err) {
+        if (err instanceof ActivityPolicyCorruptError) {
+          sendJson(res, 503, { ok: false, error: 'policy_corrupt', detail: err.message, frozen: true });
+          return true;
+        }
         sendJson(res, 500, { ok: false, error: 'activity_policy_read_failed', detail: String((err as Error)?.message ?? err) });
       }
       return true;
@@ -176,6 +224,10 @@ export function createActivityPolicyHandler(options?: {
             saveActivityPolicyAtomic(next, filePath);
             sendJson(res, 200, await buildResponse());
           } catch (err) {
+            if (err instanceof ActivityPolicyCorruptError) {
+              sendJson(res, 503, { ok: false, error: 'policy_corrupt', detail: err.message, frozen: true });
+              return;
+            }
             sendJson(res, 500, { ok: false, error: 'persist_failed', detail: String((err as Error)?.message ?? err) });
           } finally {
             writeLock = false;
@@ -232,13 +284,30 @@ export function createActivityPolicyHandler(options?: {
                 return;
               }
               if (scopeRef === 'global') {
-                if (space === 'cloud') next.cloudDefault = level;
-                else next.localDefault = level;
+                if (space === 'cloud') {
+                  next.cloudDefault = level;
+                } else if (level === 'realtime') {
+                  // Separate temporary 30-min boost from persistent base gear (#02 fix).
+                  next.localBoost = { level: 'realtime', expiresAt: now + GLOBAL_ROLLING_CAPS.tempRealtimeBoostMs };
+                } else {
+                  next.localDefault = level;
+                  next.localBoost = null;
+                }
               } else {
-                const expiresAt = (space === 'local' && level === 'realtime')
-                  ? now + GLOBAL_ROLLING_CAPS.tempRealtimeBoostMs
-                  : null;
-                next.overrides[space][scopeRef] = { level, expiresAt };
+                const prevOv = current.overrides[space][scopeRef];
+                const fallbackBase: HeatLevel = space === 'cloud' ? current.cloudDefault : current.localDefault;
+                const preservedBase: HeatLevel = (prevOv && isHeatLevel(prevOv.level) && prevOv.level !== 'realtime')
+                  ? prevOv.level
+                  : fallbackBase;
+                if (space === 'local' && level === 'realtime') {
+                  next.overrides[space][scopeRef] = {
+                    level: preservedBase,
+                    expiresAt: null,
+                    boost: { level: 'realtime', expiresAt: now + GLOBAL_ROLLING_CAPS.tempRealtimeBoostMs },
+                  };
+                } else {
+                  next.overrides[space][scopeRef] = { level, expiresAt: null, boost: null };
+                }
               }
             }
             if (typeof body.quietStart === 'string') {
@@ -258,6 +327,10 @@ export function createActivityPolicyHandler(options?: {
             saveActivityPolicyAtomic(next, filePath);
             sendJson(res, 200, await buildResponse(scopeRef.startsWith('group:') ? 'group_public' : 'owner_private', scopeRef));
           } catch (err) {
+            if (err instanceof ActivityPolicyCorruptError) {
+              sendJson(res, 503, { ok: false, error: 'policy_corrupt', detail: err.message, frozen: true });
+              return;
+            }
             sendJson(res, 500, { ok: false, error: 'persist_failed', detail: String((err as Error)?.message ?? err) });
           } finally {
             writeLock = false;

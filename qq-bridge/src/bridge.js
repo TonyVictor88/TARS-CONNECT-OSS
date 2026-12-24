@@ -246,6 +246,7 @@ import {
 // WhaleLife 移植（WL-3）：按需看屏复用 WL-1 的纯模块与 see.js 的抓帧/裁剪/灰度网格能力。
 import { screenView } from './whalelife-vision.mjs';
 import { createDesktopController } from './desktop-control.mjs';
+import { resolveDailyOp } from './qq-daily-ops.mjs';
 import { annotateInboundImagesWithWdTagger, annotateMessageImagesWithWdTagger } from './wd-tagger-client.mjs';
 import { getWhalelifeAdapter } from './whalelife-adapter.mjs';
 import { validateLanUrl, captureScreenTargetFrame, cropImageBuffer, frameToLumaGrid, resolveFfmpeg } from './see.js';
@@ -26646,6 +26647,60 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
             log(`[reserved2] 工具拍一拍失败 ${key}:`, error?.message ?? error);
             sendJson({ ok: false, error: `拍一拍失败：${error?.message ?? error}` }, error?.statusCode ?? 500);
+          }
+          return;
+        }
+        // ── SnowLuma / OneBot 日常 QQ 拓展操作（统一四域入口：group_notice / group_file / qzone / social_manage）──
+        if (req.method === 'POST' && url.pathname === '/api/socialV2/daily-op') {
+          const body = await readBody();
+          const key = String(body.key ?? '').trim();
+          const domain = String(body.domain ?? '').trim();
+          const action = String(body.action ?? '').trim();
+          const params = body.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {};
+          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+          if (currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return; }
+          { const err = sendAuthError(key, req.headers['x-agent-token'], { missingTokenMsg: 'reserved2 模式日常 QQ 操作必须携带 agent token' }); if (err) { sendJson({ ok: false, error: err }, 403); return; } }
+          if (socialV2.paused) { sendJson({ ok: false, error: '二代 AI 已暂停，不能执行日常 QQ 操作' }, 403); return; }
+          const keyMatch = /^(group|private):(\d+)$/.exec(key);
+          if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
+          const kind = keyMatch[1];
+          const id = Number(keyMatch[2]);
+          if (!Number.isFinite(id) || id <= 0 || !modeAllowed(key, kind, id, cfg, currentMode)) {
+            sendJson({ ok: false, error: '当前模式不允许操作该会话' }, 403);
+            return;
+          }
+          const resolved = resolveDailyOp(domain, action, params, {
+            key,
+            ownerQQ: cfg.ownerQQ,
+            allowHighRiskFromGroup: cfg.socialV2?.allowHighRiskGroupOps === true,
+            existsSync: fs.existsSync,
+          });
+          if (!resolved.ok) {
+            sendJson({ ok: false, error: resolved.error }, resolved.status ?? 400);
+            return;
+          }
+          if (resolved.risk !== 'read') {
+            const deny = gateDeny('send', `qq_${domain}.${action}`, key);
+            if (deny) { sendJson({ ok: false, error: deny }, 403); return; }
+            if (shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许执行写操作' }, 403); return; }
+          }
+          if (breakerOpen()) {
+            logBreakerSkip();
+            sendJson({ ok: false, error: '⛔ 熔断中，暂停日常 QQ 操作' }, 503);
+            return;
+          }
+          try {
+            const data = await bot.raw(resolved.onebotAction, resolved.onebotParams);
+            noteBreakerSuccess();
+            log(`[reserved2] 日常操作 ${key} ${resolved.summary} risk=${resolved.risk}`);
+            if (resolved.risk !== 'read') {
+              appendActivity(`${key} [reserved2] 日常操作 ${resolved.summary}`);
+            }
+            sendJson({ ok: true, key, domain, action, risk: resolved.risk, onebotAction: resolved.onebotAction, data: data ?? null });
+          } catch (error) {
+            noteBreakerFailure();
+            log(`[reserved2] 日常操作失败 ${key} ${resolved.summary}:`, error?.message ?? error);
+            sendJson({ ok: false, error: `操作失败（${resolved.onebotAction}）：${error?.message ?? error}` }, error?.statusCode ?? 500);
           }
           return;
         }

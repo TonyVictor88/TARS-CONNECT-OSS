@@ -4973,7 +4973,7 @@ export function buildLiveStreamFfmpegArgs(rawTarget = {}, backend = 'gfxcapture'
   // 报「low delay forcing is only available for mpeg2」并打不开编码器（实测 status=-22）。
   const head = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-fflags', 'nobuffer'];
   const tail = ['-an', '-sn', '-dn', '-c:v', 'mjpeg', '-q:v', '6', '-f', 'image2pipe', 'pipe:1'];
-  const scaleExpr = `scale='min(${target.maxWidth},iw)':-2`;
+  const scaleExpr = `scale='min(${target.maxWidth},iw)':-2:flags=fast_bilinear`;
 
   if (wantGfx) {
     let src = '';

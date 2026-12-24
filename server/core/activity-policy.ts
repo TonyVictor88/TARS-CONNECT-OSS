@@ -119,9 +119,15 @@ export const ACTIVITY_REASON_TEXT: Readonly<Record<ActivityReasonCode, string>> 
   delivery_unknown: '出站回执未知，保留占位，绝不重复发送。',
 };
 
+export interface ActivityBoost {
+  level: HeatLevel;
+  expiresAt: number;
+}
+
 export interface ActivityScopeOverride {
   level: HeatLevel;
   expiresAt?: number | null;
+  boost?: ActivityBoost | null;
 }
 
 export interface ActivityPolicyState {
@@ -129,6 +135,7 @@ export interface ActivityPolicyState {
   revision: number;
   updatedAt: number;
   localDefault: HeatLevel;
+  localBoost?: ActivityBoost | null;
   cloudDefault: HeatLevel;
   cloudBudgetAuthorized: boolean;
   pauseUntil: number | null;
@@ -148,6 +155,7 @@ export function createDefaultActivityPolicy(now = Date.now()): ActivityPolicySta
     revision: 1,
     updatedAt: now,
     localDefault: 'normal',
+    localBoost: null,
     cloudDefault: 'quiet',
     cloudBudgetAuthorized: false,
     pauseUntil: null,
@@ -234,14 +242,24 @@ export function resolveEffectiveHeat(input: EffectiveHeatInput): EffectiveHeatRe
   const defaultLevel = isCloudProfile ? pol.cloudDefault : pol.localDefault;
   const scopeKey = String(input.scopeKey ?? '').trim();
   const rawOverride = scopeKey && scopeKey !== 'global' ? pol.overrides[spaceKey]?.[scopeKey] : undefined;
-  const overrideValid = Boolean(
-    rawOverride
-      && isHeatLevel(rawOverride.level)
-      && (rawOverride.expiresAt == null || rawOverride.expiresAt > now),
-  );
-  const requestedLevel: HeatLevel = overrideValid && rawOverride ? rawOverride.level : defaultLevel;
+  const overrideHasValidLevel = Boolean(rawOverride && isHeatLevel(rawOverride.level));
+  const overrideNotExpired = Boolean(rawOverride && (rawOverride.expiresAt == null || rawOverride.expiresAt > now));
+  const overrideValid = overrideHasValidLevel && overrideNotExpired;
+
+  // Base gear survives temporary 30-min realtime boost expiration (#02 fix).
+  const baseLevel: HeatLevel = overrideValid && rawOverride ? rawOverride.level : defaultLevel;
+  const activeBoost: ActivityBoost | null = !isCloudProfile
+    ? (overrideValid && rawOverride?.boost && isHeatLevel(rawOverride.boost.level) && rawOverride.boost.expiresAt > now
+        ? rawOverride.boost
+        : (!overrideValid && pol.localBoost && isHeatLevel(pol.localBoost.level) && pol.localBoost.expiresAt > now
+            ? pol.localBoost
+            : null))
+    : null;
+  const requestedLevel: HeatLevel = activeBoost ? activeBoost.level : baseLevel;
   const inherited = !overrideValid;
-  const expiresAt = overrideValid && rawOverride?.expiresAt != null ? rawOverride.expiresAt : null;
+  const expiresAt = activeBoost
+    ? activeBoost.expiresAt
+    : (overrideValid && rawOverride?.expiresAt != null ? rawOverride.expiresAt : null);
 
   const blockWith = (reasonCode: ActivityReasonCode): EffectiveHeatResult => ({
     requestedLevel,
@@ -267,7 +285,8 @@ export function resolveEffectiveHeat(input: EffectiveHeatInput): EffectiveHeatRe
   if (input.scopeKind === 'external_private') return blockWith('group_off');
   if (input.scopeKind === 'group_public') {
     const consented = Boolean(scopeKey && pol.groupConsent?.[scopeKey] === true);
-    if (input.allowlisted === false || !pol.globalGroupsEnabled || !consented) {
+    // Positive whitelist confirmation required (#07 fix): unknown/undefined whitelist stays blocked.
+    if (input.allowlisted !== true || !pol.globalGroupsEnabled || !consented) {
       return blockWith('group_off');
     }
   }
@@ -360,6 +379,7 @@ export function computeUnansweredBackoffMin(baseCoolMin: number, unansweredCount
 }
 
 export interface GpuCardLike {
+  index?: number;
   total: number;
   used: number;
   free: number;
@@ -371,15 +391,19 @@ export interface GpuContentionResult {
   freeMiB: number | null;
   usedRatio: number | null;
   ttsRunning: boolean;
+  targetGpuIndex: number | null;
 }
 
 /**
  * Pure GPU/TTS contention evaluator (zero I/O, zero polling).
- * Marks gpuBusy when TTS GPU service is running or any valid card crosses free/utilization thresholds.
+ * - If targetGpuIndex is specified and present in cards, evaluates ONLY that inference card (avoids false downgrade on multi-GPU rigs).
+ * - If ttsBusy is explicitly false (TTS idle/listening only), does not trigger tts_running contention.
  */
 export function evaluateGpuContention(input: {
   cards?: readonly GpuCardLike[];
   ttsRunning?: boolean;
+  ttsBusy?: boolean;
+  targetGpuIndex?: number | null;
   minFreeMiB?: number;
   maxUsedRatio?: number;
 }): GpuContentionResult {
@@ -387,12 +411,22 @@ export function evaluateGpuContention(input: {
   const maxRatio = Number.isFinite(input.maxUsedRatio) ? Number(input.maxUsedRatio) : 0.9;
   const reasons: string[] = [];
   const ttsRunning = input.ttsRunning === true;
-  if (ttsRunning) reasons.push('tts_running');
+  const ttsActive = typeof input.ttsBusy === 'boolean' ? input.ttsBusy : ttsRunning;
+  if (ttsActive) reasons.push('tts_running');
+
+  const rawTarget = input.targetGpuIndex;
+  const targetIdx = rawTarget !== null && rawTarget !== undefined && Number.isInteger(Number(rawTarget)) && Number(rawTarget) >= 0
+    ? Number(rawTarget)
+    : null;
+
+  const allCards = Array.isArray(input.cards) ? input.cards : [];
+  const filteredCards = targetIdx !== null
+    ? allCards.filter((c, i) => (c?.index !== undefined ? Number(c.index) : i) === targetIdx)
+    : allCards;
 
   let minCardFree: number | null = null;
   let maxCardRatio: number | null = null;
-  const cards = Array.isArray(input.cards) ? input.cards : [];
-  for (const c of cards) {
+  for (const c of filteredCards) {
     const total = Number(c?.total);
     const used = Number(c?.used);
     const free = Number(c?.free);
@@ -412,5 +446,6 @@ export function evaluateGpuContention(input: {
     freeMiB: minCardFree,
     usedRatio: maxCardRatio,
     ttsRunning,
+    targetGpuIndex: targetIdx,
   };
 }

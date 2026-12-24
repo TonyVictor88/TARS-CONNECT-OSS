@@ -76,6 +76,7 @@ export type LowPowerOpsDeps = {
   stop?: (input: { model?: string; port?: number }) => Record<string, unknown>;
   /** W172：切挡写透传（先 vivian 3220，再桥 3100 兜底）；默认 proxyAwarenessGear。 */
   awarenessPost?: typeof proxyAwarenessGear;
+  strictDshAuthoritative?: boolean;
 };
 
 /** 切挡意图校验：只认 gear / gearPolicy 两个白名单字段，非法值一律 400。 */
@@ -276,14 +277,13 @@ export async function handleLowPowerPost(
         }
         writeBusy = true;
         try {
-          const out = await (deps.awarenessPost ?? proxyAwarenessGear)(intent.payload);
-          const gear = out.ok
-            ? (out.response.gear ?? intent.payload.gear ?? null)
-            : (intent.payload.gear ?? null);
-          const gearPolicy = out.ok
-            ? (out.response.gearPolicy ?? intent.payload.gearPolicy ?? null)
-            : (intent.payload.gearPolicy ?? null);
-          // 切挡写无论上下游是否在线都回 200（失败只带 ok:false），绝不 500。
+          const strictDsh = deps.strictDshAuthoritative === true || process.env.TARS_DSH_AUTHORITATIVE === '1';
+          const out = deps.awarenessPost
+            ? await deps.awarenessPost(intent.payload)
+            : await proxyAwarenessGear(intent.payload, { strictDshAuthoritative: strictDsh });
+          const gear = out.ok ? (out.response.gear ?? null) : null;
+          const gearPolicy = out.ok ? (out.response.gearPolicy ?? null) : null;
+          // 切挡写失败绝不伪造成功或回显未确认的目标档位 (#03 fix)。
           sendJson(res, 200, out.ok
             ? { ok: true, gear, gearPolicy, via: out.via }
             : { ok: false, error: out.error, gear, gearPolicy, via: null });

@@ -1294,7 +1294,7 @@ export function normalizeAwarenessState(raw: unknown, flags: string[] = []): Awa
     recentItems: sanitizeAwarenessItems(r.recentItems ?? r.items),
     degradedFlags: base.degradedFlags,
     schedulerOwner: typeof r.schedulerOwner === 'string' && r.schedulerOwner.trim() ? r.schedulerOwner.trim().slice(0, 40) : null,
-    schedulerConfirmed: r.schedulerOwner === 'dsh-superagent' || r.schedulerConfirmed === true,
+    schedulerConfirmed: typeof r.schedulerConfirmed === 'boolean' ? r.schedulerConfirmed : (r.schedulerOwner === 'dsh-superagent'),
     passiveMode: typeof r.passiveMode === 'string' && r.passiveMode.trim() ? r.passiveMode.trim().slice(0, 32) : null,
     scheduledFor: Number.isFinite(Number(r.scheduledFor)) && Number(r.scheduledFor) > 0 ? Number(r.scheduledFor) : null,
   };
@@ -1391,8 +1391,13 @@ export function awarenessPostJson(
             return;
           }
           const status = cres.statusCode ?? 0;
-          if (status >= 200 && status < 300 && data && typeof data === 'object') resolve(data as Record<string, unknown>);
-          else reject(new Error(`http_${status}`));
+          if (status >= 200 && status < 300 && data && typeof data === 'object') {
+            if ((data as { ok?: unknown }).ok === false) {
+              reject(new Error('rejected:' + String((data as { error?: unknown }).error ?? 'rejected').slice(0, 80)));
+              return;
+            }
+            resolve(data as Record<string, unknown>);
+          } else reject(new Error(`http_${status}`));
         });
       },
     );
@@ -1474,16 +1479,24 @@ export async function proxyAwarenessGear(
   let lastError = '';
   try {
     const response = await postVivian(payload);
+    if (response && typeof response === 'object' && response.ok === false) {
+      return { ok: false, error: 'vivian_rejected:' + String(response.error ?? 'rejected').slice(0, 80) };
+    }
     invalidateLowPowerCache();
     return { ok: true, via: 'vivian', response };
   } catch (error) {
-    lastError = 'vivian:' + String((error as Error)?.message ?? error).slice(0, 80);
+    const msg = String((error as Error)?.message ?? error).slice(0, 80);
+    if (msg.startsWith('rejected:')) return { ok: false, error: 'vivian_' + msg };
+    lastError = 'vivian:' + msg;
   }
   if (!allowFallback) {
     return { ok: false, error: 'dsh_authoritative_write_failed' + (lastError ? `:${lastError}` : '') };
   }
   try {
     const response = await postBridge(payload);
+    if (response && typeof response === 'object' && response.ok === false) {
+      return { ok: false, error: 'bridge_rejected:' + String(response.error ?? 'rejected').slice(0, 80) };
+    }
     invalidateLowPowerCache();
     return { ok: true, via: 'bridge', response };
   } catch (error) {

@@ -471,7 +471,15 @@ function buildObsViewModel(watchData, shotsData, uiState) {
   });
 
   const rawShots = Array.isArray(s.shots) ? s.shots : [];
-  const lastShot = rawShots.length ? rawShots[rawShots.length - 1] : null;
+  // listSeeShots 返回最新在前；按时间戳兜底取最新一条，避免错取最旧的冷启动样本。
+  const lastShot = rawShots.length
+    ? rawShots.reduce((best, cur) => {
+        if (!best) return cur;
+        const bt = Date.parse(String(best.at || '')) || 0;
+        const ct = Date.parse(String(cur.at || '')) || 0;
+        return ct >= bt ? cur : best;
+      }, null)
+    : null;
   const shotUrl = lastShot && lastShot.dir
     ? `/api/see/shot?dir=${encodeURIComponent(lastShot.dir)}&n=1`
     : null;
@@ -2031,12 +2039,12 @@ function refreshStage(state, vm) {
   /* HUD 角标。 */
   state.hudSource.textContent = cropLabel || vm.status.sourceName || backendLabel || '';
   if (latencyMs == null) {
-    state.hudLatency.textContent = '延迟 —';
+    state.hudLatency.textContent = '看屏响应 —';
     state.hudLatency.classList.remove('is-ok', 'is-warn');
   } else {
-    state.hudLatency.textContent = '延迟 ' + latencyMs + 'ms';
-    state.hudLatency.classList.toggle('is-warn', latencyMs > 800);
-    state.hudLatency.classList.toggle('is-ok', latencyMs <= 800);
+    state.hudLatency.textContent = '看屏响应 ' + latencyMs + 'ms';
+    state.hudLatency.classList.toggle('is-warn', latencyMs > 1500);
+    state.hudLatency.classList.toggle('is-ok', latencyMs <= 1500);
   }
   const bad = Number(blackFrames) > 0 || Number(frozenFrames) > 0;
   state.hudFrames.textContent = `黑帧 ${blackFrames} · 冻结 ${frozenFrames}`;

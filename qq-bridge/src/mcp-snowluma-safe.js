@@ -5964,6 +5964,71 @@ if (cfg.socialV2?.tools?.browser !== false) {
   }
 }
 
+// ── 日常 QQ 拓展四域工具（统一走 /api/socialV2/daily-op + qq-daily-ops.mjs 校验）──
+async function callDailyOpTool({ domain, key, token, action, params }) {
+  try {
+    const data = await agentApi('/api/socialV2/daily-op', {
+      method: 'POST',
+      headers: agentAuthHeader(key, token),
+      body: JSON.stringify({ key, domain, action, params: params && typeof params === 'object' ? params : {} }),
+    });
+    if (!data || data.ok === false) {
+      return { content: [{ type: 'text', text: `${domain}.${action} 失败：${data?.error ?? '未知错误'}` }], isError: true };
+    }
+    return { content: [{ type: 'text', text: JSON.stringify(data) }] };
+  } catch (error) {
+    return { content: [{ type: 'text', text: `${domain}.${action} 异常：${error?.message ?? error}` }], isError: true };
+  }
+}
+
+server.tool(
+  'qq_group_notice',
+  '管理 QQ 群公告（SnowLuma 原生）。action: list(查群公告) / send(发公告，需主人私聊) / delete(删公告，需主人私聊)。',
+  {
+    key: z.string().describe('会话 key（group:群号 或 private:QQ号）'),
+    token: z.string().optional().describe('会话令牌'),
+    action: z.enum(['list', 'send', 'delete']).describe('操作类型'),
+    params: z.record(z.string(), z.any()).optional().describe('参数：{ groupId, content?, pinned?, image?, noticeId? }'),
+  },
+  async ({ key, token, action, params }) => callDailyOpTool({ domain: 'group_notice', key, token, action, params })
+);
+
+server.tool(
+  'qq_group_file',
+  '管理 QQ 群文件与私聊文件（SnowLuma 原生）。只读：list_root / list_folder / get_url / get_private_url；高危写（默认主人私聊）：upload / upload_private / create_folder / rename / move / delete / delete_folder。',
+  {
+    key: z.string().describe('会话 key（group:群号 或 private:QQ号）'),
+    token: z.string().optional().describe('会话令牌'),
+    action: z.enum(['list_root', 'list_folder', 'get_url', 'get_private_url', 'upload', 'upload_private', 'create_folder', 'rename', 'move', 'delete', 'delete_folder']).describe('操作类型'),
+    params: z.record(z.string(), z.any()).optional().describe('参数：{ groupId?, userId?, folderId?, fileId?, file?, name?, newName?, parentDirectory?, targetDirectory? }'),
+  },
+  async ({ key, token, action, params }) => callDailyOpTool({ domain: 'group_file', key, token, action, params })
+);
+
+server.tool(
+  'qq_qzone',
+  '操作 QQ 空间说说（SnowLuma 原生）。post(发说说) / delete(删说说) / like(点赞) / unlike(取消赞) / comment(评论) / ban(空间拉黑)。写与外发默认仅限主人私聊触发。',
+  {
+    key: z.string().describe('会话 key（group:群号 或 private:QQ号）'),
+    token: z.string().optional().describe('会话令牌'),
+    action: z.enum(['post', 'delete', 'like', 'unlike', 'comment', 'ban']).describe('操作类型'),
+    params: z.record(z.string(), z.any()).optional().describe('参数：{ content?, images?, ugcRight?, tid?, targetUin?, userId?, enable?, abstime? }'),
+  },
+  async ({ key, token, action, params }) => callDailyOpTool({ domain: 'qzone', key, token, action, params })
+);
+
+server.tool(
+  'qq_social_manage',
+  'QQ 日常社交与群管理（SnowLuma 原生）。只读：emoji_likes / essence_list / todo_list / shut_list / system_msg / honor；日常写：todo_set / todo_done / todo_cancel / sign / like；高危管理（默认主人私聊）：card / special_title / ban / whole_ban / kick / admin / group_name / group_leave / essence_set / essence_del / friend_req / group_req / friend_remark / group_remark / longnick / online_status。',
+  {
+    key: z.string().describe('会话 key（group:群号 或 private:QQ号）'),
+    token: z.string().optional().describe('会话令牌'),
+    action: z.enum(['emoji_likes', 'essence_list', 'essence_set', 'essence_del', 'todo_list', 'todo_set', 'todo_done', 'todo_cancel', 'sign', 'like', 'shut_list', 'system_msg', 'honor', 'card', 'special_title', 'ban', 'whole_ban', 'kick', 'admin', 'group_name', 'group_leave', 'friend_req', 'group_req', 'friend_remark', 'group_remark', 'longnick', 'online_status']).describe('操作类型'),
+    params: z.record(z.string(), z.any()).optional().describe('对应动作参数，如 { groupId, userId, messageId, duration, enable, card, specialTitle, groupName, flag, approve, remark, longNick, status, times }'),
+  },
+  async ({ key, token, action, params }) => callDailyOpTool({ domain: 'social_manage', key, token, action, params })
+);
+
 // ── 目录入口：qq_tool_describe / qq_tool_call ───────────────────────────────
 //
 // 上面 36 个工具（以及被开关/模式关掉、以后可能打开的那些）都不进 tools/list，

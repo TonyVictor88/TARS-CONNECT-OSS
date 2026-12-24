@@ -166,10 +166,12 @@ export interface LowPowerRuntimeView {
 export interface LowPowerPipelineView {
   bridgeOnline: boolean;
   statsSource: 'live' | 'disk_cache';
+  passiveOnly?: boolean;
   stage: string;
   heartbeat: {
     rateSec: number;
     mode: string;
+    passiveOnly?: boolean;
     pulseRemainingMs: number | null;
     lastActionAt: number | null;
   };
@@ -429,13 +431,16 @@ export async function enrichLowPowerResponse(
   const directives = normalizeLowPowerDirectives(rawDirectives);
   const controlOverride = normalizeLowPowerControlOverride(rawControlOverride);
 
+  const upstreamPassive = upstreamPipeline?.passiveOnly === true || upstreamHb?.passiveOnly === true || upstreamHb?.mode === 'passive' || mode === 'passive';
   const pipeline: LowPowerPipelineView = {
     bridgeOnline,
     statsSource,
+    passiveOnly: upstreamPassive,
     stage: typeof upstreamPipeline?.stage === 'string' ? upstreamPipeline.stage : (bridgeOnline ? 'watching' : 'offline_cache'),
     heartbeat: {
       rateSec: typeof upstreamHb?.rateSec === 'number' && Number.isFinite(upstreamHb.rateSec) ? upstreamHb.rateSec : fallbackRateSec,
       mode: typeof upstreamHb?.mode === 'string' ? upstreamHb.mode : mode,
+      passiveOnly: upstreamPassive,
       pulseRemainingMs:
         typeof upstreamHb?.pulseRemainingMs === 'number' && Number.isFinite(upstreamHb.pulseRemainingMs)
           ? upstreamHb.pulseRemainingMs
