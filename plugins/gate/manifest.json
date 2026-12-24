@@ -10,9 +10,7 @@
   "icon": "shield",
   "description": "受控动作总闸 + 运行时安全监管：行为开关、L0硬闸、记忆检疫、四态熔断与联网纠错",
   "deps": [],
-  "featureIds": [
-    "bridgeSwitch"
-  ],
+  "featureIds": [],
   "permissions": [
     "api:register:get",
     "legacy:proxy:get",

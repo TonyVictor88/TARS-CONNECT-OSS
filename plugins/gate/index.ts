@@ -19,7 +19,7 @@ export const pageMeta = {
   sub: '受控动作总闸 · L0硬闸 · 记忆检疫 · 联网纠错',
   icon: 'shield',
   stage: 'P2',
-  featureIds: ['bridgeSwitch'],
+  featureIds: [],
 };
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));

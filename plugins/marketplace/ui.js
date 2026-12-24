@@ -103,16 +103,22 @@ function buildMarketplace(ctx) {
   wrap.style.gap = '14px';
 
   // Block 1: Overview KPIs + clear 3-step guide
-  const guideBlk = makeBlock('市场概览与操作指引', '注册表加载中…');
+  const guideBlk = makeBlock('插件全局统计与版本监控', '注册表加载中…');
   const kpiRow = el('div', 'kpi-row');
+  const kpiTotal = buildKpiCard('全部', '—', '');
   const kpiEnabled = buildKpiCard('已启用', '—', 'state-ok');
   const kpiDisabled = buildKpiCard('未启用', '—', 'state-degraded');
   const kpiAvailable = buildKpiCard('未安装', '—', '');
-  const kpiCore = buildKpiCard('核心组件', '—', '');
+  const kpiUpdates = buildKpiCard('可升级', '—', 'state-degraded');
+  const kpiLocal = buildKpiCard('本地独有', '—', '');
+  const kpiWarn = buildKpiCard('异常/告警', '—', '');
+  kpiRow.appendChild(kpiTotal.card);
   kpiRow.appendChild(kpiEnabled.card);
   kpiRow.appendChild(kpiDisabled.card);
   kpiRow.appendChild(kpiAvailable.card);
-  kpiRow.appendChild(kpiCore.card);
+  kpiRow.appendChild(kpiUpdates.card);
+  kpiRow.appendChild(kpiLocal.card);
+  kpiRow.appendChild(kpiWarn.card);
   guideBlk.body.appendChild(kpiRow);
 
   const guideTable = el('div', 'readout');
@@ -155,25 +161,34 @@ function buildMarketplace(ctx) {
   installInput.style.display = 'none';
 
   const installBtn = makeActionBtn('安装插件 ZIP', 'is-active', () => { installInput.click(); });
+  const rescanBtn = makeActionBtn('重新扫描', '', () => { void rescanPlugins(ctx, rescanBtn); });
   const refreshBtn = makeActionBtn('刷新列表', '', () => { void load(ctx); });
-  const manageBtn = makeActionBtn('插件管理 / 重扫', '', () => { openHash('#plugins'); });
+  const manageBtn = makeActionBtn('旧清单页', '', () => { openHash('#plugins'); });
 
   topRow.appendChild(search);
   topRow.appendChild(installBtn);
+  topRow.appendChild(rescanBtn);
   topRow.appendChild(refreshBtn);
   topRow.appendChild(manageBtn);
   topRow.appendChild(installInput);
+
+  const stateTabRow = el('div', '');
+  stateTabRow.style.display = 'flex';
+  stateTabRow.style.flexWrap = 'wrap';
+  stateTabRow.style.gap = '8px';
+  stateTabRow.style.marginTop = '10px';
 
   const tabRow = el('div', '');
   tabRow.style.display = 'flex';
   tabRow.style.flexWrap = 'wrap';
   tabRow.style.gap = '8px';
-  tabRow.style.marginTop = '12px';
+  tabRow.style.marginTop = '8px';
 
-  const note = el('div', 'setting-hint', '正在读取注册表…');
+  const note = el('div', 'setting-hint', '正在读取全量插件清单与市场注册表…');
   note.style.marginTop = '10px';
 
   toolBlk.body.appendChild(topRow);
+  toolBlk.body.appendChild(stateTabRow);
   toolBlk.body.appendChild(tabRow);
   toolBlk.body.appendChild(note);
 
@@ -188,8 +203,29 @@ function buildMarketplace(ctx) {
   wrap.appendChild(sectionsHost);
 
   let selectedCat = 'all';
+  let selectedState = 'all';
   let allCategories = [];
   let fullItems = [];
+
+  const rescanPlugins = async (activeCtx, btnEl) => {
+    note.textContent = '正在重新扫描本地插件目录…';
+    const res = await postWithWriteGate(activeCtx || ctx, {
+      pluginId: 'plugins',
+      family: 'rescan',
+      action: 'rescan',
+      url: '/api/plugins/rescan',
+      body: {},
+      buttonEl: btnEl,
+      lockKey: 'market-rescan',
+      busyText: '扫描中…',
+    });
+    if (res && res.ok) {
+      note.textContent = '重新扫描完成，统计与版本状态已刷新。';
+      await load(activeCtx || ctx);
+    } else {
+      note.textContent = '重扫失败：' + ((res && res.error) || 'unknown');
+    }
+  };
 
   const togglePlugin = async (item, btnEl) => {
     const nextEnabled = !item.enabled;
@@ -244,6 +280,24 @@ function buildMarketplace(ctx) {
   });
 
   const renderTabs = () => {
+    stateTabRow.replaceChildren();
+    const stateDefs = [
+      { id: 'all', name: '全部状态 (' + fullItems.length + ')' },
+      { id: 'installed', name: '已安装 (' + fullItems.filter((x) => x.installed).length + ')' },
+      { id: 'uninstalled', name: '未安装 (' + fullItems.filter((x) => !x.installed).length + ')' },
+      { id: 'update_available', name: '可升级 (' + fullItems.filter((x) => x.versionStatus === 'update_available').length + ')' },
+      { id: 'local_only', name: '本地独有 (' + fullItems.filter((x) => x.source === 'local_only').length + ')' },
+      { id: 'warn', name: '异常/告警 (' + fullItems.filter((x) => x.liveStatus === 'broken' || x.liveStatus === 'warn').length + ')' },
+    ];
+    stateDefs.forEach((d) => {
+      const btn = makeActionBtn(d.name, d.id === selectedState ? 'is-active' : '', () => {
+        selectedState = d.id;
+        renderTabs();
+        renderSections();
+      });
+      stateTabRow.appendChild(btn);
+    });
+
     tabRow.replaceChildren();
     const counts = new Map();
     fullItems.forEach((it) => counts.set(it.category, (counts.get(it.category) || 0) + 1));
@@ -304,9 +358,22 @@ function buildMarketplace(ctx) {
     head.appendChild(left);
     head.appendChild(statusEl);
 
-    // Meta line: id · Tier · compat
+    // Meta line: id · version comparison · compat
     const compatLabel = item.compat && !item.compat.compatible ? '不兼容' : '兼容';
-    const meta = el('div', 'setting-hint', item.id + ' · Tier ' + item.tier + ' · ' + compatLabel);
+    const verStatusMap = {
+      up_to_date: '已最新',
+      update_available: '可升级',
+      ahead: '本地较新',
+      uninstalled: '未安装',
+      local_only: '本地独有',
+    };
+    const verTag = verStatusMap[item.versionStatus] || '未知';
+    const verText = item.installed
+      ? (item.latestVersion
+          ? `已装 v${item.installedVersion || item.version} / 市场 v${item.latestVersion} (${verTag})`
+          : `已装 v${item.installedVersion || item.version} (${verTag})`)
+      : `市场 v${item.latestVersion || item.version} (${verTag})`;
+    const meta = el('div', 'setting-hint', `${item.id} · ${verText} · ${compatLabel}`);
 
     // Description
     const desc = el('div', '', item.description || '暂无说明');
@@ -389,8 +456,13 @@ function buildMarketplace(ctx) {
     const q = (search.value || '').trim().toLowerCase();
     const filtered = fullItems.filter((it) => {
       if (selectedCat !== 'all' && it.category !== selectedCat) return false;
+      if (selectedState === 'installed' && !it.installed) return false;
+      if (selectedState === 'uninstalled' && it.installed) return false;
+      if (selectedState === 'update_available' && it.versionStatus !== 'update_available') return false;
+      if (selectedState === 'local_only' && it.source !== 'local_only') return false;
+      if (selectedState === 'warn' && it.liveStatus !== 'broken' && it.liveStatus !== 'warn') return false;
       if (!q) return true;
-      const hay = [it.id, it.name, it.description, it.category].join(' ').toLowerCase();
+      const hay = [it.id, it.name, it.description, it.category, it.versionStatus].join(' ').toLowerCase();
       return hay.includes(q);
     });
 
@@ -444,17 +516,25 @@ function buildMarketplace(ctx) {
       }
       allCategories = Array.isArray(data.categories) ? data.categories : [];
       fullItems = Array.isArray(data.items) ? data.items : [];
+      const st = data.stats || {};
 
-      const enabledN = fullItems.filter((x) => x.installed && x.enabled).length;
-      const disabledN = fullItems.filter((x) => x.installed && !x.enabled).length;
-      const availN = fullItems.filter((x) => !x.installed).length;
-      const coreN = fullItems.filter((x) => x.core).length;
+      const totalN = st.total ?? fullItems.length;
+      const enabledN = st.enabled ?? fullItems.filter((x) => x.installed && x.enabled).length;
+      const disabledN = st.disabled ?? fullItems.filter((x) => x.installed && !x.enabled).length;
+      const availN = st.uninstalled ?? fullItems.filter((x) => !x.installed).length;
+      const updateN = st.updateAvailable ?? fullItems.filter((x) => x.versionStatus === 'update_available').length;
+      const localN = st.localOnly ?? fullItems.filter((x) => x.source === 'local_only').length;
+      const warnN = st.brokenOrWarn ?? fullItems.filter((x) => x.liveStatus === 'broken' || x.liveStatus === 'warn').length;
+
+      kpiTotal.num.textContent = String(totalN);
       kpiEnabled.num.textContent = String(enabledN);
       kpiDisabled.num.textContent = String(disabledN);
       kpiAvailable.num.textContent = String(availN);
-      kpiCore.num.textContent = String(coreN);
-      guideBlk.rightEl.textContent = '共 ' + fullItems.length + ' 项 · 更新于 ' + (data.updatedAt || '-');
-      note.textContent = '提示：点「停用」立即关闭但不删文件；彻底卸载请移出 plugins/<id>/ 后到「插件」管理页重扫。';
+      kpiUpdates.num.textContent = String(updateN);
+      kpiLocal.num.textContent = String(localN);
+      kpiWarn.num.textContent = String(warnN);
+      guideBlk.rightEl.textContent = `总计 ${totalN} · 已装 ${enabledN + disabledN} · 未装 ${availN} · 可升级 ${updateN} · 更新于 ${data.updatedAt || '-'}`;
+      note.textContent = '已汇总所有市场登记与本地独有插件；支持按状态/分类筛选、版本对比、一键启停与重新扫描。';
 
       renderTabs();
       renderSections();

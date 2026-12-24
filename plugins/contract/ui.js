@@ -1,6 +1,5 @@
 'use strict';
 
-import { renderSettingsPanel } from '../_shared/settings-panel.js';
 import { postWithWriteGate, createInlineConfirm } from '../_shared/write-client.js';
 
 /**
@@ -1744,8 +1743,20 @@ export default {
     renderData(ui, state, spec, example);
     state.lastSig = sigOf(spec, example, state.currentExampleId);
 
-    /* ⑤ 设置：共用 _shared 单实现面板（与 #settings 薄壳同一份） */
-    state.settingsHandle = await renderSettingsPanel(ctx, state.refs.settingsBox);
+    /* ⑤ 设置已唯一收口至「设置」页（#settings），本页仅保留入口说明，不再挂载第二份设置面板。 */
+    state.refs.settingsBox.replaceChildren();
+    state.refs.settingsBox.appendChild(ui.el('div', 'setting-hint', '系统设置与运行诊断已统一收口至左侧「设置」页（避免双份入口状态混淆）。'));
+    const goSettingsBtn = ui.el('span', 'tool-btn is-active', '前往设置页');
+    goSettingsBtn.setAttribute('role', 'button');
+    goSettingsBtn.style.marginTop = '8px';
+    goSettingsBtn.style.display = 'inline-block';
+    onActivate(goSettingsBtn, () => {
+      try {
+        if (typeof location !== 'undefined') location.hash = '#settings';
+      } catch { /* ignore navigation restrictions */ }
+    });
+    state.refs.settingsBox.appendChild(goSettingsBtn);
+    state.settingsHandle = null;
 
     /* 深链展开：#help/<name>；默认展开快速开始（首次启动向导改为独立弹窗 + 顶部按钮触发） */
     openSection(sectionFromHash() || 'quick');
