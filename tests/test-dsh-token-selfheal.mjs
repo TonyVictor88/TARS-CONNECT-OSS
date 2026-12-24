@@ -11,15 +11,18 @@ function loadDiscoverFn() {
   const start = src.indexOf('export function discoverDshLaunchToken(');
   const end = src.indexOf('\n// ── 浏览器会话 Cookie 铸造', start);
   assert.ok(start > 0 && end > start, 'discoverDshLaunchToken source block not found');
-  const fnBody = src.slice(start, end).replace(/^export /, '');
+  const fnBody = src.slice(start, end)
+    .replace(/^export /, '')
+    .replaceAll('import.meta.url', 'MODULE_URL');
   const factory = new Function(
     'fs',
     'path',
     'fileURLToPath',
+    'MODULE_URL',
     'resolveDshHome',
     `${fnBody}\nreturn discoverDshLaunchToken;`,
   );
-  return factory(fs, path, () => SRC_PATH.pathname, () => path.join(os.tmpdir(), 'unused-dsh-home'));
+  return factory(fs, path, () => SRC_PATH.pathname, SRC_PATH.href, () => path.join(os.tmpdir(), 'unused-dsh-home'));
 }
 
 test('dsh-token-selfheal: prefers newest mtime even when filename date is 00000000 and picks last token', () => {
