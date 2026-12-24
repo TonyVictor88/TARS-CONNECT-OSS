@@ -405,30 +405,47 @@ export default {
       liveAllowGroupsCount: number | null;
       membershipApi: 'available' | 'unavailable';
       reason: string;
+      remotePending: Array<{ groupId: string; groupName?: string; status?: string; firstSeenAt?: number }>;
     }> {
       try {
+        const dRes = await fetch('http://127.0.0.1:3100/api/discovery/pending?scan=1', {
+          signal: AbortSignal.timeout(4000),
+        });
+        if (dRes.ok) {
+          const dj = (await dRes.json()) as {
+            dshReady?: unknown;
+            roleMode?: unknown;
+            allowGroupsCount?: unknown;
+            pending?: Array<{ groupId: string; groupName?: string; status?: string; firstSeenAt?: number }>;
+          };
+          return {
+            bridgeOnline: true,
+            dshReady: typeof dj.dshReady === 'boolean' ? dj.dshReady : null,
+            roleMode: typeof dj.roleMode === 'string' ? dj.roleMode : null,
+            liveAllowGroupsCount: typeof dj.allowGroupsCount === 'number' ? dj.allowGroupsCount : null,
+            membershipApi: 'available',
+            reason: 'ok',
+            remotePending: Array.isArray(dj.pending) ? dj.pending : [],
+          };
+        }
         const res = await fetch('http://127.0.0.1:3100/api/status', {
           signal: AbortSignal.timeout(1500),
         });
         if (!res.ok) {
-          return { bridgeOnline: false, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'unavailable', reason: `bridge_http_${res.status}` };
+          return { bridgeOnline: false, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'unavailable', reason: `bridge_http_${res.status}`, remotePending: [] };
         }
-        const st = (await res.json()) as {
-          dshReady?: unknown;
-          roleMode?: unknown;
-          allowGroups?: unknown;
-        };
+        const st = (await res.json()) as { dshReady?: unknown; roleMode?: unknown; allowGroups?: unknown };
         return {
           bridgeOnline: true,
           dshReady: typeof st.dshReady === 'boolean' ? st.dshReady : null,
           roleMode: typeof st.roleMode === 'string' ? st.roleMode : null,
           liveAllowGroupsCount: Array.isArray(st.allowGroups) ? st.allowGroups.length : null,
-          // Current qq-bridge REST API does not expose a membership-diff list; owner can check via qq_list_unlisted_groups or enroll via /allow <群号>.
           membershipApi: 'unavailable',
           reason: 'membership_endpoint_absent',
+          remotePending: [],
         };
       } catch {
-        return { bridgeOnline: false, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'unavailable', reason: 'bridge_unreachable' };
+        return { bridgeOnline: false, dshReady: null, roleMode: null, liveAllowGroupsCount: null, membershipApi: 'unavailable', reason: 'bridge_unreachable', remotePending: [] };
       }
     }
 
@@ -439,8 +456,24 @@ export default {
       liveAllowGroupsCount?: number | null;
       membershipApi: 'available' | 'unavailable';
       reason: string;
+      remotePending?: Array<{ groupId: string; groupName?: string; status?: string; firstSeenAt?: number }>;
     }) {
       const policy = readPolicyMeta();
+      if (probe?.remotePending?.length) {
+        for (const item of probe.remotePending) {
+          if (!item?.groupId || !/^\d+$/.test(String(item.groupId))) continue;
+          try {
+            const key = formatResourceKey({
+              platform: 'qq',
+              accountId: 'default',
+              kind: 'group',
+              nativeId: String(item.groupId),
+              generation: 0,
+            });
+            discovery.recordDiscovery(key);
+          } catch { /* ignore malformed metadata */ }
+        }
+      }
       return {
         ok: true,
         policy,
@@ -451,7 +484,7 @@ export default {
         membershipApi: probe ? probe.membershipApi : 'unknown',
         reason: probe ? probe.reason : 'not_checked',
         pending: discovery.listPending(),
-        boundaryNote: '未授权资源仅存元数据（正文绝不进模型）；主人私聊发 /allow <群号> 可即时热生效，或由独立管理端/配置完成。',
+        boundaryNote: '未授权资源仅存元数据（正文绝不进模型）；QQ 桥会自动探知新群并向主人私聊申请权限，回 /allow <群号> 即刻生效。',
       };
     }
 
