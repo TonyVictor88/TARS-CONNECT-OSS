@@ -1147,6 +1147,10 @@ export type AwarenessSnapshot = {
   telemetry: AwarenessTelemetry;
   recentItems: Array<Record<string, unknown>>;
   degradedFlags: string[];
+  schedulerOwner?: string | null;
+  schedulerConfirmed?: boolean;
+  passiveMode?: string | null;
+  scheduledFor?: number | null;
 };
 
 /** 降级标记：任一端点离线都只记标记，绝不抛错 / 500。 */
@@ -1289,6 +1293,10 @@ export function normalizeAwarenessState(raw: unknown, flags: string[] = []): Awa
     },
     recentItems: sanitizeAwarenessItems(r.recentItems ?? r.items),
     degradedFlags: base.degradedFlags,
+    schedulerOwner: typeof r.schedulerOwner === 'string' && r.schedulerOwner.trim() ? r.schedulerOwner.trim().slice(0, 40) : null,
+    schedulerConfirmed: r.schedulerOwner === 'dsh-superagent' || r.schedulerConfirmed === true,
+    passiveMode: typeof r.passiveMode === 'string' && r.passiveMode.trim() ? r.passiveMode.trim().slice(0, 32) : null,
+    scheduledFor: Number.isFinite(Number(r.scheduledFor)) && Number(r.scheduledFor) > 0 ? Number(r.scheduledFor) : null,
   };
 }
 
@@ -1447,6 +1455,8 @@ export async function proxyAwarenessGear(
     awarenessPort?: number;
     ports?: Ports;
     timeoutMs?: number;
+    allowBridgeFallback?: boolean;
+    strictDshAuthoritative?: boolean;
     postVivian?: (body: Record<string, unknown>) => Promise<Record<string, unknown>>;
     postBridge?: (body: Record<string, unknown>) => Promise<Record<string, unknown>>;
   } = {},
@@ -1456,6 +1466,7 @@ export async function proxyAwarenessGear(
   const awarenessPort = deps.awarenessPort
     ?? (Number.isInteger(envPort) && envPort > 0 && envPort < 65536 ? envPort : AWARENESS_DEFAULT_PORT);
   const timeoutMs = deps.timeoutMs ?? AWARENESS_PROBE_TIMEOUT_MS;
+  const allowFallback = deps.strictDshAuthoritative === true ? false : (deps.allowBridgeFallback !== false);
   const postVivian = deps.postVivian ?? ((body: Record<string, unknown>) => awarenessPostJson(awarenessPort, AWARENESS_GEAR_PATH, body, timeoutMs));
   const postBridge = deps.postBridge ?? ((body: Record<string, unknown>) => bridgeApi(AWARENESS_BRIDGE_GEAR_PATH, {
     method: 'POST', body, timeoutMs,
@@ -1467,6 +1478,9 @@ export async function proxyAwarenessGear(
     return { ok: true, via: 'vivian', response };
   } catch (error) {
     lastError = 'vivian:' + String((error as Error)?.message ?? error).slice(0, 80);
+  }
+  if (!allowFallback) {
+    return { ok: false, error: 'dsh_authoritative_write_failed' + (lastError ? `:${lastError}` : '') };
   }
   try {
     const response = await postBridge(payload);

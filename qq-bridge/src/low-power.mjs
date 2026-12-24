@@ -1193,9 +1193,17 @@ export function createLowPowerCore(deps = {}) {
       brainRouteTakeover: brainRouteOverlay ? {
         active: true, tier: brainRouteOverlay.tier, effective: brainRouteOverlay.mode, consecutiveDegradedTicks,
       } : { active: false, tier: null },
-      heartbeat: scheduler.getHeartbeatStatus(t),
+      heartbeat: {
+        ...scheduler.getHeartbeatStatus(t),
+        passiveOnly: isPassiveOnly(),
+      },
       pipeline: {
         ...pipelineSnap,
+        passiveOnly: isPassiveOnly(),
+        schedule: {
+          ...(pipelineSnap?.schedule && typeof pipelineSnap.schedule === 'object' ? pipelineSnap.schedule : {}),
+          ...(isPassiveOnly() ? { nextTickAt: null, nextReason: '桥仅采集，由 DSH 主调度' } : {}),
+        },
         directives: currentDirs,
         controlOverride,
       },
@@ -1495,12 +1503,15 @@ async function postLocalChat({ model, messages, maxTokens, enableThinking = fals
 async function runCapsulePipeline(ctx) {
   const focusKey = String(ctx.focus?.key || 'default');
   lastFocusKey = focusKey;
+  const focusUnread = (ctx.focus && Number.isFinite(Number(ctx.focus.unread)))
+    ? Number(ctx.focus.unread)
+    : ctx.unreadTotal;
   const l0 = scheduler.evaluateL0HardGate(
     {
       roomKey: focusKey,
       isBusy: ctx.isBusy === true,
-      hasFreshUnread: ctx.hasFreshUnread,
-      unreadCount: ctx.unreadTotal,
+      hasFreshUnread: typeof ctx.focus?.hasFreshUnread === 'boolean' ? ctx.focus.hasFreshUnread : ctx.hasFreshUnread,
+      unreadCount: focusUnread,
       hasPendingScheduledWake: ctx.hasPendingScheduledWake === true,
       manualSleepLocked: ctx.manualSleepLocked === true,
       cloudBudgetTripped: ctx.cloudBudgetTripped === true,

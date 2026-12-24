@@ -1,0 +1,170 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  computeUnansweredBackoffMin,
+  createDefaultActivityPolicy,
+  isInsideQuietWindow,
+  resolveEffectiveHeat,
+} from '../server/core/activity-policy.ts';
+import { loadActivityPolicy, saveActivityPolicyAtomic } from '../server/routes/activity-policy-api.ts';
+import { proxyAwarenessGear } from '../server/data/local/low-power.ts';
+import { createLowPowerCore } from '../qq-bridge/src/low-power.mjs';
+
+test('M0-1: cross-room unread on unrelated group does NOT block owner private L0 gate', async () => {
+  const calls = [];
+  const now = new Date(2026, 5, 1, 14, 0).getTime(); // 14:00 daytime
+  const core = createLowPowerCore({
+    passiveOnly: false,
+    now: () => now,
+    setTimeout: () => 0,
+    clearTimeout() {},
+    getContinuityCapsule: async () => ({ recentTurns: [] }),
+    config: { mode: 'vrr', baseURL: 'http://127.0.0.1:8080/v1', model: 'LMC CHAT' },
+    readSignals: () => ({
+      unreadTotal: 50, // Huge backlog in another muted group
+      keys: [
+        { key: 'private:999', unread: 0, lastMessageAt: now - 300_000, isOwnerChat: true, proactiveAllowed: true },
+        { key: 'group:888', unread: 50, lastMessageAt: now - 3_600_000, isGroup: true, proactiveAllowed: false },
+      ],
+    }),
+    fetchImpl: async (url) => {
+      calls.push(url);
+      if (url.endsWith('/models')) return Response.json({ data: [{ id: 'LMC CHAT' }] });
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ branch: 'silent', saw: 'ok', feeling: 'calm', note: 'n', shouldThink: false }) } }] });
+    },
+  });
+  const res = await core.triggerNow();
+  assert.equal(res.skippedByL0, undefined, 'unrelated group unread must not trigger has_unread on owner private');
+  assert.ok(calls.some((u) => u.endsWith('/chat/completions')), 'local focus evaluation should proceed');
+});
+
+test('M0-2: bridge passiveOnly status clears fake nextTickAt and marks heartbeat passiveOnly', () => {
+  const core = createLowPowerCore({
+    passiveOnly: true,
+    setTimeout: () => 0,
+    clearTimeout() {},
+    config: { mode: 'vrr', baseURL: 'http://127.0.0.1:8080/v1', model: 'LMC CHAT' },
+    readSignals: () => ({}),
+  });
+  const st = core.getStatus();
+  assert.equal(st.passiveOnly, true);
+  assert.equal(st.heartbeat.passiveOnly, true);
+  assert.equal(st.pipeline.passiveOnly, true);
+  assert.equal(st.pipeline.schedule.nextTickAt, null);
+});
+
+test('M0-3: strictDshAuthoritative prevents split-brain fallback write to bridge when DSH fails', async () => {
+  let bridgeCalled = false;
+  const out = await proxyAwarenessGear(
+    { gear: 'sleep', gearPolicy: 'manual' },
+    {
+      strictDshAuthoritative: true,
+      postVivian: async () => { throw new Error('dsh_down'); },
+      postBridge: async () => { bridgeCalled = true; return { ok: true }; },
+    },
+  );
+  assert.equal(out.ok, false);
+  assert.match(out.error, /dsh_authoritative_write_failed/);
+  assert.equal(bridgeCalled, false, 'must NOT fall back to writing bridge in strict DSH mode');
+});
+
+test('activity-policy: cloud auto-fallback freezes paid calls; manual cloud caps at normal with explicit auth', () => {
+  const daytime = new Date(2026, 5, 1, 14, 0).getTime();
+  const pol = createDefaultActivityPolicy(daytime);
+  pol.localDefault = 'active';
+  pol.cloudDefault = 'active';
+
+  const autoFallback = resolveEffectiveHeat({
+    policy: pol, profile: 'cloud_auto_fallback', scopeKind: 'owner_private', nowMs: daytime, dshAwake: true, schedulerConfirmed: true,
+  });
+  assert.equal(autoFallback.blocked, true);
+  assert.equal(autoFallback.paidCallsAllowed, false);
+  assert.equal(autoFallback.reasonCode, 'no_cloud_budget');
+
+  const cloudUnauth = resolveEffectiveHeat({
+    policy: pol, profile: 'cloud_manual', scopeKind: 'owner_private', nowMs: daytime, dshAwake: true, schedulerConfirmed: true,
+  });
+  assert.equal(cloudUnauth.blocked, true);
+  assert.equal(cloudUnauth.paidCallsAllowed, false);
+
+  pol.cloudBudgetAuthorized = true;
+  const cloudAuth = resolveEffectiveHeat({
+    policy: pol, profile: 'cloud_manual', scopeKind: 'owner_private', nowMs: daytime, dshAwake: true, schedulerConfirmed: true,
+  });
+  assert.equal(cloudAuth.blocked, false);
+  assert.equal(cloudAuth.effectiveLevel, 'normal', 'manual cloud must cap at normal');
+  assert.equal(cloudAuth.spec.joinPct, 10);
+  assert.equal(cloudAuth.spec.hourCap, 1);
+  assert.equal(cloudAuth.paidCallsAllowed, true);
+});
+
+test('activity-policy: groups require 3 locks, forbid cold-start idle, and cap join at 8%', () => {
+  const daytime = new Date(2026, 5, 1, 14, 0).getTime();
+  const pol = createDefaultActivityPolicy(daytime);
+  pol.localDefault = 'realtime';
+
+  // Missing globalGroupsEnabled + groupConsent
+  const g0 = resolveEffectiveHeat({
+    policy: pol, profile: 'local_split', scopeKind: 'group_public', scopeKey: 'group:123', allowlisted: true, nowMs: daytime, dshAwake: true, schedulerConfirmed: true,
+  });
+  assert.equal(g0.blocked, true);
+  assert.equal(g0.reasonCode, 'group_off');
+
+  // All 3 locks enabled -> still capped at active / 8% / idle=0
+  pol.globalGroupsEnabled = true;
+  pol.groupConsent['group:123'] = true;
+  const g1 = resolveEffectiveHeat({
+    policy: pol, profile: 'local_split', scopeKind: 'group_public', scopeKey: 'group:123', allowlisted: true, nowMs: daytime, dshAwake: true, schedulerConfirmed: true,
+  });
+  assert.equal(g1.blocked, false);
+  assert.equal(g1.effectiveLevel, 'active');
+  assert.equal(g1.spec.joinPct, 8);
+  assert.equal(g1.spec.idlePct, 0);
+  assert.equal(g1.spec.hourCap, 1);
+});
+
+test('activity-policy: GPU contention downgrades 1 tier, unanswered backs off cleanly, quiet hours wrap midnight', () => {
+  const daytime = new Date(2026, 5, 1, 14, 0).getTime();
+  const pol = createDefaultActivityPolicy(daytime);
+  pol.localDefault = 'active';
+
+  const gpu = resolveEffectiveHeat({
+    policy: pol, profile: 'local_split', scopeKind: 'owner_private', nowMs: daytime, gpuBusy: true, dshAwake: true, schedulerConfirmed: true,
+  });
+  assert.equal(gpu.effectiveLevel, 'normal');
+  assert.equal(gpu.reasonCode, 'gpu_busy');
+
+  const stopAfter2 = resolveEffectiveHeat({
+    policy: pol, profile: 'local_split', scopeKind: 'owner_private', nowMs: daytime, unansweredCount: 2, dshAwake: true, schedulerConfirmed: true,
+  });
+  assert.equal(stopAfter2.blocked, true);
+  assert.equal(stopAfter2.reasonCode, 'unanswered');
+
+  assert.equal(computeUnansweredBackoffMin(15, 0), 15);
+  assert.equal(computeUnansweredBackoffMin(15, 1), 30);
+  assert.equal(computeUnansweredBackoffMin(15, 2), 60);
+  assert.equal(computeUnansweredBackoffMin(15, 5), 60);
+
+  assert.equal(isInsideQuietWindow(new Date(2026, 5, 1, 23, 30).getTime(), '23:00', '08:00'), true);
+  assert.equal(isInsideQuietWindow(new Date(2026, 5, 1, 7, 59).getTime(), '23:00', '08:00'), true);
+  assert.equal(isInsideQuietWindow(new Date(2026, 5, 1, 8, 0).getTime(), '23:00', '08:00'), false);
+});
+
+test('activity-policy: atomic persist + reload preserves revisions and overrides without leaking', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-actpol-'));
+  try {
+    const file = path.join(dir, 'activity-policy.json');
+    const st = createDefaultActivityPolicy(1000);
+    st.revision = 4;
+    st.overrides.local.owner_private = { level: 'active', expiresAt: null };
+    saveActivityPolicyAtomic(st, file);
+    const loaded = loadActivityPolicy(file);
+    assert.equal(loaded.revision, 4);
+    assert.equal(loaded.overrides.local.owner_private.level, 'active');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

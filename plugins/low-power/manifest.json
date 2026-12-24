@@ -46,6 +46,21 @@
       "method": "POST",
       "path": "/api/low-power/standalone",
       "readOnly": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/low-power/activity-policy",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/low-power/activity-policy",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/low-power/activity-pause",
+      "readOnly": false
     }
   ],
   "actions": [

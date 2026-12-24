@@ -41,13 +41,47 @@ import { createSavesApiHandler } from './routes/saves-api.ts';
 import { createOnboardingApiHandler } from './routes/onboarding-api.ts';
 import { createUpdaterApiHandler } from './routes/updater-api.ts';
 import { createDoctorApiHandler } from './routes/doctor-api.ts';
+import { createActivityPolicyHandler } from './routes/activity-policy-api.ts';
 import { createChannelGroupsHandler } from './routes/channel-groups.ts';
+import { probeAwareness } from './data/local/low-power.ts';
+import { readBrainRouteState } from './data/local/brain-route.ts';
 
 const handleMemoryApi = createMemoryApiHandler();
 const handleSavesApi = createSavesApiHandler();
 const handleOnboardingApi = createOnboardingApiHandler();
 const handleUpdaterApi = createUpdaterApiHandler();
 const handleDoctorApi = createDoctorApiHandler();
+const handleActivityPolicy = createActivityPolicyHandler({
+  getContext: async () => {
+    const [aw, br] = await Promise.all([
+      probeAwareness().catch(() => null),
+      Promise.resolve().then(() => readBrainRouteState()).catch(() => null),
+    ]);
+    const eff = br?.effective || '';
+    const desired = br?.desired || '';
+    const switching = br?.transition?.phase === 'switching';
+    const isAutoFallback = eff === 'cloud' && desired !== 'cloud';
+    const profile = switching
+      ? 'route_switching'
+      : eff === 'local_split'
+        ? 'local_split'
+        : eff === 'local_lmc'
+          ? 'local_shared'
+          : eff === 'cloud'
+            ? (isAutoFallback ? 'cloud_auto_fallback' : 'cloud_manual')
+            : 'unverified';
+    const awRec = aw as { gear?: string; degradedFlags?: string[]; schedulerConfirmed?: boolean } | null;
+    const vivianOffline = Boolean(awRec?.degradedFlags?.includes('vivian_offline'));
+    const dshAwake = (!awRec || vivianOffline) ? null : awRec.gear !== 'sleep';
+    return {
+      profile,
+      dshAwake,
+      schedulerConfirmed: Boolean(awRec && !vivianOffline && awRec.schedulerConfirmed === true),
+      gpuBusy: false,
+      routeSwitching: switching,
+    };
+  },
+});
 const handleChannelGroups = createChannelGroupsHandler();
 import { handleSnowlumaService } from './routes/snowluma-service.ts';
 import { createSystemOpsHandlers } from './routes/system-ops.ts';
@@ -812,6 +846,10 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
 
     if (pathname.startsWith('/api/doctor/')) {
       if (await handleDoctorApi(req, res, pathname)) return;
+    }
+
+    if (pathname === '/api/low-power/activity-policy' || pathname === '/api/low-power/activity-pause') {
+      if (await handleActivityPolicy(req, res, pathname)) return;
     }
 
     if (pathname.startsWith('/api/memory/')) {

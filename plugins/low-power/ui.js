@@ -1067,17 +1067,28 @@ function buildPipelineLoopView(snapshot, nowMs) {
     hbTone = 'is-ok';
   }
 
+  /* W245 / M0：DSH 旁路时绝不伪造 60s 稳态或 30:00 假倒计时 */
+  const isPassive = pl.passiveOnly === true || hb.passiveOnly === true;
+  if (isPassive) {
+    hbText = '桥仅采集（由 DSH 主调度）';
+    hbTone = 'is-neutral';
+  }
+
   const nextReason = text(sch.nextReason || '待命', 40);
   const nextTickRaw = lpToMs(sch.nextTickAt);
-  /* 兼容 :3100 快照：只有 lastActivityAt 时按心率外推下次感知，而不是一律「待命」。 */
+  /* 兼容 :3100 快照：只有非旁路且无显式 nextTickAt 时才按 lastActivityAt 外推，旁路绝不外推假倒计时。 */
   const lastActiveRaw = lpToMs(hb.lastActivityAt);
-  const nextTickAt = Number.isFinite(nextTickRaw)
-    ? nextTickRaw
-    : (Number.isFinite(lastActiveRaw) ? lastActiveRaw + hbRate * 1000 : NaN);
+  const nextTickAt = isPassive
+    ? NaN
+    : (Number.isFinite(nextTickRaw)
+      ? nextTickRaw
+      : (Number.isFinite(lastActiveRaw) ? lastActiveRaw + hbRate * 1000 : NaN));
   const remainNext = Number.isFinite(nextTickAt) && nextTickAt > now ? lpFmtMmSs(nextTickAt - now) : '00:00';
-  const schedText = Number.isFinite(nextTickAt)
-    ? '距下次感知 ' + remainNext + ' · ' + nextReason
-    : '待命 · ' + nextReason;
+  const schedText = isPassive
+    ? '桥仅采集 · DSH 未报告下次检查时间'
+    : (Number.isFinite(nextTickAt)
+      ? '距下次感知 ' + remainNext + ' · ' + nextReason
+      : '待命 · ' + nextReason);
 
   const preText = text(sch.conversationState || 'ongoing', 24) + ' · Gate0 拦截 ' + lpFmtInt(cnt.gateSkipped == null ? 0 : cnt.gateSkipped);
 
@@ -3209,6 +3220,331 @@ export default {
     st.noteBox = ui.el('div', 'lp-timeline');
     notesBlock.body.appendChild(st.noteBox);
     root.appendChild(notesBlock.block);
+
+    /* ---- 统一收口首屏（GPT 三问题首页 + Vivian 显存/费用/原因信号 + ui-style-guide.md 规范） ---- */
+    const mkCollapsible = (num, titleText, startOpen) => {
+      const head = ui.el('div', 'help-section-head' + (startOpen ? ' is-open' : ''));
+      head.setAttribute('role', 'button');
+      head.tabIndex = 0;
+      head.setAttribute('aria-expanded', String(Boolean(startOpen)));
+      const idxEl = ui.el('span', 'help-section-index', num);
+      idxEl.style.flex = '0 0 auto';
+      idxEl.style.fontSize = '12px';
+      idxEl.style.color = startOpen ? 'var(--led)' : 'var(--text-faint)';
+      const titleEl = ui.el('span', 'help-section-title', titleText);
+      const spacer = ui.el('span', 'help-section-spacer', '');
+      spacer.style.flex = '1 1 auto';
+      const arrow = ui.el('span', 'help-section-arrow', startOpen ? '收起 ▴' : '展开 ▾');
+      head.appendChild(idxEl);
+      head.appendChild(titleEl);
+      head.appendChild(spacer);
+      head.appendChild(arrow);
+      const body = ui.el('div', 'help-section-body');
+      body.hidden = !startOpen;
+      const toggle = () => {
+        const nextOpen = body.hidden;
+        body.hidden = !nextOpen;
+        head.classList.toggle('is-open', nextOpen);
+        head.setAttribute('aria-expanded', String(nextOpen));
+        idxEl.style.color = nextOpen ? 'var(--led)' : 'var(--text-faint)';
+        arrow.textContent = nextOpen ? '收起 ▴' : '展开 ▾';
+      };
+      head.addEventListener('click', toggle);
+      head.addEventListener('keydown', (e) => {
+        if (e && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(); }
+      });
+      return { head, body };
+    };
+
+    const existingKids = [];
+    while (root.firstChild) existingKids.push(root.firstChild);
+
+    const companionDeck = ui.el('div', 'block');
+    const cHead = ui.el('div', 'block-head');
+    const cTitle = ui.el('div', 'block-title', '陪伴状态与热度');
+    const cPauseBtn = ui.el('span', 'tool-btn', '暂停主动 1 小时');
+    cPauseBtn.setAttribute('role', 'button');
+    cPauseBtn.tabIndex = 0;
+    const cActions = ui.el('div', 'block-actions');
+    cActions.appendChild(cPauseBtn);
+    cHead.appendChild(cTitle);
+    cHead.appendChild(cActions);
+    companionDeck.appendChild(cHead);
+
+    const cBody = ui.el('div', 'block-body');
+    cBody.style.display = 'flex';
+    cBody.style.flexDirection = 'column';
+    cBody.style.gap = '12px';
+
+    const stateLine = ui.el('div', '', '正在读取 DSH 醒睡状态与主动策略…');
+    stateLine.style.fontSize = '15px';
+    stateLine.style.fontWeight = '600';
+    stateLine.style.color = 'var(--fg)';
+    const schedLine = ui.el('div', 'setting-hint', '调度核对中（桥仅采集时绝不显示假倒计时）');
+    cBody.appendChild(stateLine);
+    cBody.appendChild(schedLine);
+
+    const whyBox = ui.el('div', '');
+    whyBox.style.padding = '10px 14px';
+    whyBox.style.borderLeft = '3px solid var(--led)';
+    whyBox.style.background = 'var(--surface)';
+    const whyLabel = ui.el('div', 'setting-hint', '为什么没说话 / 当前状态');
+    whyLabel.style.color = 'var(--led)';
+    whyLabel.style.marginBottom = '4px';
+    const whyText = ui.el('div', '', '等待首次同步…');
+    whyText.style.color = 'var(--fg)';
+    whyText.style.fontSize = '13px';
+    whyBox.appendChild(whyLabel);
+    whyBox.appendChild(whyText);
+    cBody.appendChild(whyBox);
+
+    const heatHead = ui.el('div', '');
+    heatHead.style.display = 'flex';
+    heatHead.style.flexWrap = 'wrap';
+    heatHead.style.alignItems = 'center';
+    heatHead.style.justifyContent = 'space-between';
+    heatHead.style.gap = '8px';
+    const heatTitle = ui.el('span', 'block-title', '陪伴热度');
+    const scopeSel = ui.el('select', 'tars-input');
+    scopeSel.style.width = 'auto';
+    [
+      ['owner_private', '主人私聊（独立）'],
+      ['global', '全局默认'],
+    ].forEach(([val, lbl]) => {
+      const opt = ui.el('option', '', lbl);
+      opt.value = val;
+      scopeSel.appendChild(opt);
+    });
+    const inheritBtn = ui.el('span', 'tool-btn', '跟随默认');
+    inheritBtn.setAttribute('role', 'button');
+    const scopeWrap = ui.el('div', '');
+    scopeWrap.style.display = 'flex';
+    scopeWrap.style.alignItems = 'center';
+    scopeWrap.style.gap = '8px';
+    scopeWrap.appendChild(inheritBtn);
+    scopeWrap.appendChild(scopeSel);
+    heatHead.appendChild(heatTitle);
+    heatHead.appendChild(scopeWrap);
+    cBody.appendChild(heatHead);
+
+    const heatBtnsRow = ui.el('div', '');
+    heatBtnsRow.style.display = 'flex';
+    heatBtnsRow.style.flexWrap = 'wrap';
+    heatBtnsRow.style.gap = '8px';
+    const HEAT_DEFS = [
+      ['quiet', '安静'],
+      ['normal', '日常'],
+      ['active', '活跃'],
+      ['realtime', '近实时（30 分钟）'],
+    ];
+    const heatBtnMap = new Map();
+    let policyState = null;
+    let previewLevel = null;
+    let policyBusy = false;
+
+    const heatReadout = ui.el('div', 'setting-hint', '读取策略中…');
+    const saveRow = ui.el('div', '');
+    saveRow.style.display = 'flex';
+    saveRow.style.flexWrap = 'wrap';
+    saveRow.style.alignItems = 'center';
+    saveRow.style.gap = '8px';
+    const savePolicyBtn = ui.el('span', 'tool-btn', '保存热度设置');
+    savePolicyBtn.setAttribute('role', 'button');
+    const saveNote = ui.el('span', 'setting-hint', '提示：选档先预览，点保存生效；自动回云时主动付费预算强制归 0。');
+    saveRow.appendChild(savePolicyBtn);
+    saveRow.appendChild(saveNote);
+
+    const evidenceSummary = ui.el('div', 'setting-hint', '调度与费用边界：加载中…');
+
+    const renderPolicyDeck = () => {
+      if (!policyState || !policyState.ok) {
+        heatReadout.textContent = '主动策略接口暂不可用（保持只读安全状态）';
+        return;
+      }
+      const rt = policyState.runtime || {};
+      const eff = policyState.effective || {};
+      const pol = policyState.policy || {};
+      const paused = policyState.paused === true;
+      const scope = scopeSel.value;
+      const space = (rt.profile === 'cloud_manual' || rt.profile === 'cloud_auto_fallback') ? 'cloud' : 'local';
+      const ov = (pol.overrides && pol.overrides[space] && pol.overrides[space][scope]) || null;
+      const baseLvl = scope === 'global'
+        ? (space === 'cloud' ? pol.cloudDefault : pol.localDefault)
+        : (ov ? ov.level : (space === 'cloud' ? pol.cloudDefault : pol.localDefault));
+      const shownLvl = previewLevel || baseLvl || 'normal';
+
+      heatBtnMap.forEach((btn, id) => {
+        btn.className = id === shownLvl ? 'tool-btn is-active' : 'tool-btn';
+        btn.setAttribute('aria-pressed', id === shownLvl ? 'true' : 'false');
+      });
+      inheritBtn.hidden = scope === 'global' || !ov;
+      cPauseBtn.textContent = paused ? '恢复主动活动' : '暂停主动 1 小时';
+      cPauseBtn.style.borderColor = paused ? 'var(--warn)' : 'var(--line-strong)';
+      cPauseBtn.style.color = paused ? 'var(--warn)' : 'var(--fg)';
+
+      const awakeLabel = rt.dshAwake === true
+        ? '醒着，正在听'
+        : (rt.dshAwake === false ? '休息中' : '醒睡未知（DSH 未响应）');
+      const ownerLabel = rt.schedulerConfirmed ? 'DSH 已接管调度' : '桥仅采集，调度待确认';
+      stateLine.textContent = awakeLabel + ' · ' + ownerLabel;
+      schedLine.textContent = paused
+        ? '已手动暂停主动至 ' + fmtClock(policyState.pauseUntil) + '（不影响被动回复 @ 或私聊）'
+        : (rt.schedulerConfirmed ? '有新消息即时评估 · 零空转模型轮询' : '当前不展示假倒计时 · 等待 DSH 调度回执');
+
+      if (eff.blocked && eff.reasonText) {
+        whyLabel.textContent = '为什么没说话（' + text(eff.reasonCode || 'blocked', 32) + '）';
+        whyLabel.style.color = eff.reasonCode === 'state_unknown' || eff.reasonCode === 'no_cloud_budget' ? 'var(--warn)' : 'var(--led)';
+        whyText.textContent = eff.reasonText;
+      } else {
+        whyLabel.textContent = '当前允许参与陪伴';
+        whyLabel.style.color = 'var(--ok)';
+        whyText.textContent = '生效档：' + text(eff.spec && eff.spec.label ? eff.spec.label : eff.effectiveLevel, 32)
+          + ' · 原话题接话 ' + String((eff.spec && eff.spec.joinPct) || 0) + '% · 空闲开场 '
+          + String((eff.spec && eff.spec.idlePct) || 0) + '%';
+      }
+
+      const spec = eff.spec || {};
+      heatReadout.textContent = '环境 ' + text(rt.profile || 'unverified', 24)
+        + ' · 最短间隔 ' + String(spec.coolMin || 0) + ' 分钟'
+        + ' · 每小时最多 ' + String(spec.hourCap || 0) + ' 条'
+        + ' · 24h 最多 ' + String(spec.dayCap || 0) + ' 条'
+        + (eff.paidCallsAllowed ? ' · 云端已授权' : ' · 主动付费 calls=0');
+      evidenceSummary.textContent = '真源：DSH(:3220) 唯一醒睡真源 · 策略版本 r' + String(pol.revision || 1)
+        + ' · 群主动总开关：' + (pol.globalGroupsEnabled ? '开' : '关（默认收紧）')
+        + ' · 显卡占用让路：' + (rt.gpuBusy ? '降档中' : '空闲')
+        + ' · 费用边界：' + (rt.profile === 'cloud_auto_fallback' ? '自动回云已冻结主动付费' : (eff.paidCallsAllowed ? '手动云端受限' : '纯本地 / 零自动付费'));
+    };
+
+    const loadPolicy = async () => {
+      try {
+        const res = await ctx.api.get('/api/low-power/activity-policy');
+        if (res && res.ok) {
+          policyState = res;
+          renderPolicyDeck();
+        }
+      } catch (err) {
+        noteDegrade(st, 'activity-policy-load', err);
+        heatReadout.textContent = '读取主动策略失败：' + text(err && err.message ? err.message : err, 80);
+      }
+    };
+
+    HEAT_DEFS.forEach(([id, label]) => {
+      const btn = ui.el('span', 'tool-btn', label);
+      btn.setAttribute('role', 'button');
+      btn.tabIndex = 0;
+      const pick = () => {
+        previewLevel = id;
+        renderPolicyDeck();
+        saveNote.textContent = '已预览「' + label + '」，点击「保存热度设置」后生效。';
+      };
+      btn.addEventListener('click', pick);
+      btn.addEventListener('keydown', (e) => { if (e && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pick(); } });
+      heatBtnMap.set(id, btn);
+      heatBtnsRow.appendChild(btn);
+    });
+    cBody.appendChild(heatBtnsRow);
+    cBody.appendChild(heatReadout);
+    cBody.appendChild(saveRow);
+    companionDeck.appendChild(cBody);
+
+    scopeSel.addEventListener('change', () => {
+      previewLevel = null;
+      renderPolicyDeck();
+    });
+
+    const savePolicy = async (extra) => {
+      if (policyBusy || !policyState) return;
+      policyBusy = true;
+      try {
+        const rt = policyState.runtime || {};
+        const space = (rt.profile === 'cloud_manual' || rt.profile === 'cloud_auto_fallback') ? 'cloud' : 'local';
+        const res = await postWithWriteGate(ctx, {
+          pluginId: PLUGIN_ID,
+          family: ACTION_FAMILY,
+          action: ACTION_FAMILY,
+          url: '/api/low-power/activity-policy',
+          body: {
+            space,
+            scopeRef: scopeSel.value,
+            expectedRevision: policyState.policy ? policyState.policy.revision : undefined,
+            ...(extra || {}),
+          },
+          lockKey: 'lp-activity-policy',
+        });
+        if (!res.ok) {
+          saveNote.textContent = '保存未成功：' + text(res.error || 'conflict_or_error', 80);
+          if (res.status === 409 || res.httpStatus === 409) void loadPolicy();
+          return;
+        }
+        policyState = res.data || policyState;
+        previewLevel = null;
+        renderPolicyDeck();
+        saveNote.textContent = '已保存（版本 r' + String(policyState.policy ? policyState.policy.revision : '?') + '），不会改写白名单或自动切云。';
+      } catch (err) {
+        noteDegrade(st, 'activity-policy-save', err);
+        saveNote.textContent = '保存异常：' + text(err && err.message ? err.message : err, 80);
+      } finally {
+        policyBusy = false;
+      }
+    };
+    savePolicyBtn.addEventListener('click', () => {
+      if (!previewLevel) {
+        saveNote.textContent = '请先点选一个热度档位再保存。';
+        return;
+      }
+      void savePolicy({ level: previewLevel });
+    });
+    inheritBtn.addEventListener('click', () => {
+      void savePolicy({ inherit: true });
+    });
+    cPauseBtn.addEventListener('click', () => {
+      if (policyBusy || !policyState) return;
+      policyBusy = true;
+      void (async () => {
+        try {
+          const resuming = policyState.paused === true;
+          const res = await postWithWriteGate(ctx, {
+            pluginId: PLUGIN_ID,
+            family: ACTION_FAMILY,
+            action: ACTION_FAMILY,
+            url: '/api/low-power/activity-pause',
+            body: {
+              ...(resuming ? { resume: true } : { minutes: 60 }),
+              expectedRevision: policyState.policy ? policyState.policy.revision : undefined,
+            },
+            lockKey: 'lp-activity-pause',
+          });
+          if (!res.ok) {
+            saveNote.textContent = '暂停/恢复失败：' + text(res.error || 'error', 80);
+            return;
+          }
+          policyState = res.data || policyState;
+          renderPolicyDeck();
+          saveNote.textContent = resuming ? '已恢复主动活动（仍受冷却与上限约束）。' : '已暂停主动 1 小时（不影响被动回复）。';
+        } catch (err) {
+          noteDegrade(st, 'activity-pause', err);
+          saveNote.textContent = '操作异常：' + text(err && err.message ? err.message : err, 80);
+        } finally {
+          policyBusy = false;
+        }
+      })();
+    });
+
+    const secEvidence = mkCollapsible('01', '本次判断依据与最近记录', false);
+    secEvidence.body.appendChild(evidenceSummary);
+    secEvidence.body.appendChild(sparksBlock.block);
+
+    const secAdvanced = mkCollapsible('02', '高级设置与服务诊断', false);
+    existingKids.forEach((node) => {
+      if (node !== sparksBlock.block) secAdvanced.body.appendChild(node);
+    });
+
+    root.appendChild(companionDeck);
+    root.appendChild(secEvidence.head);
+    root.appendChild(secEvidence.body);
+    root.appendChild(secAdvanced.head);
+    root.appendChild(secAdvanced.body);
+    void loadPolicy();
 
     /* ---- 首次取数 ---- */
     const got = await fetchState(ctx);

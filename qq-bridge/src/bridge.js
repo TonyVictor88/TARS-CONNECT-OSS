@@ -46038,17 +46038,21 @@ if (!lines.length) return '';
 
   // W230-D（R3）：主人主动节奏实例。静默窗口 = 夜间段 ∪ 显式 sleepUntil；
   // 其余（冷却、日上限、未读、忙、走开宽限）全由 autonomy-rhythm 内部兜住。
+  // 统一静默窗口真源：ownerProactiveRhythm 与 lowPower 共用同一份夜间段 ∪ sleepUntil。
+  const sharedQuietWindow = (ts) => {
+    const lp = normalizeLowPowerConfig(cfg.socialV2?.lowPower);
+    const ownerQQClean = String(cfg.ownerQQ ?? '').trim();
+    const ownerKey = ownerQQClean ? 'private:' + ownerQQClean : '';
+    const sw = ownerKey ? socialV2.conversations.get(ownerKey)?.wakeConfig?.sleepUntil : null;
+    const until = Date.parse(String(sw ?? ''));
+    if (Number.isFinite(until) && until > Number(ts)) {
+      return { isQuiet: true };
+    }
+    return { quietStart: `${lp.nightStartHour}:00`, quietEnd: `${lp.nightEndHour}:00` };
+  };
+
   ownerProactiveRhythm = typeof createAutonomyRhythm === 'function' ? createAutonomyRhythm({
-    getQuietWindow: (ts) => {
-      const lp = normalizeLowPowerConfig(cfg.socialV2?.lowPower);
-      const ownerKey = 'private:' + String(cfg.ownerQQ ?? '').trim();
-      const sw = socialV2.conversations.get(ownerKey)?.wakeConfig?.sleepUntil;
-      const until = Date.parse(String(sw ?? ''));
-      if (Number.isFinite(until) && until > Number(ts)) {
-        return { isQuiet: true };
-      }
-      return { quietStart: `${lp.nightStartHour}:00`, quietEnd: `${lp.nightEndHour}:00` };
-    },
+    getQuietWindow: sharedQuietWindow,
   }) : null;
 
   /**
@@ -46251,6 +46255,7 @@ if (!lines.length) return '';
   lowPower = typeof createLowPowerCore === 'function' ? createLowPowerCore({
     config: cfg.socialV2?.lowPower,
     isPassiveOnly: () => isBridgePassiveOnly(),
+    getQuietWindow: sharedQuietWindow,
     log: (message) => log(message),
     fetchImpl: (url, init) => fetch(url, init),
     readSignals: () => collectLowPowerSignalsV2(),
