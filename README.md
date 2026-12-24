@@ -2,12 +2,13 @@
 
 [![OSS CI](https://github.com/TonyVictor88/TARS-CONNECT-OSS/actions/workflows/oss-ci.yml/badge.svg)](https://github.com/TonyVictor88/TARS-CONNECT-OSS/actions/workflows/oss-ci.yml)
 [![Release](https://img.shields.io/github/v/release/TonyVictor88/TARS-CONNECT-OSS)](https://github.com/TonyVictor88/TARS-CONNECT-OSS/releases/latest)
+[![QQ 交流群](https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-1141377556-12B7F5)](./README.md#欢迎交流与反馈)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 **Built for Long-Context Local LLMs & Safe Embodied Companionship.**  
 **面向长上下文本地大模型与安全治理的个人 AI 陪伴控制台：裸跑仅需 Node.js 24，无缝兼容联网 API 与外部 CLI，先构建虚拟具身底座，并为真实具身智能做好准备。**
 
-[发行包下载](https://github.com/TonyVictor88/TARS-CONNECT-OSS/releases/latest) · [3 分钟开箱](#lite-3-分钟开箱无需-qq-桥) · [核心能力](#核心能力与-v042-亮点) · [更新日志](./CHANGELOG.md) · [模板与契约索引](./docs/templates-and-contracts.md) · [演进路线图](./docs/roadmap.md)
+[发行包下载](https://github.com/TonyVictor88/TARS-CONNECT-OSS/releases/latest) · [3 分钟开箱](#lite-3-分钟开箱无需-qq-桥) · [核心能力](#核心能力与-v042-亮点) · [更新日志](./CHANGELOG.md) · [模板与契约索引](./docs/templates-and-contracts.md) · [演进路线图](./docs/roadmap.md) · [QQ 交流群 `1141377556`](#欢迎交流与反馈)
 
 ---
 
@@ -212,4 +213,5 @@ node .\scripts\updater.mjs rollback --backup .\.rollback\<实际备份目录名>
 
 ## 欢迎交流与反馈
 
-如果这个项目对你有帮助，欢迎点一个 **Star** ⭐，或通过 **Issues / Pull Requests** 分享你的插件、场景与改进建议！
+- **技术交流 QQ 群**：**`1141377556`**（部署答疑、插件开发、本地模型调优与体验反馈）
+- 如果这个项目对你有帮助，欢迎点一个 **Star** ⭐，或通过 **Issues / Pull Requests** 分享你的插件、场景与改进建议！
