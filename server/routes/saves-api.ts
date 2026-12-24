@@ -73,6 +73,7 @@ export function createSavesApiHandler(options?: {
   const bus = options?.engine?.bus ?? new TarsSaveBus(options?.savesRoot ?? DEFAULT_SAVES_ROOT);
   const engine = options?.engine ?? new TarsMemoryEngine(bus);
   const activeFile = options?.activeSlotFile ?? ACTIVE_SLOT_FILE;
+  const snapshotSeqBySession = new Map<string, number>();
 
   return async function handleSavesApi(req: IncomingMessage, res: ServerResponse, pathname: string, query?: URLSearchParams): Promise<boolean> {
     if (!pathname.startsWith('/api/saves/')) return false;
@@ -169,20 +170,29 @@ export function createSavesApiHandler(options?: {
             active: s.active === true,
           }))
           .filter((s) => s.sessionId.length > 0);
+        // Track (slotId, sessionId, currentSeq) so replaying the same idle request never spams duplicate snapshots.
         const runner = createIdleCompactionRunner({
           listSessions: () => sessions,
-          consolidate: async () => {
+          consolidate: async (session) => {
+            const snapKey = `${slotId}::${session.sessionId}`;
+            const prevSeq = snapshotSeqBySession.get(snapKey);
+            if (typeof prevSeq === 'number' && session.currentSeq <= prevSeq) {
+              return { ok: true, savedMemories: 0 };
+            }
             // Phase 1: verify active save slot manifest & snapshot before permitting compaction.
             bus.createSnapshot(slotId, 'pre-idle-compact');
+            snapshotSeqBySession.set(snapKey, session.currentSeq);
             return { ok: true, savedMemories: 0 };
           },
           compact: async (session) => ({
             ok: true,
-            afterTokens: Math.floor(session.contextTokens * 0.4),
+            applied: false,
+            estimatedAfterTokens: Math.floor(session.contextTokens * 0.4),
+            note: 'runtime_compactor_unbound',
           }),
         });
         const outcomes = await runner.runOnce();
-        sendJson(res, 200, { ok: true, slotId, outcomes });
+        sendJson(res, 200, { ok: true, slotId, compacted: false, outcomes });
         return true;
       }
 

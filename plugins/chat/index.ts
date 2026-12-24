@@ -634,8 +634,8 @@ export default {
                 caller: { channel: 'console', roomType: 'owner_console', isOwner: true },
               })
               : [];
-            const memorySnippets = memoryHits.map((h) => h.entry.content);
-            const delta = assembleUserWithDelta({ userText: text, memorySnippets });
+            const memoryItems = memoryHits.map((h) => ({ id: h.entry.id, content: h.entry.content }));
+            const delta = assembleUserWithDelta({ userText: text, memoryItems });
             const rt = new OpenAICompatRuntime({
               baseUrl: liteCfg.baseUrl,
               apiKey: liteCfg.apiKey,
@@ -650,9 +650,9 @@ export default {
               ctx.json(res, 502, { ok: false, error: 'lite_upstream_error', mode: 'lite', recorded: false, detail: gen.error || 'unknown' });
               return;
             }
-            if (bus && memoryHits.length > 0) {
+            if (bus && delta.includedMemoryIds.length > 0) {
               try {
-                bus.recordCitation(liteCfg.saveSlot, memoryHits.map((h) => h.entry.id));
+                bus.recordCitation(liteCfg.saveSlot, delta.includedMemoryIds);
               } catch (err) {
                 console.warn('[chat/lite] recordCitation failed:', err instanceof Error ? err.message : String(err));
               }

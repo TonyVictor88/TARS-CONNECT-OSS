@@ -38,10 +38,10 @@ export function packOfficialPlugins({ outDir = OUT_DIR, registryPath = REGISTRY_
     const fileName = `${entry.id}-v${version}.zip`;
     const zipPath = path.join(outDir, fileName);
 
-    // Use `<commit>:plugins/<id>` so the ZIP root contains `manifest.json` directly
-    // (single-layer layout required by importPluginZip), and pin --mtime to commitTime
-    // so repeated packs of the same commit produce identical SHA-256 digests.
-    git('archive', '--format=zip', `--mtime=${commitTime}`, '--output', zipPath, `${commit}:plugins/${entry.id}`);
+    // Wrap with `--prefix=<id>/` so plugins with both root files and `assets/*.css`
+    // (e.g. tts, archive) satisfy importPluginZip's strict single-top-level-dir layout
+    // without loosening ZIP_IMPORT_ALLOWLIST. Pin --mtime for reproducible SHA-256 digests.
+    git('archive', '--format=zip', `--mtime=${commitTime}`, `--prefix=${entry.id}/`, '--output', zipPath, `${commit}:plugins/${entry.id}`);
     const sha256 = sha256File(zipPath);
     const sizeBytes = fs.statSync(zipPath).size;
     packages.push({

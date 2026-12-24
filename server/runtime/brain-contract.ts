@@ -47,9 +47,16 @@ export interface IBrainRuntime {
   generate(req: BrainTurnRequest): Promise<BrainTurnResponse>;
 }
 
+export interface ContextDeltaMemoryItem {
+  id: string;
+  content: string;
+}
+
 export interface ContextDeltaInput {
   userText: string;
   memorySnippets?: string[];
+  /** Optional ID-tracked memory items; enables exact includedMemoryIds reporting. */
+  memoryItems?: ContextDeltaMemoryItem[];
   worldDelta?: string;
   moodSummary?: string;
   calibrationNote?: string;
@@ -65,6 +72,10 @@ export interface AssembledUserPayload {
   deltaChars: number;
   /** True if delta content was truncated to fit maxDeltaChars. */
   truncated: boolean;
+  /** IDs of memoryItems that were included in full in the assembled payload. */
+  includedMemoryIds: string[];
+  /** IDs of memoryItems that were partially kept due to maxDeltaChars truncation. */
+  truncatedMemoryIds: string[];
 }
 
 const DEFAULT_MAX_DELTA_CHARS = 2400;
@@ -85,23 +96,57 @@ export function assembleUserWithDelta(input: ContextDeltaInput): AssembledUserPa
   if (input.worldDelta?.trim()) {
     sections.push(`world: ${input.worldDelta.trim()}`);
   }
-  if (input.memorySnippets?.length) {
-    const clean = input.memorySnippets.map((s) => s.trim()).filter(Boolean);
-    if (clean.length) {
-      sections.push(`memory:\n${clean.map((s) => `- ${s}`).join('\n')}`);
+  const trackedMemories: Array<{ id: string | null; line: string }> = [];
+  if (input.memoryItems?.length) {
+    for (const item of input.memoryItems) {
+      const content = String(item?.content ?? '').trim();
+      if (!content) continue;
+      trackedMemories.push({ id: item.id ? String(item.id) : null, line: `- ${content}` });
     }
+  } else if (input.memorySnippets?.length) {
+    for (const s of input.memorySnippets) {
+      const content = String(s ?? '').trim();
+      if (!content) continue;
+      trackedMemories.push({ id: null, line: `- ${content}` });
+    }
+  }
+  const memoryHeader = 'memory:\n';
+  let memoryStartInRaw = -1;
+  const memoryLineSpans: Array<{ id: string | null; start: number; end: number }> = [];
+  if (trackedMemories.length) {
+    const prefixBeforeMemory = sections.length ? `${sections.join('\n')}\n` : '';
+    memoryStartInRaw = prefixBeforeMemory.length + memoryHeader.length;
+    let cursor = memoryStartInRaw;
+    const lines: string[] = [];
+    for (let i = 0; i < trackedMemories.length; i += 1) {
+      const entry = trackedMemories[i];
+      const start = cursor;
+      const end = start + entry.line.length;
+      memoryLineSpans.push({ id: entry.id, start, end });
+      lines.push(entry.line);
+      cursor = end + (i < trackedMemories.length - 1 ? 1 : 0);
+    }
+    sections.push(`${memoryHeader}${lines.join('\n')}`);
   }
   if (input.calibrationNote?.trim()) {
     sections.push(`calibration: ${input.calibrationNote.trim()}`);
   }
 
   if (!sections.length || maxChars === 0) {
-    return { userContent: baseUser, hasDelta: false, deltaChars: 0, truncated: false };
+    return {
+      userContent: baseUser,
+      hasDelta: false,
+      deltaChars: 0,
+      truncated: false,
+      includedMemoryIds: [],
+      truncatedMemoryIds: [],
+    };
   }
 
   const rawBody = sections.join('\n');
   let body = rawBody;
   let truncated = false;
+  let keptLen = rawBody.length;
   const openTag = '\n\n[context_delta]\n';
   const closeTag = '\n[/context_delta]';
   const overhead = openTag.length + closeTag.length;
@@ -109,11 +154,27 @@ export function assembleUserWithDelta(input: ContextDeltaInput): AssembledUserPa
   if (body.length + overhead > maxChars) {
     const allowed = Math.max(0, maxChars - overhead - 1);
     body = allowed > 0 ? `${body.slice(0, allowed)}…` : '';
+    keptLen = allowed;
     truncated = true;
   }
 
   if (!body) {
-    return { userContent: baseUser, hasDelta: false, deltaChars: 0, truncated: true };
+    return {
+      userContent: baseUser,
+      hasDelta: false,
+      deltaChars: 0,
+      truncated: true,
+      includedMemoryIds: [],
+      truncatedMemoryIds: [],
+    };
+  }
+
+  const includedMemoryIds: string[] = [];
+  const truncatedMemoryIds: string[] = [];
+  for (const span of memoryLineSpans) {
+    if (!span.id) continue;
+    if (keptLen >= span.end) includedMemoryIds.push(span.id);
+    else if (keptLen > span.start) truncatedMemoryIds.push(span.id);
   }
 
   const block = `${openTag}${body}${closeTag}`;
@@ -122,5 +183,7 @@ export function assembleUserWithDelta(input: ContextDeltaInput): AssembledUserPa
     hasDelta: true,
     deltaChars: block.length,
     truncated,
+    includedMemoryIds,
+    truncatedMemoryIds,
   };
 }

@@ -194,12 +194,11 @@ async function assertGroupHistoryAuthorized(groupId, token) {
   } catch (error) {
     return { ok: false, error: `bridge_unreachable: ${error?.message ?? error}` };
   }
-  // W143-A：主脑用主人私聊 token 跨白名单群只读；条件不满足一律拒，不发第二次探测。
+  // W143-A：主脑用主人私聊 token 跨白名单群只读；与末端复验共用同一 isAllowed 判据（严守 allowAllWhenEmpty）。
   const access = getAccess();
   const ownerQQ = String(getConfig()?.ownerQQ ?? '').trim();
   const ownerEligible = /^\d+$/.test(ownerQQ)
-    && !access.denyGroups.includes(gid)
-    && (access.allowGroups.length === 0 || access.allowGroups.includes(gid));
+    && isAllowed(access.allowGroups, access.denyGroups, gid, access.allowAllWhenEmpty);
   if (!ownerEligible) return { ok: false, error: 'agent token 无效或无权查看该群历史' };
   const ownerKey = `private:${ownerQQ}`;
   try {

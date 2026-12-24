@@ -76,13 +76,18 @@ export interface ConsolidateResult {
 
 export interface CompactResult {
   ok: boolean;
+  /** False when only a phase-1 snapshot was taken and no runtime compaction actually ran. */
+  applied?: boolean;
   afterTokens?: number;
+  estimatedAfterTokens?: number;
+  note?: string;
   error?: string;
 }
 
 export type IdleCompactionOutcomeStatus =
   | Exclude<IdleCompactionDecisionReason, 'eligible'>
   | 'aborted_consolidate_failed'
+  | 'snapshot_only'
   | 'compact_failed'
   | 'compacted';
 
@@ -94,6 +99,8 @@ export interface IdleCompactionOutcome {
   savedMemories: number;
   beforeTokens: number;
   afterTokens: number | null;
+  estimatedAfterTokens?: number | null;
+  note?: string;
   error?: string;
 }
 
@@ -172,15 +179,27 @@ export function createIdleCompactionRunner(deps: IdleCompactionDeps): {
         comp = { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
       const finalOutcome: IdleCompactionOutcome = comp && comp.ok
-        ? {
-            sessionId: session.sessionId,
-            status: 'compacted',
-            idleElapsedMs: decision.idleElapsedMs,
-            pressureRatio: decision.pressureRatio,
-            savedMemories: Math.max(0, Math.floor(cons.savedMemories ?? 0)),
-            beforeTokens: session.contextTokens,
-            afterTokens: typeof comp.afterTokens === 'number' ? comp.afterTokens : null,
-          }
+        ? comp.applied === false
+          ? {
+              sessionId: session.sessionId,
+              status: 'snapshot_only',
+              idleElapsedMs: decision.idleElapsedMs,
+              pressureRatio: decision.pressureRatio,
+              savedMemories: Math.max(0, Math.floor(cons.savedMemories ?? 0)),
+              beforeTokens: session.contextTokens,
+              afterTokens: null,
+              estimatedAfterTokens: typeof comp.estimatedAfterTokens === 'number' ? comp.estimatedAfterTokens : null,
+              ...(comp.note ? { note: comp.note } : {}),
+            }
+          : {
+              sessionId: session.sessionId,
+              status: 'compacted',
+              idleElapsedMs: decision.idleElapsedMs,
+              pressureRatio: decision.pressureRatio,
+              savedMemories: Math.max(0, Math.floor(cons.savedMemories ?? 0)),
+              beforeTokens: session.contextTokens,
+              afterTokens: typeof comp.afterTokens === 'number' ? comp.afterTokens : null,
+            }
         : {
             sessionId: session.sessionId,
             status: 'compact_failed',

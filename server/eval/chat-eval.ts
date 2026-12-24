@@ -66,7 +66,7 @@ export interface EvalComparison {
 }
 
 export function buildChatCompletionsRequestUrl(raw: string): string {
-  const cleaned = String(raw || '').trim().replace(/\/+$/, '');
+  const cleaned = String(raw || '').trim();
   if (!cleaned) return '';
   try {
     const u = new URL(cleaned);
@@ -77,9 +77,11 @@ export function buildChatCompletionsRequestUrl(raw: string): string {
     u.pathname = p;
     return u.toString();
   } catch {
-    const [base, qs] = cleaned.split('?', 2);
-    const low = base.toLowerCase();
-    const full = low.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+    const qIdx = cleaned.indexOf('?');
+    const basePart = qIdx >= 0 ? cleaned.slice(0, qIdx) : cleaned;
+    const qs = qIdx >= 0 ? cleaned.slice(qIdx + 1) : undefined;
+    const base = basePart.replace(/\/+$/, '');
+    const full = base.toLowerCase().endsWith('/chat/completions') ? base : `${base}/chat/completions`;
     return qs !== undefined ? `${full}?${qs}` : full;
   }
 }
@@ -245,8 +247,28 @@ export function compareEvalReports(
     };
   }
 
+  const baseIds = baseline.results.map((r) => r.id);
+  const candIds = candidate.results.map((r) => r.id);
   const baseById = new Map(baseline.results.map((r) => [r.id, r]));
   const candById = new Map(candidate.results.map((r) => [r.id, r]));
+  if (
+    baseById.size !== baseIds.length
+    || candById.size !== candIds.length
+    || baseIds.length !== baseline.totalCases
+    || candIds.length !== candidate.totalCases
+  ) {
+    return {
+      decision: 'inconclusive',
+      baselineScore: baseline.averageScore,
+      candidateScore: candidate.averageScore,
+      deltaScore,
+      baselinePassed: baseline.passedCases,
+      candidatePassed: candidate.passedCases,
+      regressedCases: [],
+      improvedCases: [],
+      reason: 'duplicate_or_count_mismatch',
+    };
+  }
   if (baseById.size !== candById.size || [...baseById.keys()].some((id) => !candById.has(id))) {
     return {
       decision: 'inconclusive',
