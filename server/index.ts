@@ -48,6 +48,7 @@ import { readBrainRouteState } from './data/local/brain-route.ts';
 import { queryGpuMem } from './data/local/gpu-picker.ts';
 import { getTtsServiceStatus } from './data/local/tts-ops.ts';
 import { evaluateGpuContention } from './core/activity-policy.ts';
+import { bridgeApi } from './data/local/bridge-client.ts';
 
 const handleMemoryApi = createMemoryApiHandler();
 const handleSavesApi = createSavesApiHandler();
@@ -903,6 +904,15 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (pathname === '/api/low-power/activity-policy' || pathname === '/api/low-power/activity-pause') {
+      if (method === 'GET' && pathname === '/api/desktop/explore') {
+        try {
+          const upstream = await bridgeApi('/api/desktop/explore', { timeoutMs: 4000 });
+          sendJson(res, 200, upstream);
+        } catch (err) {
+          sendJson(res, 200, { ok: false, error: 'bridge_unreachable', detail: String((err as Error)?.message ?? err).slice(0, 80) });
+        }
+        return;
+      }
       if (await handleActivityPolicy(req, res, pathname)) return;
     }
 

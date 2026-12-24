@@ -3563,11 +3563,48 @@ export default {
       if (node !== sparksBlock.block) secAdvanced.body.appendChild(node);
     });
 
+    const secExplore = mkCollapsible('03', '桌面探索与失效技能（随上方热度联动）', false);
+    const expSummary = ui.el('div', 'setting-hint', '读取中…');
+    const expStale = ui.el('div', 'setting-hint', '');
+    const expBrief = ui.el('div', 'setting-hint', '');
+    const expRefresh = ui.el('span', 'tool-btn', '刷新探索状态');
+    expRefresh.setAttribute('role', 'button');
+    secExplore.body.appendChild(expSummary);
+    secExplore.body.appendChild(expStale);
+    secExplore.body.appendChild(expBrief);
+    secExplore.body.appendChild(expRefresh);
+    const loadExplore = async () => {
+      try {
+        const er = await ctx.api.get('/api/desktop/explore');
+        if (!er || !er.ok) {
+          expSummary.textContent = '桌面探索状态暂不可用（桥离线或未响应）。';
+          return;
+        }
+        const al = er.allowance || {};
+        expSummary.textContent = '当前档位：' + text(al.level || 'off', 16)
+          + '（跟随热度 ' + text(al.heatLevel || 'normal', 16) + '）'
+          + ' · 自发探索：' + (al.allowed ? '允许' : ('拦截 · ' + text(al.reason || 'blocked', 32)))
+          + (al.idleOk ? (' · 键鼠空闲 ' + String(al.idleSec || 0) + 's') : '');
+        const stale = Array.isArray(er.staleSkills) ? er.staleSkills : [];
+        expStale.textContent = stale.length
+          ? ('待重新探索技能（' + stale.length + '）：' + stale.map((x) => text(x.slug, 32)).join(' / '))
+          : '待重新探索技能：无（所有已用技能状态正常）';
+        expBrief.textContent = er.awarenessBrief ? text(er.awarenessBrief, 220) : '当前无进行中的桌面探索任务。';
+      } catch (err) {
+        noteDegrade(st, 'desktop-explore-load', err);
+        expSummary.textContent = '读取失败：' + text(err && err.message ? err.message : err, 60);
+      }
+    };
+    expRefresh.addEventListener('click', () => { void loadExplore(); });
+    void loadExplore();
+
     root.appendChild(companionDeck);
     root.appendChild(secEvidence.head);
     root.appendChild(secEvidence.body);
     root.appendChild(secAdvanced.head);
     root.appendChild(secAdvanced.body);
+    root.appendChild(secExplore.head);
+    root.appendChild(secExplore.body);
     void loadPolicy();
 
     /* ---- 首次取数 ---- */
