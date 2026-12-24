@@ -105,7 +105,11 @@ function fileExists(root: string, rel: string): boolean {
   }
 }
 
-function remediationFor(check: { id: string; status: string }, root: string): DoctorCardRemediation {
+function remediationFor(
+  check: { id: string; status: string },
+  root: string,
+  hasRuntimePersona = false,
+): DoctorCardRemediation {
   if (check.status === 'ok') return { action: 'none', label: '正常' };
   switch (check.id) {
     case 'safety_defaults':
@@ -116,12 +120,15 @@ function remediationFor(check: { id: string; status: string }, root: string): Do
       return { action: 'navigate', label: '前往插件市场排查', targetHash: '#marketplace' };
     case 'config_json':
       if (!fileExists(root, TEMPLATE_SPECS.bridge_config.targetRel) && fileExists(root, TEMPLATE_SPECS.bridge_config.exampleRel)) {
-        return { action: 'init_template', label: '从模板初始化 config.json', template: 'bridge_config' };
+        return { action: 'init_template', label: '谨慎：新建缺失 config.json 草稿', template: 'bridge_config' };
       }
       return { action: 'navigate', label: '前往设置核对', targetHash: '#settings' };
     case 'persona':
+      if (hasRuntimePersona) {
+        return { action: 'manual', label: '交给 AI 协助核对人设' };
+      }
       if (!fileExists(root, TEMPLATE_SPECS.persona.targetRel) && fileExists(root, TEMPLATE_SPECS.persona.exampleRel)) {
-        return { action: 'init_template', label: '从模板初始化人设草稿', template: 'persona' };
+        return { action: 'init_template', label: '谨慎：新建模板草稿', template: 'persona' };
       }
       return { action: 'navigate', label: '前往引导与契约查看规范', targetHash: '#help/quick' };
     case 'bridge_fields':
@@ -149,18 +156,28 @@ export function formatDoctorCardsReport(rawReport: {
   checks?: Array<{ id: string; required?: boolean; status: string; detail?: string; fix?: string }>;
 }, root = REPO_ROOT) {
   const checks = Array.isArray(rawReport?.checks) ? rawReport.checks : [];
+  const hasRuntimePersona = checks.some(
+    (c) => c.id === 'persona_runtime' && /存在\s+Vivian\s+人设/.test(String(c.detail ?? '')),
+  ) || fileExists(root, 'vivian/persona/instructions.md');
   const items: DoctorCardItem[] = checks.map((c) => {
     const meta = CHECK_META[c.id] ?? { group: 'optional' as DoctorGroupId, title: c.id };
-    const status: 'ok' | 'warn' | 'fail' = c.status === 'fail' ? 'fail' : c.status === 'warn' ? 'warn' : 'ok';
+    let status: 'ok' | 'warn' | 'fail' = c.status === 'fail' ? 'fail' : c.status === 'warn' ? 'warn' : 'ok';
+    let detail = sanitizeText(c.detail);
+    let fix = sanitizeText(c.fix);
+    if (c.id === 'persona' && status === 'fail' && hasRuntimePersona) {
+      status = 'warn';
+      detail = '检测到已有运行时人设（vivian/persona/instructions.md），开源编辑模板路径未建立';
+      fix = '请勿随意另建第二份模板草稿；如需整理或核对实际生效人设，建议复制脱敏交接交给 AI Agent 协助。';
+    }
     return {
       id: c.id,
       group: meta.group,
-      required: Boolean(c.required),
+      required: c.id === 'persona' && hasRuntimePersona ? false : Boolean(c.required),
       status,
       title: meta.title,
-      detail: sanitizeText(c.detail),
-      fix: sanitizeText(c.fix),
-      remediation: remediationFor({ id: c.id, status }, root),
+      detail,
+      fix,
+      remediation: remediationFor({ id: c.id, status }, root, hasRuntimePersona),
     };
   });
 

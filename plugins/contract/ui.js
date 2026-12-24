@@ -1870,9 +1870,54 @@ function fillDoctorCards(ui, box, ctx) {
           });
           row.appendChild(goBtn);
         } else if (rem.action === 'init_template' && rem.template) {
-          const initBtn = ui.el('span', 'tool-btn is-active', rem.label || '初始化模板');
+          const actWrap = ui.el('div', '');
+          actWrap.style.display = 'flex';
+          actWrap.style.flexDirection = 'column';
+          actWrap.style.alignItems = 'flex-end';
+          actWrap.style.gap = '6px';
+          const btnRow = ui.el('div', '');
+          btnRow.style.display = 'flex';
+          btnRow.style.flexWrap = 'wrap';
+          btnRow.style.gap = '6px';
+          const aiBtn = ui.el('span', 'tool-btn', '复制指引交给 AI');
+          aiBtn.setAttribute('role', 'button');
+          onActivate(aiBtn, () => {
+            if (!lastHandoff) {
+              noteEl.textContent = '尚未生成体检结果，请先点击「重新体检」。';
+              return;
+            }
+            const guideText = '请协助核对 TARS-CONNECT 的缺失模板项（' + String(it.id) + '）。先确认宿主实际读取的配置文件/人设路径，切勿覆盖已有数据或创建双份人设草稿。\n\n'
+              + JSON.stringify(lastHandoff, null, 2);
+            void copyText(guideText, aiBtn, null);
+          });
+          const initBtn = ui.el('span', 'tool-btn', rem.label || '谨慎新建草稿');
           initBtn.setAttribute('role', 'button');
+          initBtn.style.borderColor = 'var(--warn)';
+          initBtn.style.color = 'var(--warn)';
+          const confirmBox = ui.el('div', '');
+          confirmBox.style.display = 'none';
+          confirmBox.style.alignItems = 'center';
+          confirmBox.style.gap = '6px';
+          confirmBox.style.flexWrap = 'wrap';
+          const warnTip = ui.el('span', 'setting-hint', '注意：新建模板可能与现有运行文件并存；不确定请交给 AI 协助');
+          warnTip.style.color = 'var(--warn)';
+          const confirmBtn = ui.el('span', 'tool-btn', '确认仅在缺失时创建');
+          confirmBtn.setAttribute('role', 'button');
+          confirmBtn.style.borderColor = 'var(--err)';
+          confirmBtn.style.color = 'var(--err)';
+          const cancelBtn = ui.el('span', 'tool-btn', '取消');
+          cancelBtn.setAttribute('role', 'button');
+          confirmBox.appendChild(warnTip);
+          confirmBox.appendChild(confirmBtn);
+          confirmBox.appendChild(cancelBtn);
           onActivate(initBtn, () => {
+            confirmBox.style.display = 'flex';
+          });
+          onActivate(cancelBtn, () => {
+            confirmBox.style.display = 'none';
+          });
+          onActivate(confirmBtn, () => {
+            confirmBox.style.display = 'none';
             void (async () => {
               try {
                 const resp = await fetch('/api/doctor/init-missing', {
@@ -1892,7 +1937,22 @@ function fillDoctorCards(ui, box, ctx) {
               }
             })();
           });
-          row.appendChild(initBtn);
+          btnRow.appendChild(aiBtn);
+          btnRow.appendChild(initBtn);
+          actWrap.appendChild(btnRow);
+          actWrap.appendChild(confirmBox);
+          row.appendChild(actWrap);
+        } else if (rem.action === 'manual') {
+          const aiBtn = ui.el('span', 'tool-btn', rem.label || '复制脱敏交接给 AI');
+          aiBtn.setAttribute('role', 'button');
+          onActivate(aiBtn, () => {
+            if (!lastHandoff) {
+              noteEl.textContent = '尚未生成体检结果，请先点击「重新体检」。';
+              return;
+            }
+            void copyText(JSON.stringify(lastHandoff, null, 2), aiBtn, null);
+          });
+          row.appendChild(aiBtn);
         } else if (rem.action === 'copy_cmd' && rem.commandHint) {
           const cmdBtn = ui.el('span', 'tool-btn', rem.label || '复制命令');
           cmdBtn.setAttribute('role', 'button');

@@ -153,4 +153,28 @@ test('doctor UI wiring: contract has doctor cards + manual brain selector; overv
   assert.equal(contractUi.includes('qwen2.5:7b'), false, 'must not auto-fill a hardcoded model preset');
   assert.ok(overviewUi.includes('#help/doctor'));
   assert.ok(overviewUi.includes('/api/doctor/report'));
+  assert.equal(contractUi.includes("ui.el('span', 'tool-btn is-active', rem.label || '初始化模板')"), false, 'init_template must not be highlighted as primary active button');
+  assert.ok(contractUi.includes('确认仅在缺失时创建'), 'init_template must require explicit second-step confirmation');
+});
+
+test('doctor-api: existing vivian runtime persona downgrades missing edit template to warn + AI guidance', () => {
+  const dir = makeTempDir('tars-doc-rtpersona-');
+  try {
+    fs.mkdirSync(path.join(dir, 'vivian', 'persona'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'vivian', 'persona', 'instructions.md'), '# active persona\n');
+    const rep = formatDoctorCardsReport({
+      ok: false,
+      version: '0.4.5',
+      checks: [
+        { id: 'persona', required: true, status: 'fail', detail: '人设文件缺失或不可读', fix: '按人设指南初始化' },
+        { id: 'persona_runtime', required: false, status: 'warn', detail: '存在 Vivian 人设，尚未验证生效版本', fix: '核对来源' },
+      ],
+    }, dir);
+    const personaItem = rep.groups.flatMap((g) => g.items).find((x) => x.id === 'persona');
+    assert.equal(personaItem.status, 'warn');
+    assert.equal(personaItem.remediation.action, 'manual');
+    assert.ok(personaItem.fix.includes('切勿') || personaItem.fix.includes('请勿'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
