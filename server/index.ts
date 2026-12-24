@@ -39,11 +39,13 @@ import { handleBridgeRestart, handleBridgeHide, handleBridgeService, handleBridg
 import { createMemoryApiHandler } from './routes/memory-api.ts';
 import { createSavesApiHandler } from './routes/saves-api.ts';
 import { createOnboardingApiHandler } from './routes/onboarding-api.ts';
+import { createUpdaterApiHandler } from './routes/updater-api.ts';
 import { createChannelGroupsHandler } from './routes/channel-groups.ts';
 
 const handleMemoryApi = createMemoryApiHandler();
 const handleSavesApi = createSavesApiHandler();
 const handleOnboardingApi = createOnboardingApiHandler();
+const handleUpdaterApi = createUpdaterApiHandler();
 const handleChannelGroups = createChannelGroupsHandler();
 import { handleSnowlumaService } from './routes/snowluma-service.ts';
 import { createSystemOpsHandlers } from './routes/system-ops.ts';
@@ -800,6 +802,10 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
 
     if (pathname.startsWith('/api/onboarding/')) {
       if (await handleOnboardingApi(req, res, pathname)) return;
+    }
+
+    if (pathname.startsWith('/api/updater/')) {
+      if (await handleUpdaterApi(req, res, pathname)) return;
     }
 
     if (pathname.startsWith('/api/memory/')) {

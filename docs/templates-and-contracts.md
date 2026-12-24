@@ -18,5 +18,7 @@
 | **斜杠快捷指令契约** | [docs/slash-commands.md](./slash-commands.md) | `/model global|se`、`/route`、`/reset`、`/compact`、`/rotate`、`/groups`、`/silent` 全量说明与回归红线 |
 | **`dsh-superagent` 设置导引** | [docs/superagent-setup-guide.md](./superagent-setup-guide.md) | 独立 DSH 接入、`cordis.patch.yml` 最小片段、单房间模型隔离、误归档自愈与热更新实践 |
 | **扩展边界与更新策略** | [docs/extension-and-update-policy.md](./extension-and-update-policy.md) | Core / Brain / Channel 分离、自定义插件目录与 `user-data/update-policy.json` 跳过策略 |
+| **通用软件桥规范（Entity-First）** | [docs/entity-bridge-contract.md](./entity-bridge-contract.md) | 后续接入新软件/平台统一规范：3 步薄适配器、`platform:accountId:kind:nativeId:gen` 唯一键、发现≠准入、默认拒绝与短路径路由 |
+| **自动更新与 Agent 介入边界** | `server/routes/updater-api.ts` + `scripts/updater.mjs` | 控制台「引导与设置」提供一键全自动更新：先 `dry-run` 检校 SHA-256，干净升级自动完成（无需 Agent）；遇到本地分叉/冲突/校验失败自动暂停并弹出脱敏提示词弹窗 |
 | **演进路线图** | [docs/roadmap.md](./roadmap.md) | 从低算力虚拟具身智能到真实具身准备的分阶段架构与设计约束 |
 | **对齐本地重构计划** | [docs/refactor-plan-aligned.md](./refactor-plan-aligned.md) | 与本地实况对齐后的 6 项差异核对及 Wave 1–5 落地清单 |

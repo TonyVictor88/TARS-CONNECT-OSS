@@ -133,8 +133,11 @@ export async function checkLatestRelease({ repo, currentVersion = '0.2.0', fetch
   if (!res.ok) return { ok: false, error: `GitHub API HTTP ${res.status}` };
   const release = await res.json();
   const latest = String(release.tag_name || '').replace(/^v/, '');
-  const manifestAsset = (release.assets || []).find((a) => a.name === 'manifest.json');
-  const zipAsset = (release.assets || []).find((a) => String(a.name || '').endsWith('.zip'));
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const manifestAsset = assets.find((a) => a.name === 'manifest.json');
+  const expectedMainZip = `tars-connect-oss-v${latest}.zip`;
+  const zipAsset = assets.find((a) => a.name === expectedMainZip)
+    || assets.find((a) => /^tars-connect-oss-v[\d.]+\.zip$/.test(String(a.name || '')));
   const hasUpdate = compareSemver(latest, currentVersion) > 0;
   return {
     ok: true,
@@ -145,8 +148,115 @@ export async function checkLatestRelease({ repo, currentVersion = '0.2.0', fetch
     releaseUrl: release.html_url || '',
     manifestUrl: manifestAsset?.browser_download_url || null,
     zipUrl: zipAsset?.browser_download_url || null,
+    assets: assets.map((a) => ({ name: a.name, url: a.browser_download_url, size: a.size })),
     notes: String(release.body || '').slice(0, 600),
   };
+}
+
+/** Generate a concise, secret-free prompt for handing off a paused auto-update to an AI Agent. */
+export function buildAgentInterventionPrompt({
+  currentVersion = 'unknown',
+  latestVersion = 'unknown',
+  reason = 'update_paused',
+  detail = '',
+  conflicts = [],
+  divergedFiles = [],
+  backupDir = null,
+  releaseUrl = '',
+} = {}) {
+  const lines = [
+    `请帮我处理 TARS-CONNECT 的一次自动更新异常（系统已安全暂停，未覆盖我的用户数据）。`,
+    ``,
+    `- 当前版本：v${String(currentVersion).replace(/^v/, '')}`,
+    `- 目标版本：v${String(latestVersion).replace(/^v/, '')}`,
+    `- 暂停原因：${reason}${detail ? `（${detail}）` : ''}`,
+  ];
+  if (releaseUrl) lines.push(`- 发行页：${releaseUrl}`);
+  if (backupDir) lines.push(`- 备份目录：${backupDir}`);
+  if (Array.isArray(divergedFiles) && divergedFiles.length > 0) {
+    lines.push(`- 检测到疑似本地定制/分叉文件（请先比对再决定合并，严禁直接覆盖）：`);
+    for (const f of divergedFiles.slice(0, 12)) lines.push(`  - ${f}`);
+  }
+  if (Array.isArray(conflicts) && conflicts.length > 0) {
+    lines.push(`- 冲突文件：`);
+    for (const f of conflicts.slice(0, 12)) lines.push(`  - ${f}`);
+  }
+  lines.push(
+    ``,
+    `请按以下步骤安全处理：`,
+    `1. 先只读检查当前仓库改动与目标更新包差异（严禁读取/输出 .env、API Key、config.json 密钥）。`,
+    `2. 保护用户数据与本地定制（qq-bridge/config.json、vivian/、user-data/、state/、persona/、runtime/、plugins/custom/）。`,
+    `3. 合并所需更新前先备份，改完跑 node --check 与离线 doctor（node scripts/doctor.mjs --offline --json）。`,
+    `4. 如需回滚，使用 scripts/updater.mjs rollback --backup <备份目录> --target .。`,
+  );
+  return lines.join('\n');
+}
+
+/**
+ * Pure preflight classifier deciding whether an update can apply fully automatically
+ * or must pause and show an Agent intervention prompt.
+ */
+export function classifyAutoUpdatePreflight({
+  dryRunResult,
+  divergedFiles = [],
+  currentVersion = '0.0.0',
+  targetVersion = '0.0.0',
+  releaseUrl = '',
+} = {}) {
+  if (!dryRunResult || dryRunResult.ok === false) {
+    const reason = String(dryRunResult?.error || 'preflight_failed');
+    return {
+      action: 'needs_agent',
+      reason,
+      agentPrompt: buildAgentInterventionPrompt({
+        currentVersion,
+        latestVersion: targetVersion,
+        reason,
+        detail: String(dryRunResult?.detail || ''),
+        conflicts: dryRunResult?.conflicts || [],
+        divergedFiles,
+        backupDir: dryRunResult?.backupDir || null,
+        releaseUrl: dryRunResult?.releaseUrl || releaseUrl,
+      }),
+    };
+  }
+  if (dryRunResult.upToDate) {
+    return { action: 'up_to_date', reason: 'already_latest', agentPrompt: null };
+  }
+  const conflicts = Array.isArray(dryRunResult.conflicts) ? dryRunResult.conflicts : [];
+  if (conflicts.length > 0) {
+    return {
+      action: 'needs_agent',
+      reason: 'file_conflicts',
+      agentPrompt: buildAgentInterventionPrompt({
+        currentVersion,
+        latestVersion: targetVersion,
+        reason: 'file_conflicts',
+        conflicts,
+        divergedFiles,
+        backupDir: dryRunResult.backupDir || null,
+        releaseUrl,
+      }),
+    };
+  }
+  const replaced = Array.isArray(dryRunResult.replaced) ? dryRunResult.replaced : [];
+  const hitDiverged = divergedFiles.filter((f) => replaced.includes(f));
+  if (hitDiverged.length > 0) {
+    return {
+      action: 'needs_agent',
+      reason: 'local_fork_diverged',
+      affectedFiles: hitDiverged,
+      agentPrompt: buildAgentInterventionPrompt({
+        currentVersion,
+        latestVersion: targetVersion,
+        reason: 'local_fork_diverged',
+        detail: '更新包将替换存在本地定制的文件，为防丢失已自动暂停',
+        divergedFiles: hitDiverged,
+        releaseUrl,
+      }),
+    };
+  }
+  return { action: 'auto_safe', reason: 'clean_fast_forward', agentPrompt: null };
 }
 
 export function verifyArchiveChecksum(zipPath, expectedSha256) {
@@ -203,12 +313,16 @@ export async function upgradeFromRelease({
   const manifest = await mRes.json();
   if (!manifest?.sha256) return { ok: false, error: 'manifest.json 缺少 sha256 字段' };
 
+  const manifestFile = manifest.file ? path.basename(String(manifest.file)) : '';
+  const resolvedZipUrl = (manifestFile && Array.isArray(info.assets))
+    ? (info.assets.find((a) => a.name === manifestFile)?.url || info.zipUrl)
+    : info.zipUrl;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-oss-pkg-'));
-  const zipName = path.basename(String(manifest.file || `tars-connect-oss-v${info.latestVersion}.zip`));
+  const zipName = manifestFile || `tars-connect-oss-v${info.latestVersion}.zip`;
   const zipPath = path.join(tmpDir, zipName);
   const extDir = path.join(tmpDir, 'extracted');
   try {
-    const zRes = await fetchImpl(info.zipUrl, {
+    const zRes = await fetchImpl(resolvedZipUrl, {
       headers: { 'User-Agent': 'tars-connect-oss-updater' },
       signal: AbortSignal.timeout(180000),
     });

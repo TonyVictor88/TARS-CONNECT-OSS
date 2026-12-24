@@ -654,11 +654,23 @@ export function buildSpec(): Record<string, unknown> | SpecFailure {
       { tag: '设置弹窗', text: '设置弹窗 Zero-CLS：固定双栏骨架先落位、慢取数只由 150ms 骨架接管；/api/settings 走 30s SWR 缓存，写成功后立即作废快照。' },
       { tag: '局部重绘', text: '插件 update(ctx,host) 幂等：状态签名未变直接 return；感知区等块各自比对轻量签名后再决定是否重建 DOM。' },
     ],
+    entityBridge: [
+      { tag: '资源命名空间', text: '所有软件资源统一使用 platform:accountId:kind:nativeId:gen（formatResourceKey），防跨平台同号串域与退群重入沿用旧批准。' },
+      { tag: '发现≠准入', text: '未授权资源只存有时效的元数据候选项（DiscoveryRegistry），绝不缓存正文、绝不进主脑；拒绝后进入冷却期避免弹窗轰炸。' },
+      { tag: '默认拒绝+交集', text: 'GrantTable 独立于 .tars-save（读档不复活撤销权限）；跨域输出受众取交集，私聊+群=空，严禁模型自改配置。' },
+      { tag: '短路径压延迟', text: 'routeEventFastPath：未授权/发现/查状态=0 次 LLM；单域常规回复=1 跳直起草；仅跨软件长任务才升级规划器。' },
+      { tag: '接新软件 3 步', text: '① 实现薄适配器 emit(PerceptionEvent) / read(cursor) / act(intent)；② 用 sanitizePerceptionEvent 洗信封并挂 formatResourceKey；③ 复用 gate 发现面板与 GrantTable，勿反向导入 qq-bridge/。' },
+    ],
+    autoUpdater: [
+      { tag: '全自动默认', text: '点击「一键全自动更新」先执行 dry-run（校验大小与 SHA-256）；无冲突且无本地分叉改动时自动备份至 .rollback/ 并无感升级，无需 Agent 介入。' },
+      { tag: 'Agent 介入边界', text: '仅当检测到本地定制分叉（如私有仓 bridge.js）、文件冲突、校验失败、配置损坏或 apply 异常时，自动安全暂停并弹出可复制的提示词弹窗。' },
+      { tag: '提示词脱敏', text: '介入提示词仅含版本号、暂停原因、冲突/分叉文件名与回滚目录，绝不包含 .env、API Key 或 config.json 密钥。' },
+    ],
   };
 
   return {
     ok: true,
-    contractVersion: '1.5',
+    contractVersion: '1.6',
     generatedAt: new Date().toISOString(),
     kindRules,
     manifestSchema,

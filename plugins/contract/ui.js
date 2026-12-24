@@ -1063,6 +1063,113 @@ function fillWizard(ui, box, ctx, hooks) {
   return { runProbe };
 }
 
+const UPDATER_MODAL_ID = 'tars-updater-prompt-backdrop';
+
+function openAgentPromptModal(ui, payload) {
+  if (!ui || typeof document === 'undefined') return null;
+  const existing = document.getElementById(UPDATER_MODAL_ID);
+  if (existing) existing.remove();
+
+  const lastFocus = document.activeElement;
+  const backdrop = ui.el('div', 'set-modal-backdrop');
+  backdrop.id = UPDATER_MODAL_ID;
+
+  const dialog = ui.el('div', 'set-modal-dialog');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-labelledby', 'tars-updater-prompt-title');
+  dialog.style.width = 'min(760px, 94vw)';
+  dialog.style.height = 'auto';
+  dialog.style.maxHeight = '84vh';
+
+  const head = ui.el('div', 'block-head');
+  head.style.padding = '12px 16px';
+  head.style.justifyContent = 'space-between';
+  head.style.gap = '12px';
+  const titleWrap = ui.el('div', '');
+  titleWrap.style.display = 'flex';
+  titleWrap.style.alignItems = 'center';
+  titleWrap.style.gap = '10px';
+  titleWrap.style.flexWrap = 'wrap';
+  const titleBadge = ui.el('span', 'block-title', '需要 Agent 介入');
+  titleBadge.id = 'tars-updater-prompt-title';
+  const sub = ui.el('span', 'setting-hint', '自动更新已安全暂停，未覆盖你的用户数据与配置');
+  titleWrap.appendChild(titleBadge);
+  titleWrap.appendChild(sub);
+
+  const closeBtn = ui.el('span', 'tool-btn', '×');
+  closeBtn.setAttribute('role', 'button');
+  closeBtn.setAttribute('aria-label', '关闭介入提示词弹窗');
+  head.appendChild(titleWrap);
+  head.appendChild(closeBtn);
+
+  const body = ui.el('div', '');
+  body.style.padding = '14px 16px';
+  body.style.overflowY = 'auto';
+  body.style.display = 'flex';
+  body.style.flexDirection = 'column';
+  body.style.gap = '10px';
+
+  const reason = String((payload && (payload.reason || payload.error)) || 'update_paused');
+  const detail = payload && payload.detail ? `（${String(payload.detail)}）` : '';
+  body.appendChild(ui.el('div', 'block-sub', `暂停原因：${reason}${detail}`));
+  body.appendChild(ui.el('div', 'setting-hint', '把下面这段脱敏提示词直接复制给你的 AI 编程助手即可安全合并或排障：'));
+
+  const area = ui.el('textarea', 'tars-input');
+  area.readOnly = true;
+  area.rows = 12;
+  area.style.width = '100%';
+  area.style.fontFamily = 'var(--font-mono, monospace)';
+  area.style.lineHeight = '1.5';
+  area.value = String((payload && payload.agentPrompt) || '请检查当前 TARS-CONNECT 更新异常并保护用户数据。');
+  body.appendChild(area);
+
+  const foot = ui.el('div', 'block-head');
+  foot.style.padding = '10px 16px';
+  foot.style.justifyContent = 'space-between';
+  foot.style.gap = '10px';
+  foot.style.flexWrap = 'wrap';
+  const footNote = ui.el('span', 'setting-hint', '提示词已自动剔除密钥与敏感配置。');
+  const footBtns = ui.el('div', '');
+  footBtns.style.display = 'flex';
+  footBtns.style.gap = '8px';
+  const copyBtn = ui.el('span', 'tool-btn is-active', '复制提示词');
+  copyBtn.setAttribute('role', 'button');
+  const dismissBtn = ui.el('span', 'tool-btn', '关闭');
+  dismissBtn.setAttribute('role', 'button');
+  footBtns.appendChild(copyBtn);
+  footBtns.appendChild(dismissBtn);
+  foot.appendChild(footNote);
+  foot.appendChild(footBtns);
+
+  dialog.appendChild(head);
+  dialog.appendChild(body);
+  dialog.appendChild(foot);
+  backdrop.appendChild(dialog);
+  document.body.appendChild(backdrop);
+
+  const close = () => {
+    document.removeEventListener('keydown', onKey);
+    if (backdrop.parentElement) backdrop.remove();
+    if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+  };
+  const onKey = (e) => {
+    if (e && e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    }
+  };
+
+  onActivate(closeBtn, close);
+  onActivate(dismissBtn, close);
+  onActivate(copyBtn, () => { void copyText(area.value, copyBtn, area); });
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) close();
+  });
+  document.addEventListener('keydown', onKey);
+  return { close };
+}
+
 export function openWizardModal(ctx, uiArg) {
   const ui = uiArg || (ctx && ctx.ui);
   if (!ui || typeof document === 'undefined') return null;
@@ -1264,11 +1371,21 @@ function buildShell(ui) {
   const openWizardBtn = ui.el('span', 'tool-btn is-active', '首次启动向导');
   openWizardBtn.setAttribute('role', 'button');
   openWizardBtn.title = '打开首次启动向导弹窗';
+  const checkUpdateBtn = ui.el('span', 'tool-btn', '检查更新');
+  checkUpdateBtn.setAttribute('role', 'button');
+  checkUpdateBtn.title = '检查 GitHub Releases 新版本';
+  const autoUpdateBtn = ui.el('span', 'tool-btn', '一键全自动更新');
+  autoUpdateBtn.setAttribute('role', 'button');
+  autoUpdateBtn.title = '先 dry-run 校验再自动更新；遇到本地分叉/冲突自动暂停并弹出 Agent 提示词';
   const copyAll = ui.el('span', 'tool-btn', '复制全部 JSON');
   copyAll.title = '复制契约规范全文';
   headBtns.appendChild(openWizardBtn);
+  headBtns.appendChild(checkUpdateBtn);
+  headBtns.appendChild(autoUpdateBtn);
   headBtns.appendChild(copyAll);
+  const updateStatusEl = ui.el('span', 'setting-hint', '更新器默认全自动；如需 Agent 介入会自动弹出提示词。');
   headBox.appendChild(headBtns);
+  headBox.appendChild(updateStatusEl);
   const actionsHost = ui.el('div', 'head-actions');
   headBox.appendChild(actionsHost);
   root.appendChild(headBox);
@@ -1361,6 +1478,9 @@ function buildShell(ui) {
     root,
     meta,
     openWizardBtn,
+    checkUpdateBtn,
+    autoUpdateBtn,
+    updateStatusEl,
     copyAll,
     actionsHost,
     acc,
@@ -1471,6 +1591,8 @@ function fillCapability(ui, box, cap) {
     { key: 'appearance', title: '外观与交互', cols: ['项', '口径'] },
     { key: 'singleEntity', title: '单实体 · 语义聚拢与轮转', cols: ['项', '口径'] },
     { key: 'performance', title: '态势感知与性能', cols: ['项', '口径'] },
+    { key: 'entityBridge', title: '通用软件桥与接软件规范（Entity-First）', cols: ['规范', '要求'] },
+    { key: 'autoUpdater', title: '自动更新与 Agent 介入边界', cols: ['机制', '口径'] },
   ];
   const all = cap && typeof cap === 'object' ? cap : null;
   const hasAny = !!all && groups.some((g) => Array.isArray(all[g.key]) && all[g.key].length > 0);
@@ -1505,6 +1627,55 @@ export default {
 
     onActivate(state.refs.openWizardBtn, () => {
       openWizardModal(ctx, ui);
+    });
+    let updaterBusy = false;
+    onActivate(state.refs.checkUpdateBtn, () => {
+      if (updaterBusy) return;
+      updaterBusy = true;
+      state.refs.updateStatusEl.textContent = '正在检查 GitHub Releases 最新版本…';
+      void (async () => {
+        try {
+          const r = await ctx.api.get('/api/updater/check');
+          if (!r || r.ok === false) {
+            state.refs.updateStatusEl.textContent = `检查未完成：${String((r && r.error) || 'unavailable')}`;
+            if (r && r.agentPrompt) openAgentPromptModal(ui, r);
+            return;
+          }
+          state.refs.updateStatusEl.textContent = r.hasUpdate
+            ? `发现新版本 v${r.latestVersion}（当前 v${r.currentVersion}），可点击「一键全自动更新」。`
+            : `已是最新版本 v${r.currentVersion}。`;
+        } catch (err) {
+          state.refs.updateStatusEl.textContent = `检查异常：${String((err && err.message) || err)}`;
+        } finally {
+          updaterBusy = false;
+        }
+      })();
+    });
+    onActivate(state.refs.autoUpdateBtn, () => {
+      if (updaterBusy) return;
+      updaterBusy = true;
+      state.refs.updateStatusEl.textContent = '正在执行 dry-run 安全预检并自动更新…';
+      void (async () => {
+        try {
+          const r = await ctx.api.post('/api/updater/auto-upgrade', {});
+          if (r && r.mode === 'up_to_date') {
+            state.refs.updateStatusEl.textContent = `已是最新版本 v${r.latestVersion}，无需更新。`;
+            return;
+          }
+          if (r && r.ok && r.mode === 'auto_applied') {
+            state.refs.updateStatusEl.textContent = `已自动更新至 v${r.toVersion}（新增 ${r.createdCount || 0} / 更新 ${r.replacedCount || 0}），备份位于 ${r.backupDir || '.rollback/'}，重启控制台生效。`;
+            return;
+          }
+          state.refs.updateStatusEl.textContent = `已安全暂停自动更新（${String((r && (r.reason || r.error)) || 'needs_agent')}），已弹出 Agent 介入提示词。`;
+          openAgentPromptModal(ui, r || { reason: 'needs_agent' });
+        } catch (err) {
+          const detail = String((err && err.message) || err);
+          state.refs.updateStatusEl.textContent = `自动更新异常：${detail}`;
+          openAgentPromptModal(ui, { reason: 'request_exception', detail });
+        } finally {
+          updaterBusy = false;
+        }
+      })();
     });
     onActivate(state.refs.copyAll, () => {
       if (!state.copyAllText) return;
