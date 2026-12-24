@@ -660,6 +660,7 @@ export function buildSpec(): Record<string, unknown> | SpecFailure {
       { tag: '默认拒绝+交集', text: 'GrantTable 独立于 .tars-save（读档不复活撤销权限）；跨域输出受众取交集，私聊+群=空，严禁模型自改配置。' },
       { tag: '短路径压延迟', text: 'routeEventFastPath：未授权/发现/查状态=0 次 LLM；单域常规回复=1 跳直起草；仅跨软件长任务才升级规划器。' },
       { tag: '事件驱动禁轮询', text: '资源发现与权限申请默认挂接原生事件触发器（入群通知/未准入元数据事件/手动检查），设计上默认不加 setInterval 轮询以压低系统负担。' },
+      { tag: '单一准入真源', text: '下游 Agent/宿主严禁维护第二份白名单，统一以接入桥为唯一真源；会话清晰分工为 master / group / external_private / task 四类。' },
       { tag: '接新软件 3 步', text: '① 实现薄适配器 emit(PerceptionEvent) / read(cursor) / act(intent)；② 用 sanitizePerceptionEvent 洗信封并挂 formatResourceKey；③ 复用 gate 发现面板与 GrantTable，勿反向导入 qq-bridge/。' },
     ],
     autoUpdater: [
