@@ -24597,7 +24597,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
         // ── 本机桌面键鼠操控（desktop_control）：供现有本地模型操控电脑，与 Lumine 2 专用模型解耦 ──
         if (url.pathname === '/api/desktop/explore') {
           if (!_exploreRt) {
-            const policyFile = path.resolve(path.dirname(configFile), '..', 'user-data', 'activity-policy.json');
+            const policyFile = path.resolve(ROOT, '..', 'user-data', 'activity-policy.json');
             _exploreRt = createExplorationRuntime({
               baseDir: path.resolve(cfg.sessionCwd || process.cwd()),
               skillsStore,
