@@ -114,7 +114,7 @@ export const ACTIVITY_REASON_TEXT: Readonly<Record<ActivityReasonCode, string>> 
   unanswered: '上一句主动发言还没收到有效真人回应，已触发退避等待。',
   route_changed: '模型路由正在切换或已回退到云端，旧主动任务已清空。',
   no_cloud_budget: '云端主动付费预算未授权或已耗尽，保持静默。',
-  gpu_busy: '本地显卡正被语音合成/渲染占用，主动任务自动降一档让路。',
+  gpu_busy: '本地显卡显存或算力紧张，主动任务自动降一档让路。',
   sent_ack: '同房话题有新进展，主动消息已发送并获平台确认。',
   delivery_unknown: '出站回执未知，保留占位，绝不重复发送。',
 };
@@ -424,27 +424,41 @@ export function evaluateGpuContention(input: {
     ? allCards.filter((c, i) => (c?.index !== undefined ? Number(c.index) : i) === targetIdx)
     : allCards;
 
-  let minCardFree: number | null = null;
-  let maxCardRatio: number | null = null;
+  let chosenFree: number | null = null;
+  let chosenRatio: number | null = null;
+  let anyCardHealthy = false;
+  let validCardCount = 0;
   for (const c of filteredCards) {
     const total = Number(c?.total);
     const used = Number(c?.used);
     const free = Number(c?.free);
     if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(used) || !Number.isFinite(free)) continue;
+    validCardCount += 1;
     const ratio = used / total;
-    if (minCardFree === null || free < minCardFree) minCardFree = Math.round(free);
-    if (maxCardRatio === null || ratio > maxCardRatio) maxCardRatio = Math.round(ratio * 1000) / 1000;
+    const healthy = free > minFree && ratio < maxRatio;
+    if (healthy) anyCardHealthy = true;
+    // Multi-GPU without explicit targetGpuIndex: judge by best-available (largest free VRAM) card,
+    // so one resident LLM card does not falsely lock out a rig with plenty of headroom on another GPU.
+    if (chosenFree === null || (targetIdx === null ? free > chosenFree : free < chosenFree)) {
+      chosenFree = Math.round(free);
+      chosenRatio = Math.round(ratio * 1000) / 1000;
+    }
   }
 
-  if ((minCardFree !== null && minCardFree <= minFree) || (maxCardRatio !== null && maxCardRatio >= maxRatio)) {
+  const vramPressure = validCardCount > 0 && (
+    targetIdx !== null
+      ? ((chosenFree !== null && chosenFree <= minFree) || (chosenRatio !== null && chosenRatio >= maxRatio))
+      : !anyCardHealthy
+  );
+  if (vramPressure) {
     reasons.push('vram_pressure');
   }
 
   return {
     gpuBusy: reasons.length > 0,
     reasons,
-    freeMiB: minCardFree,
-    usedRatio: maxCardRatio,
+    freeMiB: chosenFree,
+    usedRatio: chosenRatio,
     ttsRunning,
     targetGpuIndex: targetIdx,
   };

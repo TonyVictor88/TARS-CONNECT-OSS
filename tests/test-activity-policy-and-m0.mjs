@@ -196,17 +196,27 @@ test('gpu-contention: detects TTS running and VRAM pressure cleanly without poll
   });
   assert.equal(ttsIdleOnly.gpuBusy, false, 'explicit ttsBusy=false must not downgrade idle listening service');
 
+  const multiGpuUntargeted = evaluateGpuContention({
+    cards: [
+      { index: 0, total: 20480, used: 19900, free: 580 },
+      { index: 1, total: 20480, used: 9000, free: 11480 },
+    ],
+    ttsRunning: false,
+  });
+  assert.equal(multiGpuUntargeted.gpuBusy, false, 'multi-GPU rig with headroom on another card must not false-trigger gpu_busy');
+  assert.equal(multiGpuUntargeted.freeMiB, 11480);
+
   const multiGpuTargeted = evaluateGpuContention({
     cards: [
       { index: 0, total: 20480, used: 19900, free: 580 },
       { index: 1, total: 20480, used: 9000, free: 11480 },
     ],
     ttsRunning: false,
-    targetGpuIndex: 1,
+    targetGpuIndex: 0,
   });
-  assert.equal(multiGpuTargeted.gpuBusy, false);
-  assert.equal(multiGpuTargeted.freeMiB, 11480);
-  assert.equal(multiGpuTargeted.targetGpuIndex, 1);
+  assert.equal(multiGpuTargeted.gpuBusy, true);
+  assert.equal(multiGpuTargeted.freeMiB, 580);
+  assert.equal(multiGpuTargeted.targetGpuIndex, 0);
 
   const vramLow = evaluateGpuContention({
     cards: [{ total: 16384, used: 15000, free: 1384 }],
