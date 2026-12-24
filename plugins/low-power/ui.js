@@ -3411,7 +3411,7 @@ export default {
         + (eff.paidCallsAllowed ? ' · 云端已授权' : ' · 主动付费 calls=0');
       evidenceSummary.textContent = '真源：DSH(:3220) 唯一醒睡真源 · 策略版本 r' + String(pol.revision || 1)
         + ' · 群主动总开关：' + (pol.globalGroupsEnabled ? '开' : '关（默认收紧）')
-        + ' · 显卡占用让路：' + (rt.gpuBusy ? '降档中' : '空闲')
+        + ' · 显卡占用让路：' + (rt.gpuBusy ? ('降档中（' + (Array.isArray(rt.gpuReasons) && rt.gpuReasons.length ? rt.gpuReasons.join('/') : 'busy') + (rt.gpuFreeMiB != null ? ' · 余 ' + String(rt.gpuFreeMiB) + ' MiB' : '') + '）') : ('空闲' + (rt.gpuFreeMiB != null ? '（余 ' + String(rt.gpuFreeMiB) + ' MiB）' : '')))
         + ' · 费用边界：' + (rt.profile === 'cloud_auto_fallback' ? '自动回云已冻结主动付费' : (eff.paidCallsAllowed ? '手动云端受限' : '纯本地 / 零自动付费'));
     };
 

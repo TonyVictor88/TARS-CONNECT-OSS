@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   computeUnansweredBackoffMin,
   createDefaultActivityPolicy,
+  evaluateGpuContention,
   isInsideQuietWindow,
   resolveEffectiveHeat,
 } from '../server/core/activity-policy.ts';
@@ -167,4 +168,38 @@ test('activity-policy: atomic persist + reload preserves revisions and overrides
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('gpu-contention: detects TTS running and VRAM pressure cleanly without polling', () => {
+  assert.deepEqual(evaluateGpuContention({ cards: [] }), {
+    gpuBusy: false, reasons: [], freeMiB: null, usedRatio: null, ttsRunning: false,
+  });
+
+  const healthy = evaluateGpuContention({
+    cards: [{ total: 24576, used: 12000, free: 12576 }],
+    ttsRunning: false,
+  });
+  assert.equal(healthy.gpuBusy, false);
+  assert.equal(healthy.freeMiB, 12576);
+
+  const ttsBusy = evaluateGpuContention({
+    cards: [{ total: 24576, used: 12000, free: 12576 }],
+    ttsRunning: true,
+  });
+  assert.equal(ttsBusy.gpuBusy, true);
+  assert.deepEqual(ttsBusy.reasons, ['tts_running']);
+
+  const vramLow = evaluateGpuContention({
+    cards: [{ total: 16384, used: 15000, free: 1384 }],
+    ttsRunning: false,
+  });
+  assert.equal(vramLow.gpuBusy, true);
+  assert.deepEqual(vramLow.reasons, ['vram_pressure']);
+
+  const both = evaluateGpuContention({
+    cards: [{ total: 16384, used: 14900, free: 1484 }],
+    ttsRunning: true,
+  });
+  assert.equal(both.gpuBusy, true);
+  assert.deepEqual(both.reasons, ['tts_running', 'vram_pressure']);
 });

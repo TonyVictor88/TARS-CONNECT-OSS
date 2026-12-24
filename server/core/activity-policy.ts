@@ -358,3 +358,59 @@ export function computeUnansweredBackoffMin(baseCoolMin: number, unansweredCount
   const scaled = base * (2 ** Math.min(unansweredCount, 6));
   return Math.min(GLOBAL_ROLLING_CAPS.backoffCapMin, Math.max(base, scaled));
 }
+
+export interface GpuCardLike {
+  total: number;
+  used: number;
+  free: number;
+}
+
+export interface GpuContentionResult {
+  gpuBusy: boolean;
+  reasons: string[];
+  freeMiB: number | null;
+  usedRatio: number | null;
+  ttsRunning: boolean;
+}
+
+/**
+ * Pure GPU/TTS contention evaluator (zero I/O, zero polling).
+ * Marks gpuBusy when TTS GPU service is running or any valid card crosses free/utilization thresholds.
+ */
+export function evaluateGpuContention(input: {
+  cards?: readonly GpuCardLike[];
+  ttsRunning?: boolean;
+  minFreeMiB?: number;
+  maxUsedRatio?: number;
+}): GpuContentionResult {
+  const minFree = Number.isFinite(input.minFreeMiB) ? Number(input.minFreeMiB) : 1536;
+  const maxRatio = Number.isFinite(input.maxUsedRatio) ? Number(input.maxUsedRatio) : 0.9;
+  const reasons: string[] = [];
+  const ttsRunning = input.ttsRunning === true;
+  if (ttsRunning) reasons.push('tts_running');
+
+  let minCardFree: number | null = null;
+  let maxCardRatio: number | null = null;
+  const cards = Array.isArray(input.cards) ? input.cards : [];
+  for (const c of cards) {
+    const total = Number(c?.total);
+    const used = Number(c?.used);
+    const free = Number(c?.free);
+    if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(used) || !Number.isFinite(free)) continue;
+    const ratio = used / total;
+    if (minCardFree === null || free < minCardFree) minCardFree = Math.round(free);
+    if (maxCardRatio === null || ratio > maxCardRatio) maxCardRatio = Math.round(ratio * 1000) / 1000;
+  }
+
+  if ((minCardFree !== null && minCardFree <= minFree) || (maxCardRatio !== null && maxCardRatio >= maxRatio)) {
+    reasons.push('vram_pressure');
+  }
+
+  return {
+    gpuBusy: reasons.length > 0,
+    reasons,
+    freeMiB: minCardFree,
+    usedRatio: maxCardRatio,
+    ttsRunning,
+  };
+}

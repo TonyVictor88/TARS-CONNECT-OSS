@@ -78,6 +78,10 @@ export interface ActivityPolicyRuntimeContext {
   dshAwake: boolean | null;
   schedulerConfirmed: boolean;
   gpuBusy: boolean;
+  gpuReasons?: string[];
+  gpuFreeMiB?: number | null;
+  gpuUsedRatio?: number | null;
+  ttsRunning?: boolean;
   routeSwitching: boolean;
 }
 

@@ -45,17 +45,52 @@ import { createActivityPolicyHandler } from './routes/activity-policy-api.ts';
 import { createChannelGroupsHandler } from './routes/channel-groups.ts';
 import { probeAwareness } from './data/local/low-power.ts';
 import { readBrainRouteState } from './data/local/brain-route.ts';
+import { queryGpuMem } from './data/local/gpu-picker.ts';
+import { getTtsServiceStatus } from './data/local/tts-ops.ts';
+import { evaluateGpuContention } from './core/activity-policy.ts';
 
 const handleMemoryApi = createMemoryApiHandler();
 const handleSavesApi = createSavesApiHandler();
 const handleOnboardingApi = createOnboardingApiHandler();
 const handleUpdaterApi = createUpdaterApiHandler();
 const handleDoctorApi = createDoctorApiHandler();
+
+function createGpuProbeCache(ttlMs = 3000) {
+  let cachedAt = 0;
+  let cached = evaluateGpuContention({});
+  let inflight: Promise<ReturnType<typeof evaluateGpuContention>> | null = null;
+  return async () => {
+    const now = Date.now();
+    if (cachedAt > 0 && now - cachedAt < ttlMs) return cached;
+    if (inflight) return inflight;
+    inflight = (async () => {
+      try {
+        const [cards, tts] = await Promise.all([
+          queryGpuMem().catch(() => []),
+          getTtsServiceStatus().catch(() => null),
+        ]);
+        cached = evaluateGpuContention({
+          cards,
+          ttsRunning: Boolean(tts && tts.running === true),
+        });
+        cachedAt = Date.now();
+        return cached;
+      } finally {
+        inflight = null;
+      }
+    })();
+    return inflight;
+  };
+}
+
+const probeGpuContention = createGpuProbeCache(3000);
+
 const handleActivityPolicy = createActivityPolicyHandler({
   getContext: async () => {
-    const [aw, br] = await Promise.all([
+    const [aw, br, gpu] = await Promise.all([
       probeAwareness().catch(() => null),
       Promise.resolve().then(() => readBrainRouteState()).catch(() => null),
+      probeGpuContention().catch(() => evaluateGpuContention({})),
     ]);
     const eff = br?.effective || '';
     const desired = br?.desired || '';
@@ -77,7 +112,11 @@ const handleActivityPolicy = createActivityPolicyHandler({
       profile,
       dshAwake,
       schedulerConfirmed: Boolean(awRec && !vivianOffline && awRec.schedulerConfirmed === true),
-      gpuBusy: false,
+      gpuBusy: gpu.gpuBusy,
+      gpuReasons: gpu.reasons,
+      gpuFreeMiB: gpu.freeMiB,
+      gpuUsedRatio: gpu.usedRatio,
+      ttsRunning: gpu.ttsRunning,
       routeSwitching: switching,
     };
   },
