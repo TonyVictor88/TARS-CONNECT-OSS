@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.4.5 (2026-12-24)
+降低上手门槛、严守安全边界版本：在「引导、帮助与契约」上线纯离线可视化体检修复卡片，并在首次启动向导改为「选择主脑程序 → 手动填写」，杜绝自动扫端口或误触计费探测。
+
+- **可视化体检与修复卡片（零新插件、零轮询）**：
+  - 新增 `server/routes/doctor-api.ts` 并挂载于 `server/index.ts`：
+    - `GET /api/doctor/report`：强制 `offline: true`（绝不自动探测 `8080`/`11434` 或外部 API），将检查项归入「基础运行与插件 / 桥接与安全配置 / 人设与主脑状态 / 可选增强组件」4 张分组卡片，并按 `阻断 → 提示 → 正常` 排序与脱敏路径/密钥。
+    - `POST /api/doctor/init-missing`：仅支持 `persona` / `bridge_config` 两个安全模板白名单，校验同源并使用 `COPYFILE_EXCL` 写入；目标文件已存在时返回 `409 already_exists`，绝不覆盖用户数据或放开权限。
+  - `plugins/contract/ui.js` 新增 **`体检与修复`** 折叠节（`#help/doctor`），每项严格限三类安全动作（跳转手动核对 / 缺失模板初始化 / 复制安装提示命令），并提供一键复制脱敏 `tars-handoff-v1` 交接 JSON。
+  - `plugins/overview/ui.js` 在「运行总览」底部增加单行轻量体检摘要与 `#help/doctor` 跳转按钮。
+  - `scripts/doctor.mjs` 导出 `buildHandoff()` 并补齐此前遗漏的 `plugin_duplicates` 白名单字段。
+- **首次启动向导升级（强制手动填写）**：
+  - `plugins/contract/ui.js` 移除旧版 `qwen2.5:7b` 硬编码预填，改为清晰的 4 类主脑程序选择器（`OpenAI 兼容 API（手动）` / `本地推理引擎` / `外部 CLI 主脑` / `DSH Pro 主脑`），用户明确选定后再手动填写对应参数。
+- **测试与 CI**：新增 `tests/test-doctor-cards-and-api.mjs` 并纳入 `.github/workflows/oss-ci.yml`。
+
 ## v0.4.4 (2026-12-24)
 稳定性加固、全动态化与插件中心统一版本：完整修净 GPT `v0.4.3` 独立复测全部 7 项问题，主发行包内置官方哈希基线，并将发现接口与动态唤醒元信息同步至开源 `qq-bridge`。
 
