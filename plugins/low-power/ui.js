@@ -3256,8 +3256,8 @@ export default {
       return { head, body };
     };
 
-    const existingKids = [];
-    while (root.firstChild) existingKids.push(root.firstChild);
+    const existingKids = Array.from(root.childNodes || []);
+    existingKids.forEach((node) => { if (node && node.parentNode === root) root.removeChild(node); });
 
     const companionDeck = ui.el('div', 'block');
     const cHead = ui.el('div', 'block-head');
