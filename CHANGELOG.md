@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.4.6 (2026-12-24)
+态势感知大升级、M0 三个实锤 Bug 修复与全站美术规范统一版本：收敛首屏交互为「陪伴状态与热度」、新增 `activity-policy` 纯逻辑核与受控 API、彻底区分按钮与无底线左侧发光竖标小标题，并收紧体检模板新建按钮风险交互。
+
+- **态势感知（`low-power`）大升级 & M0 修复**：
+  - 修复跨房未读阻塞：`qq-bridge/src/low-power.mjs` 的 `evaluateL0HardGate()` 改为优先取焦点房 `ctx.focus.unread`。
+  - 消除旁路假倒计时：`passiveOnly=true` 时清空 `nextTickAt`，界面如实显示「桥仅采集 · DSH 未报告下次检查时间」。
+  - 统一静默窗与权威写边界：`qq-bridge/src/bridge.js` 共用 `sharedQuietWindow`；`server/data/local/low-power.ts` 新增 `strictDshAuthoritative` 禁回落写桥，并在 `normalizeAwarenessState()` 透传 `schedulerOwner` / `schedulerConfirmed` / `passiveMode` / `scheduledFor`。
+  - 新增 `server/core/activity-policy.ts` 与 `server/routes/activity-policy-api.ts`（`GET/POST /api/low-power/activity-policy`、`POST /api/low-power/activity-pause`）：4 档热度（`安静 / 日常 / 活跃 / 近实时 30 分钟临时增强`）、`local_split` / `local_shared` / `cloud_manual` / `cloud_auto_fallback` 独立策略空间、自动回云强制 `paidCallsAllowed: false`、群聊三锁齐备硬封 `0/4%/8%` 禁冷启动、GPU 争用降档、无人回应指数退避（封顶 60 分钟）、`expectedRevision` `409` 乐观锁与原子写盘。
+  - 重构 `plugins/low-power/ui.js` 首屏为「陪伴状态与热度」+ 2 个折叠区（`01 本次判断依据与最近记录`、`02 高级设置与服务诊断`），保留全部既有能力并通过实机浏览器验收（修复 `Array.from(root.childNodes)` 节点搬移死循环）。
+- **全站美术规范统一与风险按钮降级**：
+  - `ui/styles.css` 统一全局 `.block-title` 与 `.help-section-title` 为「无填充底色 + 左侧 `3px` 发光竖标 + 无底线」，移除 `.help-section-arrow` 上的 `transform: rotate(180deg)` 修复「收起」倒转。
+  - 新增正式规范 `docs/ui-style-guide.md` 并在 `docs/templates-and-contracts.md` 建立索引。
+  - `server/routes/doctor-api.ts` 与 `plugins/contract/ui.js`：检测到已有 `vivian/persona/instructions.md` 时将 `persona` 降为 `提示` 并引导 AI 协助；缺失模板按钮去掉高亮主色并增加页内二次确认。
+- **测试与 CI**：新增 `tests/test-activity-policy-and-m0.mjs` 并纳入 `.github/workflows/oss-ci.yml`。
+
 ## v0.4.5 (2026-12-24)
 降低上手门槛、严守安全边界版本：在「引导、帮助与契约」上线纯离线可视化体检修复卡片，并在首次启动向导改为「选择主脑程序 → 手动填写」，杜绝自动扫端口或误触计费探测。
 

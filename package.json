@@ -1,6 +1,6 @@
 {
   "name": "tars-connect-rewrite",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "private": true,
   "type": "module",
   "description": "TARS-CONNECT 本体重写 —— Node 24 + TypeScript 直跑，原生 JS/CSS 前端",
