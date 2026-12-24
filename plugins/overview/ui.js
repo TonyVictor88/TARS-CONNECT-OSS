@@ -1040,6 +1040,50 @@ export default {
     overviewBlock.body.appendChild(buildPrecisionDeck(ui, state, summary, services, plSum));
     state.kpiBox = overviewBlock.body;
 
+    /* 轻量体检摘要入口：单次只读离线报告，完整卡片收口在「引导、帮助与契约 → 体检与修复」 */
+    const docRow = ui.el('div', '');
+    docRow.style.display = 'flex';
+    docRow.style.flexWrap = 'wrap';
+    docRow.style.alignItems = 'center';
+    docRow.style.justifyContent = 'space-between';
+    docRow.style.gap = '8px';
+    docRow.style.marginTop = '10px';
+    docRow.style.paddingTop = '8px';
+    docRow.style.borderTop = '1px solid var(--line)';
+    const docText = ui.el('span', 'setting-hint', '环境体检：加载中（默认纯离线静态核对）');
+    const docGo = ui.el('span', 'tool-btn', '查看与修复');
+    docGo.setAttribute('role', 'button');
+    docGo.tabIndex = 0;
+    const goDoctor = () => {
+      try {
+        if (typeof location !== 'undefined') location.hash = '#help/doctor';
+      } catch (err) {
+        noteDegrade(state, 'doctor-nav', err);
+      }
+    };
+    docGo.addEventListener('click', goDoctor);
+    docGo.addEventListener('keydown', (e) => {
+      if (e && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); goDoctor(); }
+    });
+    docRow.appendChild(docText);
+    docRow.appendChild(docGo);
+    overviewBlock.body.appendChild(docRow);
+    void (async () => {
+      try {
+        const rep = await ctx.api.get('/api/doctor/report');
+        if (rep && rep.ok !== false && rep.summary) {
+          const ds = rep.summary;
+          docText.textContent = '环境体检：阻断 ' + ds.fail + ' / 提示 ' + ds.warn + ' / 正常 ' + ds.ok + '（纯离线静态核对）';
+          docText.style.color = ds.fail > 0 ? 'var(--err)' : (ds.warn > 0 ? 'var(--warn)' : 'var(--ok)');
+        } else {
+          docText.textContent = '环境体检：暂不可用';
+        }
+      } catch (err) {
+        noteDegrade(state, 'doctor-summary', err);
+        docText.textContent = '环境体检：暂不可用';
+      }
+    })();
+
     /* 块 1a：消息链路（C 方案拓扑参考：节点状态 + 右侧详情，严格沿用既有发光色令牌） */
     const chainBlock = makeBlock(ui, root, '消息链路');
     state.chainBox = ui.el('div');

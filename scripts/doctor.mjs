@@ -315,24 +315,28 @@ export async function runDoctor({
 }
 
 // 交接只包含本次检查的范围与证据。禁止复制检查详情、路径、插件名、外部响应及用户输入。
-function handoff(report, options) {
+export function buildHandoff(report, options = {}) {
   const allowed = new Set([
-    'node_version', 'package', 'console_files', 'plugin_rules', 'plugin_scan', 'plugin_verifier',
-    'bridge_files', 'android_files', 'bridge_scripts', 'bridge_dependencies', 'config_json',
-    'safety_defaults', 'bridge_fields', 'chat_path', 'persona', 'persona_runtime', 'subtitle_ocr',
-    'image_ocr', 'tool_ffmpeg', 'tool_python', 'tool_git', 'options', 'console_live',
+    'node_version', 'package', 'console_files', 'plugin_rules', 'plugin_scan', 'plugin_duplicates',
+    'plugin_verifier', 'bridge_files', 'android_files', 'bridge_scripts', 'bridge_dependencies',
+    'config_json', 'safety_defaults', 'bridge_fields', 'chat_path', 'persona', 'persona_runtime',
+    'subtitle_ocr', 'image_ocr', 'tool_ffmpeg', 'tool_python', 'tool_git', 'options', 'console_live',
     'plugins_live', 'bridge_live', 'llm_probe', 'arguments',
   ]);
-  const checks = Object.fromEntries(report.checks
+  const checks = Object.fromEntries((Array.isArray(report?.checks) ? report.checks : [])
     .filter(c => allowed.has(c.id) && ['ok', 'warn', 'fail'].includes(c.status))
     .map(c => [c.id, c.status]));
   const simpleVersion = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-(?:alpha|beta|rc)\.?\d{0,4})?$/;
   return {
     schema: 'tars-handoff-v1', checkedAt: new Date().toISOString(),
-    version: typeof report.version === 'string' && simpleVersion.test(report.version) ? report.version : null,
+    version: typeof report?.version === 'string' && simpleVersion.test(report.version) ? report.version : null,
     scope: ['source', 'offline', 'init', 'bridge', 'qq', 'android', 'live'].filter(k => options[k]),
-    ok: report.ok, runtime: report.runtime, chatVerified: false, checks,
+    ok: Boolean(report?.ok), runtime: report?.runtime ?? 'unverified', chatVerified: false, checks,
   };
+}
+
+function handoff(report, options) {
+  return buildHandoff(report, options);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

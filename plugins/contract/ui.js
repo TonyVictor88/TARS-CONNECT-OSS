@@ -552,10 +552,11 @@ function makeBlock(ui, title) {
   return { b, body };
 }
 
-/* ---- 折叠页栏（accordion）：六节标题行可点，role=button + aria-expanded + aria-controls，键盘可达 ---- */
+/* ---- 折叠页栏（accordion）：七节标题行可点，role=button + aria-expanded + aria-controls，键盘可达 ---- */
 
 const SECTIONS = [
   { id: 'quick', title: '快速开始' },
+  { id: 'doctor', title: '体检与修复' },
   { id: 'gate', title: '路由与写门' },
   { id: 'schema', title: '契约参考' },
   { id: 'capability', title: '能力与外观契约' },
@@ -841,24 +842,29 @@ function fillWizard(ui, box, ctx, hooks) {
   panelPlugins.appendChild(pluginBox);
   panelPlugins.appendChild(applyRow);
 
-  // Panel C: Lite web chat (optional quick test only!)
+  // Panel C: Brain program selector + manual configuration (never auto-probes paid APIs or local ports!)
   const panelLite = ui.el('div', '');
   panelLite.style.display = 'flex';
   panelLite.style.flexDirection = 'column';
   panelLite.style.gap = '10px';
-  panelLite.appendChild(ui.el('div', 'setting-hint', '提示：这里只用于网页「对话」页的轻量直连体验，不会改动你已有的 DSH / QQ 桥大小脑配置。'));
-  const presetRow = ui.el('div', '');
-  presetRow.style.display = 'flex';
-  presetRow.style.flexWrap = 'wrap';
-  presetRow.style.gap = '8px';
+  panelLite.appendChild(ui.el('div', 'setting-hint', '先选择你实际使用的主脑程序，再手动填写地址与凭据（安全边界：向导绝不自动扫描端口或触发计费探测）。'));
+  const brainRow = ui.el('div', '');
+  brainRow.style.display = 'flex';
+  brainRow.style.flexWrap = 'wrap';
+  brainRow.style.gap = '8px';
+  const brainGuide = ui.el('div', 'readout');
+  const liteFormWrap = ui.el('div', '');
+  liteFormWrap.style.display = 'flex';
+  liteFormWrap.style.flexDirection = 'column';
+  liteFormWrap.style.gap = '10px';
   const cfgRow = ui.el('div', '');
   cfgRow.style.display = 'flex';
   cfgRow.style.flexWrap = 'wrap';
   cfgRow.style.alignItems = 'flex-end';
   cfgRow.style.gap = '10px';
-  const urlF = makeLabeledInput('接口地址', '例：https://api.deepseek.com/v1');
+  const urlF = makeLabeledInput('接口地址（手动填写）', '例：https://api.example.com/v1');
   urlF.boxEl.style.flex = '1.4 1 230px';
-  const modelF = makeLabeledInput('模型名字', '例：deepseek-chat');
+  const modelF = makeLabeledInput('模型名字（手动填写）', '例：你的模型 ID');
   const keyF = makeLabeledInput('API 密钥（本地模型可留空）', '粘贴你的密钥', 'password');
   const baseUrlInput = urlF.inp;
   const modelInput = modelF.inp;
@@ -871,29 +877,81 @@ function fillWizard(ui, box, ctx, hooks) {
   const saveCfgBtn = ui.el('span', 'tool-btn is-active', '保存网页直聊设置');
   const enableChatBtn = ui.el('span', 'tool-btn', '启用网页对话插件');
   enableChatBtn.hidden = true;
-  const cfgNote = ui.el('span', 'setting-hint', '');
+  const cfgNote = ui.el('span', 'setting-hint', '请选定主脑程序后手动填写，未确认前不会发起任何请求。');
   saveBar.appendChild(saveCfgBtn);
   saveBar.appendChild(enableChatBtn);
   saveBar.appendChild(cfgNote);
-  [
-    { label: 'DeepSeek 官方', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', tip: '已填入 DeepSeek 地址，粘贴密钥后保存即可' },
-    { label: '本地 Ollama', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', tip: '已填入本地 Ollama 地址，密钥留空直接保存' },
-    { label: '其他兼容接口', url: '', model: '', tip: '请填入你的服务商提供的地址、模型名和密钥' },
-  ].forEach((p) => {
-    presetRow.appendChild(onActivate(ui.el('span', 'tool-btn', p.label), () => {
-      if (p.url) baseUrlInput.value = p.url;
-      if (p.model) modelInput.value = p.model;
-      cfgNote.textContent = p.tip;
-      if (p.url) apiKeyInput.focus();
-      else baseUrlInput.focus();
-    }));
+
+  const BRAIN_PROGRAMS = [
+    {
+      id: 'openai_compat',
+      label: 'OpenAI 兼容 API（手动）',
+      showLiteForm: true,
+      note: '手动填写服务商提供的 Base URL、模型 ID 与 API 密钥；仅写入本机 user-data/lite-chat.json。',
+      rows: [],
+    },
+    {
+      id: 'local_engine',
+      label: '本地推理引擎',
+      showLiteForm: true,
+      note: '手动填写你的本地推理服务地址（如 Ollama / llama.cpp / ninfer-all），向导不自动扫端口，密钥可留空。',
+      rows: [['说明', '确认本地推理服务已手动启动后，再填入实际监听的 http://127.0.0.1:<端口>/v1 与模型名。']],
+    },
+    {
+      id: 'external_cli',
+      label: '外部 CLI 主脑',
+      showLiteForm: false,
+      note: '适合已有 gemini / codex / claude CLI 的开发者，请在终端完成登录与授权。',
+      rows: [
+        ['前置', '在终端确认目标 CLI 已安装并完成账号登录（本向导不代读登录态、不调用付费命令）。'],
+        ['接入', '按 docs/superagent-setup-guide.md 核对外部主脑配置后，前往左侧「DSH Pro 编排」或「设置」检查连接。'],
+      ],
+    },
+    {
+      id: 'dsh_pro',
+      label: 'DSH Pro 主脑',
+      showLiteForm: false,
+      note: '使用独立 DSH 服务承担推理与多工具协作，请手动确认 dsh.baseUrl。',
+      rows: [
+        ['配置', '在 qq-bridge/config.json 手动核对 dsh.baseUrl（不自动猜测或替换）。'],
+        ['入口', '点击上方「大小脑 + 自主协作（推荐）」可一键跳转「DSH Pro 编排」页面。'],
+      ],
+    },
+  ];
+  let selectedBrain = 'openai_compat';
+  const brainBtnMap = new Map();
+  const renderBrainSelection = () => {
+    const def = BRAIN_PROGRAMS.find((b) => b.id === selectedBrain) || BRAIN_PROGRAMS[0];
+    brainBtnMap.forEach((btn, id) => {
+      btn.className = id === def.id ? 'tool-btn is-active' : 'tool-btn';
+      btn.setAttribute('aria-pressed', id === def.id ? 'true' : 'false');
+    });
+    brainGuide.replaceChildren();
+    def.rows.forEach(([k, v]) => brainGuide.appendChild(elReadoutRow(ui, k, v)));
+    brainGuide.hidden = def.rows.length === 0;
+    liteFormWrap.hidden = !def.showLiteForm;
+    cfgNote.textContent = def.note;
+  };
+  BRAIN_PROGRAMS.forEach((b) => {
+    const btn = ui.el('span', 'tool-btn', b.label);
+    btn.setAttribute('role', 'button');
+    onActivate(btn, () => {
+      selectedBrain = b.id;
+      renderBrainSelection();
+      if (b.showLiteForm) baseUrlInput.focus();
+    });
+    brainBtnMap.set(b.id, btn);
+    brainRow.appendChild(btn);
   });
   cfgRow.appendChild(urlF.boxEl);
   cfgRow.appendChild(modelF.boxEl);
   cfgRow.appendChild(keyF.boxEl);
-  panelLite.appendChild(presetRow);
-  panelLite.appendChild(cfgRow);
-  panelLite.appendChild(saveBar);
+  liteFormWrap.appendChild(cfgRow);
+  liteFormWrap.appendChild(saveBar);
+  panelLite.appendChild(brainRow);
+  panelLite.appendChild(brainGuide);
+  panelLite.appendChild(liteFormWrap);
+  renderBrainSelection();
 
   s2Host.appendChild(panelDual);
   s2Host.appendChild(panelPlugins);
@@ -1440,6 +1498,9 @@ function buildShell(ui) {
   const quickBox = sec.quick.body;
   fillQuick(ui, quickBox);
 
+  /* ①.5 体检与修复（离线静态检查卡片，点击后按需加载，零端口盲扫） */
+  const doctorBox = sec.doctor.body;
+
   /* ② 路由与写门 */
   const gateTextBox = sec.gate.body;
   fillGate(ui, gateTextBox);
@@ -1527,6 +1588,7 @@ function buildShell(ui) {
     actionsHost,
     acc,
     quickBox,
+    doctorBox,
     manifestBox,
     ctxBox,
     optBox,
@@ -1652,6 +1714,181 @@ function fillCapability(ui, box, cap) {
   });
 }
 
+function fillDoctorCards(ui, box, ctx) {
+  box.replaceChildren();
+  const bar = ui.el('div', '');
+  bar.style.display = 'flex';
+  bar.style.flexWrap = 'wrap';
+  bar.style.alignItems = 'center';
+  bar.style.gap = '8px';
+  bar.style.marginBottom = '10px';
+  const summaryEl = ui.el('span', 'setting-hint', '点击「重新体检」执行纯离线静态核对（不扫描外部 API 或本地端口）。');
+  const rerunBtn = ui.el('span', 'tool-btn is-active', '重新体检');
+  rerunBtn.setAttribute('role', 'button');
+  const copyHandoffBtn = ui.el('span', 'tool-btn', '复制脱敏交接给 AI');
+  copyHandoffBtn.setAttribute('role', 'button');
+  const noteEl = ui.el('div', 'setting-hint', '安全边界：仅提供跳转核对、缺失模板初始化与脱敏交接；绝不自动放开权限、覆盖已有文件或执行 shell。');
+  noteEl.style.marginBottom = '10px';
+  bar.appendChild(rerunBtn);
+  bar.appendChild(copyHandoffBtn);
+  bar.appendChild(summaryEl);
+  const cardsHost = ui.el('div', '');
+  cardsHost.style.display = 'flex';
+  cardsHost.style.flexDirection = 'column';
+  cardsHost.style.gap = '10px';
+  box.appendChild(bar);
+  box.appendChild(noteEl);
+  box.appendChild(cardsHost);
+
+  let lastHandoff = null;
+  let busy = false;
+
+  const badgeStyle = (el, status) => {
+    el.style.display = 'inline-block';
+    el.style.flex = '0 0 46px';
+    el.style.textAlign = 'center';
+    el.style.padding = '1px 6px';
+    el.style.fontSize = '11px';
+    el.style.border = '1px solid var(--line)';
+    if (status === 'fail') {
+      el.textContent = '阻断';
+      el.style.color = 'var(--err)';
+      el.style.borderColor = 'var(--err)';
+    } else if (status === 'warn') {
+      el.textContent = '提示';
+      el.style.color = 'var(--warn)';
+      el.style.borderColor = 'var(--warn)';
+    } else {
+      el.textContent = '正常';
+      el.style.color = 'var(--ok)';
+      el.style.borderColor = 'var(--ok)';
+    }
+  };
+
+  const renderReport = (rep) => {
+    cardsHost.replaceChildren();
+    if (!rep || rep.ok === false) {
+      summaryEl.textContent = '体检接口暂不可用：' + String((rep && rep.error) || 'unavailable');
+      return;
+    }
+    lastHandoff = rep.handoff || null;
+    const s = rep.summary || { ok: 0, warn: 0, fail: 0, total: 0 };
+    summaryEl.textContent = '离线体检 · 阻断 ' + s.fail + ' / 提示 ' + s.warn + ' / 正常 ' + s.ok + '（共 ' + s.total + ' 项）';
+    const groups = Array.isArray(rep.groups) ? rep.groups : [];
+    groups.forEach((g) => {
+      const counts = g.counts || { fail: 0, warn: 0, ok: 0 };
+      const blk = makeBlock(ui, g.title + '（阻断 ' + counts.fail + ' / 提示 ' + counts.warn + ' / 正常 ' + counts.ok + '）');
+      if (g.desc) {
+        const desc = ui.el('div', 'setting-hint', g.desc);
+        desc.style.marginBottom = '8px';
+        blk.body.appendChild(desc);
+      }
+      const list = ui.el('div', '');
+      list.style.display = 'flex';
+      list.style.flexDirection = 'column';
+      list.style.gap = '6px';
+      (g.items || []).forEach((it) => {
+        const row = ui.el('div', '');
+        row.style.display = 'flex';
+        row.style.flexWrap = 'wrap';
+        row.style.alignItems = 'flex-start';
+        row.style.gap = '8px';
+        row.style.padding = '8px 10px';
+        row.style.border = '1px solid var(--line)';
+        const badge = ui.el('span', '');
+        badgeStyle(badge, it.status);
+        const textCol = ui.el('div', '');
+        textCol.style.flex = '1 1 260px';
+        textCol.style.minWidth = '0';
+        const titleEl = ui.el('div', '', it.title || it.id);
+        titleEl.style.color = 'var(--fg)';
+        titleEl.style.fontSize = '12.5px';
+        const detailEl = ui.el('div', 'setting-hint', it.detail || '');
+        textCol.appendChild(titleEl);
+        textCol.appendChild(detailEl);
+        if (it.fix && it.status !== 'ok') {
+          const fixEl = ui.el('div', 'setting-hint', '建议：' + it.fix);
+          fixEl.style.marginTop = '2px';
+          textCol.appendChild(fixEl);
+        }
+        row.appendChild(badge);
+        row.appendChild(textCol);
+
+        const rem = it.remediation || { action: 'none' };
+        if (rem.action === 'navigate' && rem.targetHash) {
+          const goBtn = ui.el('span', 'tool-btn', rem.label || '前往处理');
+          goBtn.setAttribute('role', 'button');
+          onActivate(goBtn, () => {
+            try {
+              if (typeof location !== 'undefined') location.hash = rem.targetHash;
+            } catch (err) {
+              summaryEl.textContent = '跳转失败：' + String((err && err.message) || err);
+            }
+          });
+          row.appendChild(goBtn);
+        } else if (rem.action === 'init_template' && rem.template) {
+          const initBtn = ui.el('span', 'tool-btn is-active', rem.label || '初始化模板');
+          initBtn.setAttribute('role', 'button');
+          onActivate(initBtn, () => {
+            void (async () => {
+              try {
+                const resp = await fetch('/api/doctor/init-missing', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ template: rem.template }),
+                });
+                const j = await resp.json().catch(() => null);
+                if (resp.ok && j && j.ok) {
+                  noteEl.textContent = '已从模板创建草稿：' + String(j.created || '') + '（未覆盖已有文件，权限保持默认关闭）。';
+                  void loadReport();
+                } else {
+                  noteEl.textContent = '未创建：' + String((j && j.error) || ('HTTP ' + resp.status));
+                }
+              } catch (err) {
+                noteEl.textContent = '初始化请求异常：' + String((err && err.message) || err);
+              }
+            })();
+          });
+          row.appendChild(initBtn);
+        } else if (rem.action === 'copy_cmd' && rem.commandHint) {
+          const cmdBtn = ui.el('span', 'tool-btn', rem.label || '复制命令');
+          cmdBtn.setAttribute('role', 'button');
+          onActivate(cmdBtn, () => { void copyText(rem.commandHint, cmdBtn, null); });
+          row.appendChild(cmdBtn);
+        }
+        list.appendChild(row);
+      });
+      blk.body.appendChild(list);
+      cardsHost.appendChild(blk.b);
+    });
+  };
+
+  const loadReport = async () => {
+    if (busy) return;
+    busy = true;
+    summaryEl.textContent = '正在执行离线体检…';
+    try {
+      const rep = await ctx.api.get('/api/doctor/report');
+      renderReport(rep);
+    } catch (err) {
+      summaryEl.textContent = '体检请求失败：' + String((err && err.message) || err);
+    } finally {
+      busy = false;
+    }
+  };
+
+  onActivate(rerunBtn, () => { void loadReport(); });
+  onActivate(copyHandoffBtn, () => {
+    if (!lastHandoff) {
+      noteEl.textContent = '尚未生成体检结果，请先点击「重新体检」。';
+      return;
+    }
+    void copyText(JSON.stringify(lastHandoff, null, 2), copyHandoffBtn, null);
+  });
+
+  void loadReport();
+}
+
 async function loadExample(ctx, id) {
   const r = await ctx.api.get('/api/contract/example?id=' + encodeURIComponent(id));
   return r && r.ok !== false ? r : null;
@@ -1753,10 +1990,15 @@ export default {
     onActivate(goSettingsBtn, () => {
       try {
         if (typeof location !== 'undefined') location.hash = '#settings';
-      } catch { /* ignore navigation restrictions */ }
+      } catch (err) {
+        state.refs.updateStatusEl.textContent = '跳转失败：' + String((err && err.message) || err);
+      }
     });
     state.refs.settingsBox.appendChild(goSettingsBtn);
     state.settingsHandle = null;
+
+    /* ①.5 可视化体检修复卡片（默认离线静态核对，无后台轮询、无端口盲扫） */
+    fillDoctorCards(ui, state.refs.doctorBox, ctx);
 
     /* 深链展开：#help/<name>；默认展开快速开始（首次启动向导改为独立弹窗 + 顶部按钮触发） */
     openSection(sectionFromHash() || 'quick');
