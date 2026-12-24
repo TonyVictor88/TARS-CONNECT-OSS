@@ -903,16 +903,17 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       if (await handleDoctorApi(req, res, pathname)) return;
     }
 
-    if (pathname === '/api/low-power/activity-policy' || pathname === '/api/low-power/activity-pause') {
-      if (method === 'GET' && pathname === '/api/desktop/explore') {
-        try {
-          const upstream = await bridgeApi('/api/desktop/explore', { timeoutMs: 4000 });
-          sendJson(res, 200, upstream);
-        } catch (err) {
-          sendJson(res, 200, { ok: false, error: 'bridge_unreachable', detail: String((err as Error)?.message ?? err).slice(0, 80) });
-        }
-        return;
+    if (method === 'GET' && pathname === '/api/desktop/explore') {
+      try {
+        const upstream = await bridgeApi('/api/desktop/explore', { timeoutMs: 4000 });
+        sendJson(res, 200, upstream);
+      } catch (err) {
+        sendJson(res, 200, { ok: false, error: 'bridge_unreachable', detail: String((err as Error)?.message ?? err).slice(0, 80) });
       }
+      return;
+    }
+
+    if (pathname === '/api/low-power/activity-policy' || pathname === '/api/low-power/activity-pause') {
       if (await handleActivityPolicy(req, res, pathname)) return;
     }
 
