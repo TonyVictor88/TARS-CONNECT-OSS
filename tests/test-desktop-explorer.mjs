@@ -7,7 +7,7 @@ import {
   normalizeExplorationPolicy,
   recordSkillOutcome,
 } from '../qq-bridge/src/desktop-explorer.mjs';
-import { validateSkillPayload } from '../qq-bridge/src/vivian-skills.mjs';
+import { createVivianSkillsStore, validateSkillPayload } from '../qq-bridge/src/vivian-skills.mjs';
 
 test('frame-diff-guard: emits stuck + reflectionHint after 2 unchanged frames and resets on change', () => {
   const tr = createActionFrameTracker({ maxFrames: 4, stuckThreshold: 2 });
@@ -78,6 +78,63 @@ test('desktop-explorer: awarenessBrief, stuck reflection, step budget abort, and
   const over = shortSes.recordStep({ action: 'click', changed: true, ok: true });
   assert.equal(over.budgetExhausted, true);
   assert.equal(over.phase, 'aborted');
+});
+
+test('desktop-explorer: unified HeatLevel mapping, idle guard, gpuBusy downgrade & runtime draft persist', async () => {
+  const { mapHeatToExplorationLevel, evaluateExplorationAllowance, createExplorationRuntime } = await import('../qq-bridge/src/desktop-explorer.mjs');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+
+  assert.equal(mapHeatToExplorationLevel('quiet'), 'off');
+  assert.equal(mapHeatToExplorationLevel('normal'), 'passive');
+  assert.equal(mapHeatToExplorationLevel('active'), 'curious');
+  assert.equal(mapHeatToExplorationLevel('realtime'), 'proactive');
+
+  const normSelf = evaluateExplorationAllowance({ heatLevel: 'normal', userIdleSec: 300, selfInitiated: true });
+  assert.equal(normSelf.allowed, false);
+  assert.equal(normSelf.reason, 'passive_only_on_normal_heat');
+
+  const actBusy = evaluateExplorationAllowance({ heatLevel: 'active', userIdleSec: 12, selfInitiated: true });
+  assert.equal(actBusy.allowed, false);
+  assert.equal(actBusy.reason, 'user_active_no_steal');
+  const actIdle = evaluateExplorationAllowance({ heatLevel: 'active', userIdleSec: 60, selfInitiated: true });
+  assert.equal(actIdle.allowed, true);
+  assert.equal(actIdle.level, 'curious');
+
+  const actGpu = evaluateExplorationAllowance({ heatLevel: 'active', gpuBusy: true, userIdleSec: 120, selfInitiated: true });
+  assert.equal(actGpu.allowed, false);
+  assert.equal(actGpu.level, 'passive');
+
+  const pausedRt = evaluateExplorationAllowance({ heatLevel: 'realtime', effectiveBlocked: true, blockedReason: 'user_pause', userIdleSec: 300, selfInitiated: true });
+  assert.equal(pausedRt.allowed, false);
+  assert.equal(pausedRt.reason, 'user_pause');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-exp-rt-'));
+  try {
+    const skillsStore = createVivianSkillsStore({ baseDir: dir });
+    const rt = createExplorationRuntime({
+      baseDir: dir,
+      skillsStore,
+      getIdleSec: async () => ({ ok: true, idleSec: 90 }),
+      readHeatState: () => ({ heatLevel: 'active', paused: false, gpuBusy: false }),
+    });
+    const started = await rt.startSession({ goal: '整理下载目录', targetApp: 'Explorer', selfInitiated: true });
+    assert.equal(started.ok, true);
+    rt.getActiveSession().recordStep({ action: 'focus_window', intent: '打开文件资源管理器', changed: true, ok: true });
+    const finished = await rt.finishAndDraft({ summary: '完成整理' });
+    assert.equal(finished.ok, true);
+    assert.equal(finished.draft.ok, true);
+    assert.equal(finished.draft.skill.status, 'draft');
+    assert.equal(finished.draft.skill.enabled, false);
+
+    rt.recordOutcome(finished.draft.skill.slug, { ok: false, reason: '按钮变更' });
+    const r2 = rt.recordOutcome(finished.draft.skill.slug, { ok: false, reason: '布局变更' });
+    assert.equal(r2.needsReexplore, true);
+    assert.equal(rt.getStatus().staleSkills.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('desktop-explorer: recordSkillOutcome marks needsReexplore after 2 consecutive failures and resets on success', () => {

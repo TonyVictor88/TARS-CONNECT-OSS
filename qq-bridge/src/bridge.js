@@ -246,6 +246,8 @@ import {
 // WhaleLife 移植（WL-3）：按需看屏复用 WL-1 的纯模块与 see.js 的抓帧/裁剪/灰度网格能力。
 import { screenView } from './whalelife-vision.mjs';
 import { createDesktopController } from './desktop-control.mjs';
+import { createExplorationRuntime } from './desktop-explorer.mjs';
+import { probeUserIdleSec, readActivityHeatLevelSync } from './desktop-idle.mjs';
 import { resolveDailyOp } from './qq-daily-ops.mjs';
 import { annotateInboundImagesWithWdTagger, annotateMessageImagesWithWdTagger } from './wd-tagger-client.mjs';
 import { getWhalelifeAdapter } from './whalelife-adapter.mjs';
@@ -19296,6 +19298,7 @@ async function main() {
     // 提前装载 P1 模块（异步、失败只记日志）：人工点按钮时不必再等 import。
     void p1Init(cfg, consoleToken, port, { waitIdle: p1WaitIdle, hasActiveTurn: p1HasActiveTurn });
     let _desktopCtrl = null;
+let _exploreRt = null;
   const server = http.createServer(async (req, res) => {
       let url;
       try { url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`); }
@@ -20044,7 +20047,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             || url.pathname === '/api/see/window'
             // 本机桌面键鼠操控（desktop_control）：供本地模型直接操控电脑，端点内过 allowDesktop 动作闸与群聊拦截
             || url.pathname === '/api/desktop/status'
-            || url.pathname === '/api/desktop/control';
+            || url.pathname === '/api/desktop/control'
+            || url.pathname === '/api/desktop/explore';
           if (!agentAllowed) {
             sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
             return;
@@ -24591,6 +24595,71 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           return;
         }
         // ── 本机桌面键鼠操控（desktop_control）：供现有本地模型操控电脑，与 Lumine 2 专用模型解耦 ──
+        if (url.pathname === '/api/desktop/explore') {
+          if (!_exploreRt) {
+            const policyFile = path.resolve(path.dirname(configFile), '..', 'user-data', 'activity-policy.json');
+            _exploreRt = createExplorationRuntime({
+              baseDir: path.resolve(cfg.sessionCwd || process.cwd()),
+              skillsStore,
+              getIdleSec: () => probeUserIdleSec(),
+              readHeatState: () => readActivityHeatLevelSync(policyFile, fs),
+            });
+          }
+          if (req.method === 'GET') {
+            const allowance = await _exploreRt.getAllowance({ selfInitiated: true });
+            sendJson({ ..._exploreRt.getStatus(), allowance });
+            return;
+          }
+          if (req.method !== 'POST') {
+            sendJson({ ok: false, error: 'method_not_allowed' }, 405);
+            return;
+          }
+          const eBody = await readBody().catch(() => ({}));
+          const eAct = String(eBody?.action ?? 'status').trim().toLowerCase();
+          if (eAct === 'allowance') {
+            sendJson({ ok: true, allowance: await _exploreRt.getAllowance({ selfInitiated: eBody?.selfInitiated !== false }) });
+            return;
+          }
+          if (eAct === 'status') {
+            sendJson(_exploreRt.getStatus());
+            return;
+          }
+          if (eAct === 'outcome') {
+            const updated = _exploreRt.recordOutcome(eBody?.slug, { ok: eBody?.ok !== false, reason: String(eBody?.reason ?? '') });
+            sendJson({ ok: Boolean(updated), stat: updated });
+            return;
+          }
+          if (eAct === 'start') {
+            const started = await _exploreRt.startSession({
+              goal: eBody?.goal,
+              targetApp: eBody?.targetApp,
+              activeSkillSlug: eBody?.activeSkillSlug,
+              selfInitiated: eBody?.selfInitiated === true,
+            });
+            sendJson(started, started.ok ? 200 : 403);
+            return;
+          }
+          if (eAct === 'step') {
+            const ses = _exploreRt.getActiveSession();
+            if (!ses) { sendJson({ ok: false, error: 'no_active_session' }, 400); return; }
+            const sr = ses.recordStep({
+              action: eBody?.stepAction,
+              intent: eBody?.intent,
+              changed: eBody?.changed,
+              ok: eBody?.stepOk,
+              note: eBody?.note,
+            });
+            sendJson({ ok: true, stepResult: sr, awarenessBrief: ses.awarenessBrief() });
+            return;
+          }
+          if (eAct === 'finish') {
+            const fin = await _exploreRt.finishAndDraft({ summary: String(eBody?.summary ?? '') });
+            sendJson(fin, fin.ok ? 200 : 400);
+            return;
+          }
+          sendJson({ ok: false, error: 'unknown_explore_action' }, 400);
+          return;
+        }
         if (url.pathname === '/api/desktop/status' || url.pathname === '/api/desktop/control') {
           const drainDesktopBody = async () => { try { await readBody(); } catch { /* ignore */ } };
           const isAgentCaller = req.headers['x-agent-token'] !== undefined || req.headers['x-agent-call'] !== undefined;

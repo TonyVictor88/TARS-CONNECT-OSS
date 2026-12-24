@@ -5,7 +5,28 @@
 //   → 完成后自动起草 vivian-skills 草稿（draft, enabled=false，需主人审批转正）
 //   → 复用时记录成败次数，连续失败达阈值自动标 needsReexplore=true 触发重新探索。
 
+import fs from 'node:fs';
+import path from 'node:path';
+
 export const EXPLORATION_LEVELS = Object.freeze(['off', 'passive', 'curious', 'proactive']);
+
+/** 态势感知 HeatLevel → 桌面探索主动性唯一映射（SSOT：不另设第二套开关）。 */
+export const HEAT_TO_EXPLORATION_MAP = Object.freeze({
+  quiet: 'off',
+  normal: 'passive',
+  active: 'curious',
+  realtime: 'proactive',
+});
+
+export function mapHeatToExplorationLevel(heatLevel) {
+  const key = String(heatLevel ?? '').trim().toLowerCase();
+  return HEAT_TO_EXPLORATION_MAP[key] ?? 'off';
+}
+
+function downgradeExplorationOne(level) {
+  const idx = EXPLORATION_LEVELS.indexOf(level);
+  return idx <= 0 ? 'off' : EXPLORATION_LEVELS[idx - 1];
+}
 
 const LEVEL_DEFAULTS = Object.freeze({
   off:       { enabled: false, maxStepsPerGoal: 0,  stuckThreshold: 2, autoDraftOnSuccess: false, staleAfterConsecutiveFails: 2, idleBeforeExploreSec: 0,   allowSelfInitiated: false },
@@ -271,4 +292,163 @@ export function recordSkillOutcome(statsMap, slug, { ok = true, reason = '', now
   };
   if (statsMap && typeof statsMap === 'object') statsMap[key] = next;
   return next;
+}
+
+/**
+ * 按态势感知统一主动性 + 显卡让路 + 用户键鼠空闲，判定此刻是否允许桌面探索。
+ * 用户正在使用电脑（userIdleSec < idleBeforeExploreSec）时绝不自发抢前台操控资源。
+ */
+export function evaluateExplorationAllowance({
+  heatLevel = 'normal',
+  effectiveBlocked = false,
+  blockedReason = '',
+  gpuBusy = false,
+  userIdleSec = 0,
+  selfInitiated = true,
+  overridePolicy = {},
+} = {}) {
+  const baseLevel = mapHeatToExplorationLevel(heatLevel);
+  const effLevel = gpuBusy === true ? downgradeExplorationOne(baseLevel) : baseLevel;
+  const policy = normalizeExplorationPolicy({ ...overridePolicy, level: effLevel });
+
+  if (!policy.enabled || effLevel === 'off') {
+    return { allowed: false, level: effLevel, heatLevel, reason: 'heat_quiet_or_off', policy };
+  }
+  if (selfInitiated) {
+    if (effectiveBlocked === true) {
+      return { allowed: false, level: effLevel, heatLevel, reason: blockedReason || 'awareness_blocked', policy };
+    }
+    if (!policy.allowSelfInitiated) {
+      return { allowed: false, level: effLevel, heatLevel, reason: 'passive_only_on_normal_heat', policy };
+    }
+    const idle = Number(userIdleSec);
+    if (!Number.isFinite(idle) || idle < policy.idleBeforeExploreSec) {
+      return {
+        allowed: false,
+        level: effLevel,
+        heatLevel,
+        reason: 'user_active_no_steal',
+        userIdleSec: Number.isFinite(idle) ? idle : 0,
+        requiredIdleSec: policy.idleBeforeExploreSec,
+        policy,
+      };
+    }
+  }
+  return { allowed: true, level: effLevel, heatLevel, reason: 'ok', policy };
+}
+
+/**
+ * 创建带落盘统计与 vivian-skills 草稿沉淀的桌面探索运行时（无全局单例）。
+ */
+export function createExplorationRuntime({
+  baseDir,
+  skillsStore = null,
+  getIdleSec = async () => ({ ok: false, idleSec: 0 }),
+  readHeatState = () => ({ heatLevel: 'normal', paused: false, gpuBusy: false, blockedReason: '' }),
+  now = () => Date.now(),
+} = {}) {
+  const statsFile = baseDir ? path.join(path.resolve(baseDir), 'vivian-skills', 'explore-stats.json') : '';
+  let activeSession = null;
+
+  function loadStats() {
+    if (!statsFile) return {};
+    try {
+      if (!fs.existsSync(statsFile)) return {};
+      const parsed = JSON.parse(fs.readFileSync(statsFile, 'utf8'));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveStats(stats) {
+    if (!statsFile) return false;
+    fs.mkdirSync(path.dirname(statsFile), { recursive: true });
+    const tmp = `${statsFile}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify(stats, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmp, statsFile);
+    return true;
+  }
+
+  async function getAllowance({ selfInitiated = true } = {}) {
+    const heat = readHeatState() || {};
+    const idleRes = selfInitiated ? await getIdleSec() : { ok: true, idleSec: 0 };
+    const allowance = evaluateExplorationAllowance({
+      heatLevel: heat.heatLevel || 'normal',
+      effectiveBlocked: heat.paused === true || heat.blocked === true,
+      blockedReason: heat.paused ? 'user_pause' : (heat.blockedReason || ''),
+      gpuBusy: heat.gpuBusy === true,
+      userIdleSec: idleRes && idleRes.ok ? idleRes.idleSec : 0,
+      selfInitiated,
+    });
+    return { ...allowance, idleOk: Boolean(idleRes && idleRes.ok), idleSec: idleRes?.idleSec ?? 0, heatSource: heat.source || 'default' };
+  }
+
+  async function startSession({ goal, targetApp = '', activeSkillSlug = '', selfInitiated = false } = {}) {
+    const allowance = await getAllowance({ selfInitiated });
+    if (!allowance.allowed) {
+      return { ok: false, error: allowance.reason, allowance };
+    }
+    activeSession = createExplorationSession({
+      goal,
+      targetApp,
+      activeSkillSlug,
+      policy: allowance.policy,
+      now,
+    });
+    return {
+      ok: true,
+      allowance,
+      awarenessBrief: activeSession.awarenessBrief(),
+      session: activeSession.snapshot(),
+    };
+  }
+
+  async function finishAndDraft({ summary = '', actor = {} } = {}) {
+    if (!activeSession) return { ok: false, error: 'no_active_session' };
+    const snap = activeSession.finish(summary);
+    let draftResult = null;
+    if (snap.policy.autoDraftOnSuccess && skillsStore && typeof skillsStore.proposeSkill === 'function') {
+      const built = buildDraftSkillFromSession(snap);
+      if (built.ok) {
+        draftResult = skillsStore.proposeSkill(built.payload, actor);
+      } else {
+        draftResult = built;
+      }
+    }
+    activeSession = null;
+    return { ok: true, session: snap, draft: draftResult };
+  }
+
+  function recordOutcome(slug, { ok = true, reason = '' } = {}) {
+    const stats = loadStats();
+    const heat = readHeatState() || {};
+    const level = mapHeatToExplorationLevel(heat.heatLevel || 'normal');
+    const updated = recordSkillOutcome(stats, slug, { ok, reason, now: now() }, { level });
+    if (updated) saveStats(stats);
+    return updated;
+  }
+
+  function getStatus() {
+    const stats = loadStats();
+    const staleSkills = Object.entries(stats)
+      .filter(([, v]) => v && v.needsReexplore === true)
+      .map(([slug, v]) => ({ slug, consecutiveFailures: v.consecutiveFailures, lastReason: v.lastReason }));
+    return {
+      ok: true,
+      activeSession: activeSession ? activeSession.snapshot() : null,
+      awarenessBrief: activeSession ? activeSession.awarenessBrief() : '',
+      stats,
+      staleSkills,
+    };
+  }
+
+  return {
+    getAllowance,
+    startSession,
+    getActiveSession: () => activeSession,
+    finishAndDraft,
+    recordOutcome,
+    getStatus,
+  };
 }
