@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.4.7 (2026-12-24)
+全面修复 GPT `v0.4.6` 复测 9 项问题、落地 DSH 启动 token 动态自愈、新增 SnowLuma 日常 QQ 四域操作与自感知桌面探索闭环，并默认静默 `#see` 实时预览防拖卡看视频。
+
+- **GPT `v0.4.6` 复测全量修复（#01–#09）与双卡 GPU 精细探测**：
+  - `server/core/activity-policy.ts` / `server/routes/activity-policy-api.ts`：拆分临时 30 分钟增强字段 `localBoost` / `override.boost`（到期恢复基础档不覆盖原档）；损坏/截断 `activity-policy.json` 抛 `ActivityPolicyCorruptError` 返回 `503 policy_corrupt` 并冻结写入保留原件；群白名单改正向确认 `allowlisted === true`；返回 `schedulerReceipt`（未确认时显示「已保存，等待调度器确认 rX」）；`evaluateGpuContention` 新增 `targetGpuIndex`（`TARS_INFERENCE_GPU_INDEX`）与 `ttsBusy`，避免双卡机器误降档。
+  - `server/data/local/low-power.ts` / `server/routes/low-power-ops.ts`：显式布尔 `schedulerConfirmed` 优先于 `schedulerOwner` 推断；拒绝 HTTP 200 `{ ok: false }` 业务拒绝且不回落第二写端；支持 `TARS_DSH_AUTHORITATIVE=1`，失败不回显目标档位。
+  - `plugins/low-power/index.ts` / `plugins/low-power/ui.js`：完整透传 `passiveOnly`、前台轮询按 `scope` 同步策略并丢弃过期回包；新增只读折叠卡 `03 桌面探索与失效技能（随上方热度联动）`；`server/test-low-power-plugin.mjs` 补齐路由期望并纳入门禁。
+- **DSH 启动 token 动态自愈（零配置）**：
+  - `qq-bridge/src/dsh-client.js` / `qq-bridge/src/bridge.js`：未传 `DSH_EXTRA_LOG_DIRS` 时自动按 `mtimeMs` 最新优先回扫同级 `../vivian/logs` 与 `../dsh/logs`（兼容 `vivian-web-00000000-*.log` 异常日期名）；事件流收到 `0 帧` 断开时自动调用 `api.invalidateAuth()` 重扫换证。
+- **SnowLuma 日常 QQ 拓展四域操作**：
+  - 新增纯逻辑核 `qq-bridge/src/qq-daily-ops.mjs`、统一路由 `POST /api/socialV2/daily-op` 与 4 个紧凑 Zod v4 MCP 工具（`qq_group_notice` / `qq_group_file` / `qq_qzone` / `qq_social_manage`）；高危动作默认仅限主人私聊触发，上传硬拦敏感文件与系统目录。
+- **自主陪伴 `#see` 降耗修复与低延迟优化**：
+  - `plugins/see/ui.js` / `plugins/see/obs-model.js`：进页面默认改为 `预览：静止`（零抓屏、零 DWM 开销），实时预览流降为 `5 fps / 640px`；修复 `listSeeShots` 倒序取错最旧冷启动样本（`6658ms` → `1041ms`）并改名「看屏响应」。
+  - `qq-bridge/src/see.js`：`gfxcapture` 缩放改为 `flags=fast_bilinear`（本机 30 帧 `2515→1566ms`，提速 38%）。
+- **桌面自主探索 MVP（与态势感知统一主动性）**：
+  - 新增 `qq-bridge/src/desktop-explorer.mjs` 与 `qq-bridge/src/desktop-idle.mjs`（Win32 `GetLastInputInfo` fail-closed 防抢鼠）；直接映射态势感知热度（`quiet→off / normal→passive / active→curious / realtime→proactive`）；`frame-diff-guard.mjs` 补连续 2 步无变化 `stuck` 反思；`bridge.js` 挂载 `/api/desktop/explore` 接通 `vivian-skills` 草稿沉淀与 `explore-stats.json` 失效重探统计；`server/index.ts` 新增 `GET /api/desktop/explore` 只读代理。
+- **测试与 CI**：新增 `tests/test-qq-daily-ops.mjs`、`tests/test-desktop-explorer.mjs`、`tests/test-dsh-token-selfheal.mjs` 与 `server/test-low-power-plugin.mjs` 并纳入 `.github/workflows/oss-ci.yml`。
+
 ## v0.4.6 (2026-12-24)
 态势感知大升级、M0 三个实锤 Bug 修复与全站美术规范统一版本：收敛首屏交互为「陪伴状态与热度」、新增 `activity-policy` 纯逻辑核与受控 API、彻底区分按钮与无底线左侧发光竖标小标题，并收紧体检模板新建按钮风险交互。
 
