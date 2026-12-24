@@ -45939,6 +45939,9 @@ if (!lines.length) return '';
         retryMs = 3000;
       } else {
         failureStreak += 1;
+        try {
+          if (typeof api.invalidateAuth === 'function') api.invalidateAuth();
+        } catch { /* ignore */ }
         retryMs = Math.min(30000, retryMs * 2);
         if (failureStreak === 3) {
           log('⚠️ 连续多次连上 DSH 事件流后一帧都没收到就断开：多半是 DSH 侧事件流协议/版本不匹配'

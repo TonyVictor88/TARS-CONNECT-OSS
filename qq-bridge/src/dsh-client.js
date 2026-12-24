@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import YAML from 'js-yaml';
 import { AbstractApiClient } from '@deepseek-ai/dsh-host-apiproxy/client';
@@ -33,22 +34,33 @@ export function resolveDshHome() {
  * 查找顺序：环境变量 DSH_LAUNCH_TOKEN → DSH_HOME/logs（新启动器）→
  * DSH_HOME/guard/logs（guard 时代的历史日志，按时间从新到旧）。
  */
-export function discoverDshLaunchToken() {
-  const fromEnv = process.env.DSH_LAUNCH_TOKEN;
+export function discoverDshLaunchToken(opts = {}) {
+  const fromEnv = opts.envToken !== undefined ? opts.envToken : process.env.DSH_LAUNCH_TOKEN;
   if (typeof fromEnv === 'string' && /^[A-Za-z0-9_-]{16,}$/.test(fromEnv)) return fromEnv;
   const home = resolveDshHome();
-  // DSH_HOME/logs 是退役 guard 之后约定的启动日志位置；guard/logs 保留兼容。
-  const dirs = [path.join(home, 'logs'), path.join(home, 'guard', 'logs')];
-  // 2026-11-17 补：独立 home 的实例把 `dsh web: …?token=…` 写在**自己的项目日志目录**下
-  // （本机是 <TARS_ROOT>\vivian\logs，文件名 vivian-web-<stamp>.log，
-  //  stamp 生成失败时退化成 vivian-web-.log），既不在 ~/.dsh/logs 也不是 server-* 前缀。
-  // 这里加一条可配置的额外目录，并在下面放宽前缀正则 —— 否则每次重启她，桥都拿不到新 token，
-  // 只能靠人手改启动脚本里的 DSH_LAUNCH_TOKEN。
-  if (process.env.DSH_EXTRA_LOG_DIRS) {
-    for (const d of String(process.env.DSH_EXTRA_LOG_DIRS).split(';')) {
-      const t = d.trim();
+  const dirs = [];
+  if (Array.isArray(opts.logDirs)) {
+    for (const d of opts.logDirs) {
+      const t = String(d ?? '').trim();
       if (t) dirs.push(t);
     }
+  } else {
+    dirs.push(path.join(home, 'logs'), path.join(home, 'guard', 'logs'));
+    if (process.env.DSH_EXTRA_LOG_DIRS) {
+      for (const d of String(process.env.DSH_EXTRA_LOG_DIRS).split(';')) {
+        const t = d.trim();
+        if (t) dirs.push(t);
+      }
+    }
+    try {
+      const modDir = path.dirname(fileURLToPath(import.meta.url));
+      for (const autoDir of [
+        path.resolve(modDir, '..', '..', 'vivian', 'logs'),
+        path.resolve(modDir, '..', '..', 'dsh', 'logs'),
+      ]) {
+        if (!dirs.includes(autoDir)) dirs.push(autoDir);
+      }
+    } catch { /* ignore */ }
   }
   for (const logsDir of dirs) {
     let files;
@@ -354,7 +366,10 @@ export class NodeApiClient extends AbstractApiClient {
     // 策略切换只在 _doFetchWithAuth 真正收到 401 时决定。
     this._strategy = null;
     const discovered = discoverDshLaunchToken();
-    if (discovered) this.launchToken = discovered;
+    if (discovered) {
+      this.launchToken = discovered;
+      this.tokenExplicit = true;
+    }
   }
 
   /** 持久化签名密钥（惰性探测 + 记忆）。 */
