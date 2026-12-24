@@ -1387,18 +1387,11 @@ function setSection(acc, sec, expand) {
   sec.body.hidden = !expand;
   sec.head.setAttribute('aria-expanded', String(expand));
   sec.head.classList.toggle('is-open', expand);
-  sec.head.style.borderLeftColor = expand ? 'var(--led)' : 'var(--line-strong)';
-  sec.head.style.borderBottomColor = expand ? 'var(--led)' : 'var(--line-strong)';
-  if (sec.title) {
-    sec.title.style.color = expand ? 'var(--led-hi)' : 'var(--fg)';
-  }
   if (sec.indexEl) {
     sec.indexEl.style.color = expand ? 'var(--led)' : 'var(--text-faint)';
   }
   if (sec.arrow) {
     sec.arrow.textContent = expand ? '收起 ▴' : '展开 ▾';
-    sec.arrow.style.color = expand ? 'var(--led-hi)' : 'var(--led)';
-    sec.arrow.style.borderColor = expand ? 'var(--led)' : 'var(--line-strong)';
   }
 }
 
@@ -1410,17 +1403,6 @@ function buildAccordion(ui) {
   const accRef = { root, sections };
   SECTIONS.forEach((def, idx) => {
     const head = ui.el('div', 'help-section-head');
-    head.style.display = 'flex';
-    head.style.alignItems = 'center';
-    head.style.justifyContent = 'space-between';
-    head.style.gap = '12px';
-    head.style.padding = '12px 14px';
-    head.style.marginTop = '8px';
-    head.style.border = 'none';
-    head.style.borderBottom = '1px solid var(--line-strong)';
-    head.style.borderLeft = '3px solid var(--line-strong)';
-    head.style.background = 'transparent';
-    head.style.cursor = 'pointer';
     head.setAttribute('role', 'button');
     head.tabIndex = 0;
     head.id = 'help-head-' + def.id;
@@ -1434,39 +1416,16 @@ function buildAccordion(ui) {
     indexEl.style.color = 'var(--text-faint)';
     indexEl.style.letterSpacing = '0.06em';
     const title = ui.el('span', 'help-section-title', def.title);
-    title.style.display = 'inline-flex';
-    title.style.alignItems = 'center';
     title.style.flex = '0 0 auto';
-    title.style.background = 'transparent';
-    title.style.color = 'var(--fg)';
-    title.style.fontSize = '14px';
-    title.style.fontWeight = '600';
-    title.style.letterSpacing = '0.04em';
-    title.style.padding = '0';
-    const rail = ui.el('span', 'help-section-rail', '');
-    rail.style.flex = '1 1 auto';
-    rail.style.height = '1px';
-    rail.style.background = 'var(--line)';
-    rail.style.minWidth = '24px';
+    const spacer = ui.el('span', 'help-section-spacer', '');
+    spacer.style.flex = '1 1 auto';
     const arrow = ui.el('span', 'help-section-arrow', '展开 ▾');
-    arrow.style.flex = '0 0 auto';
-    arrow.style.display = 'inline-flex';
-    arrow.style.alignItems = 'center';
-    arrow.style.padding = '2px 10px';
-    arrow.style.fontSize = '12.5px';
-    arrow.style.fontWeight = '600';
-    arrow.style.lineHeight = '1.3';
-    arrow.style.color = 'var(--led)';
-    arrow.style.border = '1px solid var(--line-strong)';
-    arrow.style.whiteSpace = 'nowrap';
     head.appendChild(indexEl);
     head.appendChild(title);
-    head.appendChild(rail);
+    head.appendChild(spacer);
     head.appendChild(arrow);
 
     const body = ui.el('div', 'help-section-body');
-    body.style.padding = '12px 14px 14px 18px';
-    body.style.borderLeft = '1px solid var(--line-strong)';
     body.id = 'help-body-' + def.id;
     body.hidden = true;
 

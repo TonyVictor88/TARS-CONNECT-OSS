@@ -11,6 +11,7 @@
 | **配置文件模板** | [qq-bridge/config.example.json](../qq-bridge/config.example.json) | 含安全默认值（`allowDesktop`/`allowPhone`/`allowVoice`/`allowExternalFile` 默认关闭）与联网更新仓库地址 |
 | **TARS 插件开发模板** | [plugins/_template/](../plugins/_template/) | 新增控制台插件的最小骨架（`manifest.json` + `index.ts` + `ui.js` + `README.md`） |
 | **TARS 插件契约与规范** | [plugins/contract/](../plugins/contract/) | 插件路由、权限、视觉样式（`W38` / `W214`：零 `innerHTML`、零裸 `#hex`、零空 `catch`）及**强制查重红线**（`findDuplicatePluginCapabilities` + `doctor` `plugin_duplicates`：严禁重名、重路由或同域重叠插件） |
+| **界面美术与交互规范** | [docs/ui-style-guide.md](./ui-style-guide.md) | 全站统一规则：按钮 vs 无底线左侧发光竖标小标题、禁文字容器 `rotate(180deg)`、高风险动作二次确认与 AI 引导 |
 | **运行资源清单** | [docs/runtime-requirements.md](./runtime-requirements.md) | 关键缺件、真实字段、模式和宿主边界 |
 | **分层体检 CLI** | [scripts/doctor.mjs](../scripts/doctor.mjs) | 检查 Node ≥ 24、发行资源、配置、人设、可选工具和服务协议 |
 | **联网更新与回滚 CLI** | [scripts/updater.mjs](../scripts/updater.mjs) | GitHub Releases 检查、SHA-256 校验、代码/数据隔离应用与回滚 |
