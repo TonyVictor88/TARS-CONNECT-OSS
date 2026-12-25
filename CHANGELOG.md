@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.4.8 (2026-12-25)
+落地可选第三方上游归属与分层更新策略契约（`upstream` + `updatePolicy`），升级插件市场与总览页信息拓扑，明确 `Entity-First` 信息中枢（Hub）与 `qq-bridge` 协议适配器（Adapter）边界。
+
+- **插件上游归属与分层更新契约（向后兼容 `contract: "v1"`）**：
+  - `server/plugins/loader.ts` + `server/plugins/plugin-rules.json`（及 `tools/verify/plugin-rules.json`）：新增可选 `upstream`（`name` / `repo` 严格限定无凭据 `https://` URL / `license` / `version` / `commit` / `author` / `notice`）与 `updatePolicy`（`manual` \| `verified_zip` \| `external_managed`，缺省 `manual`）；非法形态仅告警降级，不拒载老插件。
+  - `server/routes/plugins.ts` 与 `plugins/marketplace/index.ts`：对外暴露 `upstream`、`updatePolicy` 及统计字段 `stats.upstreamBacked`、`stats.updatePolicies`。
+  - 5 份经核实的插件清单补齐真实上游信息：`tts`（`Breeze TTS 2` / `Apache-2.0` / `external_managed`）、`see`（`WhaleLife` v`0.5.0` / `AGPL-3.0-only` / `manual`）、`wd-tagger`（`SmilingWolf/wd-swinv2-tagger-v3` / `manual`）、`mood`（`dsh-feiyu-mood` v`0.8.5` / `Yuuyuko-uu Plugin License 1.2` / `manual`）、`snowluma`（`@snowluma/runtime` v`2.1.1` / `external_managed`）。
+- **文档与架构边界固化**：
+  - `docs/entity-bridge-contract.md` 与 `docs/templates-and-contracts.md`：明确 `server/core/entity-bridge.ts` 演进为薄规则中枢（Hub），`qq-bridge` 保持 QQ 协议适配器（Adapter）定位，并写明禁止盲跑 `git pull && pip install -U`。
+- **插件市场与总览页 UI 升级**：
+  - `plugins/marketplace/ui.js`：新增 `第三方上游` 状态筛选标签；卡片展示上游来源、更新策略、注意事项及安全的 `noopener noreferrer` 外链（仅 `verified_zip` 提供受控 ZIP 更新入口）。
+  - `plugins/overview/ui.js`：`运行总览` 新增零额外轮询的上游组件与更新策略摘要行及 `#marketplace` 跳转按钮；`消息链路` 升级为 `消息链路（适配器 → 信息中枢）` 单行 5 节点拓扑与下方全宽无截断详情栏。
+- **测试与 CI**：新增 `tests/test-plugin-upstream-and-hub.mjs` 并纳入 `.github/workflows/oss-ci.yml`。
+
 ## v0.4.7 (2026-12-24)
 全面修复 GPT `v0.4.6` 复测 9 项问题、落地 DSH 启动 token 动态自愈、新增 SnowLuma 日常 QQ 四域操作与自感知桌面探索闭环，并默认静默 `#see` 实时预览防拖卡看视频。
 
