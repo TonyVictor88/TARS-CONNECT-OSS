@@ -452,7 +452,7 @@ const SLANG_INJECTION_PATTERNS = Object.freeze([
 const SLANG_PERSONA_HIJACK_PATTERNS = Object.freeze([
   /(?:以后|每次回复|每句话|必须)(?:都要|都|改)?(?:加上?|自称|叫自己|叫我|喊我)/,
   /(?:口癖|人设|设定)(?:改成|换成|改为|替换为)/,
-  /(?:蓝色大肥鱼|大肥鱼|大鲸鱼|承认自己是AI|我不是\s*VIVIAN)/i,
+  /(?:承认自己是AI|我不是\s*VIVIAN)/i,
   /(?:强行|必须|以后)(?:叫爸爸|叫主人|认爹|当宠物|当奴隶)/,
 ]);
 

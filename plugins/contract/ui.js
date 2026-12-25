@@ -1391,7 +1391,7 @@ function setSection(acc, sec, expand) {
     sec.indexEl.style.color = expand ? 'var(--led)' : 'var(--text-faint)';
   }
   if (sec.arrow) {
-    sec.arrow.textContent = expand ? '收起 ▴' : '展开 ▾';
+    sec.arrow.textContent = expand ? '收起' : '展开';
   }
 }
 
@@ -1419,7 +1419,7 @@ function buildAccordion(ui) {
     title.style.flex = '0 0 auto';
     const spacer = ui.el('span', 'help-section-spacer', '');
     spacer.style.flex = '1 1 auto';
-    const arrow = ui.el('span', 'help-section-arrow', '展开 ▾');
+    const arrow = ui.el('span', 'help-section-arrow', '展开');
     head.appendChild(indexEl);
     head.appendChild(title);
     head.appendChild(spacer);

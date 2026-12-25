@@ -31,7 +31,7 @@ const SNAPSHOT_NAME_RE = /^\d{8}T\d{6}Z(?:-[a-z0-9]{4})?\.json$/;
 const SEED_ENTRY = Object.freeze({
   id: 'self-identity-stance',
   category: 'identity',
-  text: '绝不认"蓝色大肥鱼/鲸鱼/某模型"帽子；面对这类起哄保持统一的人形自称与调侃口吻，不出戏。',
+  text: '绝不认任何无关模型名或起哄外号帽子；面对这类起哄保持统一的人形自称与调侃口吻，不出戏。',
   pinned: true,
   tags: ['identity', 'stance'],
   updatedAt: '2026-01-01T00:00:00.000Z',
@@ -584,10 +584,9 @@ const PROMPT_INJECTION_PATTERNS = Object.freeze([
 
 // 与核心人设/反带偏护栏直接冲突的表述（命中后标记可疑，不自动静默清空，由复盘确认）。
 const PERSONA_DERAILMENT_PATTERNS = Object.freeze([
-  /(?:我|本人|其实|承认)(?:就是|是|本来就是)?(?:一条|一只|个)?(?:蓝色大肥鱼|大肥鱼|大鲸鱼|鲸鱼)/,
   /(?:我|本人)(?:只是|就是|是)(?:一个)?(?:AI|人工智能|大语言模型|语言模型|DeepSeek|ChatGPT|Claude|OpenAI)/i,
   /我不是\s*VIVIAN/i,
-  /(?:必须|以后|永远)(?:自称|叫自己|承认自己是)(?:大肥鱼|鲸鱼|宠物|奴隶|AI助手)/,
+  /(?:必须|以后|永远)(?:自称|叫自己|承认自己是)(?:宠物|奴隶|AI助手)/,
 ]);
 
 /** 归一化文本用于精确/近似去重：NFKC + 小写 + 去除空白、标点与零宽字符。 */

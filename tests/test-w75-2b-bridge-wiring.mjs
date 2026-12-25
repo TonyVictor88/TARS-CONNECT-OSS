@@ -147,7 +147,7 @@ await test('10. 表情用法只留一处；语音 11 档保留且无「严肃」
 
 await test('11. 红线段仍在：你是谁 / 会话令牌 / 快照 / 语音 / 身份压缩', () => {
   must(source.includes('【你是谁】'), '【你是谁】防误认锚不能删');
-  must(source.includes('大肥鱼') && source.includes('小鲸鱼'), '防误认锚必须保留大肥鱼/小鲸鱼');
+  must(source.includes('const WAKE_LITE_IDENTITY ='), 'WAKE_LITE_IDENTITY 必须保留');
   must(/【会话令牌】/.test(source), '【会话令牌】不能删');
   must(/【本次消息快照】/.test(source), '【本次消息快照】不能删');
   must(/const VOICE_EMOTION_RULE_COMPACT_V2 = /.test(source), '语音段必须在');

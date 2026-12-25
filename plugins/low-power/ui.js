@@ -3235,7 +3235,7 @@ export default {
       const titleEl = ui.el('span', 'help-section-title', titleText);
       const spacer = ui.el('span', 'help-section-spacer', '');
       spacer.style.flex = '1 1 auto';
-      const arrow = ui.el('span', 'help-section-arrow', startOpen ? '收起 ▴' : '展开 ▾');
+      const arrow = ui.el('span', 'help-section-arrow', startOpen ? '收起' : '展开');
       head.appendChild(idxEl);
       head.appendChild(titleEl);
       head.appendChild(spacer);
@@ -3248,7 +3248,7 @@ export default {
         head.classList.toggle('is-open', nextOpen);
         head.setAttribute('aria-expanded', String(nextOpen));
         idxEl.style.color = nextOpen ? 'var(--led)' : 'var(--text-faint)';
-        arrow.textContent = nextOpen ? '收起 ▴' : '展开 ▾';
+        arrow.textContent = nextOpen ? '收起' : '展开';
       };
       head.addEventListener('click', toggle);
       head.addEventListener('keydown', (e) => {
