@@ -310,6 +310,12 @@ export function createActivityPolicyHandler(options?: {
                 }
               }
             }
+            if (typeof body.globalGroupsEnabled === 'boolean') {
+              next.globalGroupsEnabled = body.globalGroupsEnabled;
+            }
+            if (typeof body.groupConsentKey === 'string' && /^group:[A-Za-z0-9_-]{1,32}$/.test(body.groupConsentKey.trim()) && typeof body.groupConsentValue === 'boolean') {
+              next.groupConsent[body.groupConsentKey.trim()] = body.groupConsentValue;
+            }
             if (typeof body.quietStart === 'string') {
               if (!isValidHHMM(body.quietStart)) {
                 sendJson(res, 400, { ok: false, error: 'invalid_quiet_window' });

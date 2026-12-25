@@ -3352,8 +3352,12 @@ export default {
     saveRow.style.gap = '8px';
     const savePolicyBtn = ui.el('span', 'tool-btn', '保存热度设置');
     savePolicyBtn.setAttribute('role', 'button');
+    const groupToggleBtn = ui.el('span', 'tool-btn', '群主动与看一眼：—');
+    groupToggleBtn.setAttribute('role', 'button');
+    groupToggleBtn.tabIndex = 0;
     const saveNote = ui.el('span', 'setting-hint', '提示：选档先预览，点保存生效；自动回云时主动付费预算强制归 0。');
     saveRow.appendChild(savePolicyBtn);
+    saveRow.appendChild(groupToggleBtn);
     saveRow.appendChild(saveNote);
 
     const evidenceSummary = ui.el('div', 'setting-hint', '调度与费用边界：加载中…');
@@ -3390,6 +3394,10 @@ export default {
       cPauseBtn.textContent = paused ? '恢复主动活动' : '暂停主动 1 小时';
       cPauseBtn.style.borderColor = paused ? 'var(--warn)' : 'var(--line-strong)';
       cPauseBtn.style.color = paused ? 'var(--warn)' : 'var(--fg)';
+      const grpOn = pol.globalGroupsEnabled === true;
+      groupToggleBtn.className = grpOn ? 'tool-btn is-active' : 'tool-btn';
+      groupToggleBtn.textContent = grpOn ? '群主动与看一眼：开' : '群主动与看一眼：关';
+      groupToggleBtn.setAttribute('aria-pressed', grpOn ? 'true' : 'false');
 
       const awakeLabel = rt.dshAwake === true
         ? '醒着，正在听'
@@ -3511,6 +3519,18 @@ export default {
         policyBusy = false;
       }
     };
+    groupToggleBtn.addEventListener('click', () => {
+      if (!policyState || !policyState.policy) return;
+      const next = policyState.policy.globalGroupsEnabled !== true;
+      void savePolicy({ globalGroupsEnabled: next });
+    });
+    groupToggleBtn.addEventListener('keydown', (e) => {
+      if (!e || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      if (!policyState || !policyState.policy) return;
+      const next = policyState.policy.globalGroupsEnabled !== true;
+      void savePolicy({ globalGroupsEnabled: next });
+    });
     savePolicyBtn.addEventListener('click', () => {
       if (!previewLevel) {
         saveNote.textContent = '请先点选一个热度档位再保存。';

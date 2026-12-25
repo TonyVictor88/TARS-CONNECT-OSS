@@ -44,9 +44,9 @@ export const HEAT_LABELS: Readonly<Record<HeatLevel, string>> = {
 
 export const LOCAL_SPLIT_SPECS: Readonly<Record<HeatLevel, HeatSpec>> = {
   quiet: { level: 'quiet', label: '安静', mergeSec: 0, maxWaitSec: 0, sweepSec: 0, joinPct: 0, idlePct: 0, coolMin: 0, hourCap: 0, dayCap: 0, afterIdleMin: 0, smallPerHour: 0 },
-  normal: { level: 'normal', label: '日常', mergeSec: 3, maxWaitSec: 10, sweepSec: 120, joinPct: 25, idlePct: 15, coolMin: 30, hourCap: 1, dayCap: 3, afterIdleMin: 60, smallPerHour: 8 },
-  active: { level: 'active', label: '活跃', mergeSec: 2, maxWaitSec: 7, sweepSec: 60, joinPct: 45, idlePct: 25, coolMin: 15, hourCap: 2, dayCap: 5, afterIdleMin: 40, smallPerHour: 16 },
-  realtime: { level: 'realtime', label: '近实时', mergeSec: 1, maxWaitSec: 4, sweepSec: 30, joinPct: 65, idlePct: 35, coolMin: 10, hourCap: 3, dayCap: 6, afterIdleMin: 25, smallPerHour: 30 },
+  normal: { level: 'normal', label: '日常', mergeSec: 3, maxWaitSec: 8, sweepSec: 90, joinPct: 35, idlePct: 20, coolMin: 12, hourCap: 3, dayCap: 12, afterIdleMin: 35, smallPerHour: 16 },
+  active: { level: 'active', label: '活跃', mergeSec: 2, maxWaitSec: 5, sweepSec: 45, joinPct: 60, idlePct: 35, coolMin: 6, hourCap: 6, dayCap: 24, afterIdleMin: 18, smallPerHour: 30 },
+  realtime: { level: 'realtime', label: '近实时', mergeSec: 1, maxWaitSec: 3, sweepSec: 20, joinPct: 85, idlePct: 50, coolMin: 3, hourCap: 12, dayCap: 48, afterIdleMin: 10, smallPerHour: 60 },
 };
 
 export const LOCAL_SHARED_NORMAL_SPEC: Readonly<HeatSpec> = {
@@ -60,20 +60,21 @@ export const CLOUD_MANUAL_NORMAL_SPEC: Readonly<HeatSpec> = {
 };
 
 export const GROUP_HARD_CAPS = Object.freeze({
-  joinPctByLevel: { quiet: 0, normal: 4, active: 8, realtime: 8 } as Record<HeatLevel, number>,
+  joinPctByLevel: { quiet: 0, normal: 15, active: 35, realtime: 55 } as Record<HeatLevel, number>,
+  idlePctByLevel: { quiet: 0, normal: 5, active: 15, realtime: 25 } as Record<HeatLevel, number>,
   idlePct: 0,
-  coolMin: 30,
-  hourCap: 1,
-  dayCap: 2,
-  mergeSec: 8,
-  maxWaitSec: 20,
+  coolMin: 10,
+  hourCap: 4,
+  dayCap: 16,
+  mergeSec: 5,
+  maxWaitSec: 12,
 });
 
 export const GLOBAL_ROLLING_CAPS = Object.freeze({
-  totalHour: 3,
-  totalDay: 8,
-  groupsHour: 2,
-  groupsDay: 4,
+  totalHour: 12,
+  totalDay: 48,
+  groupsHour: 6,
+  groupsDay: 24,
   cloudAttemptsHour: 2,
   cloudAttemptsDay: 4,
   tempRealtimeBoostMs: 30 * 60 * 1000,
@@ -318,7 +319,7 @@ export function resolveEffectiveHeat(input: EffectiveHeatInput): EffectiveHeatRe
     noteReason = 'unanswered';
   }
 
-  if (input.scopeKind === 'group_public') {
+  if (input.scopeKind === 'group_public' && input.profile !== 'local_split') {
     effectiveLevel = minHeat(effectiveLevel, 'active');
   }
 
@@ -346,13 +347,14 @@ export function resolveEffectiveHeat(input: EffectiveHeatInput): EffectiveHeatRe
   }
 
   if (input.scopeKind === 'group_public') {
+    const isLocalFree = input.profile === 'local_split';
     spec = {
       ...spec,
       joinPct: GROUP_HARD_CAPS.joinPctByLevel[effectiveLevel],
-      idlePct: GROUP_HARD_CAPS.idlePct,
-      coolMin: Math.max(spec.coolMin, GROUP_HARD_CAPS.coolMin),
-      hourCap: Math.min(spec.hourCap, GROUP_HARD_CAPS.hourCap),
-      dayCap: Math.min(spec.dayCap, GROUP_HARD_CAPS.dayCap),
+      idlePct: isLocalFree ? GROUP_HARD_CAPS.idlePctByLevel[effectiveLevel] : 0,
+      coolMin: Math.max(spec.coolMin, isLocalFree ? GROUP_HARD_CAPS.coolMin : 30),
+      hourCap: Math.min(spec.hourCap, isLocalFree ? GROUP_HARD_CAPS.hourCap : 1),
+      dayCap: Math.min(spec.dayCap, isLocalFree ? GROUP_HARD_CAPS.dayCap : 2),
       mergeSec: Math.max(spec.mergeSec, GROUP_HARD_CAPS.mergeSec),
       maxWaitSec: Math.max(spec.maxWaitSec, GROUP_HARD_CAPS.maxWaitSec),
     };

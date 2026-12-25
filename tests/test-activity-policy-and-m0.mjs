@@ -114,17 +114,27 @@ test('activity-policy: groups require 3 locks, forbid cold-start idle, and cap j
   assert.equal(g0.blocked, true);
   assert.equal(g0.reasonCode, 'group_off');
 
-  // All 3 locks enabled -> still capped at active / 8% / idle=0
+  // All 3 locks enabled on free local_split -> lively group proactive glances enabled (join 55%, idle 25%, hourCap 4)
   pol.globalGroupsEnabled = true;
   pol.groupConsent['group:123'] = true;
   const g1 = resolveEffectiveHeat({
     policy: pol, profile: 'local_split', scopeKind: 'group_public', scopeKey: 'group:123', allowlisted: true, nowMs: daytime, dshAwake: true, schedulerConfirmed: true,
   });
   assert.equal(g1.blocked, false);
-  assert.equal(g1.effectiveLevel, 'active');
-  assert.equal(g1.spec.joinPct, 8);
-  assert.equal(g1.spec.idlePct, 0);
-  assert.equal(g1.spec.hourCap, 1);
+  assert.equal(g1.effectiveLevel, 'realtime');
+  assert.equal(g1.spec.joinPct, 55);
+  assert.equal(g1.spec.idlePct, 25);
+  assert.equal(g1.spec.hourCap, 4);
+
+  // Paid cloud manual stays strictly capped even with all 3 locks enabled
+  pol.cloudDefault = 'normal';
+  pol.cloudBudgetAuthorized = true;
+  const gCloud = resolveEffectiveHeat({
+    policy: pol, profile: 'cloud_manual', scopeKind: 'group_public', scopeKey: 'group:123', allowlisted: true, nowMs: daytime, dshAwake: true, schedulerConfirmed: true,
+  });
+  assert.equal(gCloud.blocked, false);
+  assert.equal(gCloud.spec.idlePct, 0);
+  assert.equal(gCloud.spec.hourCap, 1);
 });
 
 test('activity-policy: GPU contention downgrades 1 tier, unanswered backs off cleanly, quiet hours wrap midnight', () => {
