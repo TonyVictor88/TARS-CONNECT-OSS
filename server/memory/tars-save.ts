@@ -89,6 +89,12 @@ const TRACKED_RELATIVE_FILES: readonly string[] = [
   'L3-social/notes.json',
   'L4-blackboard/events.json',
 ];
+const OPTIONAL_ENTITY_FILES: readonly string[] = [
+  'entity.json',
+  'entity-baseline.json',
+  'entity-pending.json',
+  'entity-audit.jsonl',
+];
 
 function sha256(bytes: string | Buffer): string {
   return createHash('sha256').update(bytes).digest('hex');
@@ -258,7 +264,7 @@ export class TarsSaveBus {
 
   private computeChecksums(dir: string): Record<string, string> {
     const checksums: Record<string, string> = {};
-    for (const rel of TRACKED_RELATIVE_FILES) {
+    for (const rel of [...TRACKED_RELATIVE_FILES, ...OPTIONAL_ENTITY_FILES]) {
       const full = path.join(dir, rel);
       if (fs.existsSync(full)) {
         checksums[rel] = sha256(fs.readFileSync(full));
@@ -545,6 +551,15 @@ export class TarsSaveBus {
       fs.writeFileSync(dst, bytes, { mode: 0o600 });
       files[rel] = sha256(bytes);
     }
+    for (const rel of OPTIONAL_ENTITY_FILES) {
+      const src = path.join(dir, rel);
+      if (!fs.existsSync(src)) continue;
+      const bytes = fs.readFileSync(src);
+      const dst = path.join(snapDir, rel);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.writeFileSync(dst, bytes, { mode: 0o600 });
+      files[rel] = sha256(bytes);
+    }
     const meta: SnapshotMeta = {
       snapshotId,
       label: String(label || 'manual').slice(0, 120),
@@ -593,7 +608,7 @@ export class TarsSaveBus {
       // Fail-closed integrity verification before mutating live slot files.
       const verifiedBytes = new Map<string, Buffer>();
       for (const [rel, expectedHash] of Object.entries(meta.files)) {
-        if (!TRACKED_RELATIVE_FILES.includes(rel)) {
+        if (!TRACKED_RELATIVE_FILES.includes(rel) && !OPTIONAL_ENTITY_FILES.includes(rel)) {
           throw new Error(`Unexpected file in snapshot: ${rel}`);
         }
         const src = path.join(snapDir, rel);

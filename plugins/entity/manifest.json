@@ -7,6 +7,7 @@
   "origin": "new",
   "stage": "now",
   "order": 7,
+  "protected": true,
   "icon": "layers",
   "description": "可挂载实体包：人物卡、身份配置、记忆资产与人设一致性体检（更新器永远跳过槽位目录）",
   "deps": [],

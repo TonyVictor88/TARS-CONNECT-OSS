@@ -19,6 +19,7 @@ import {
   rollbackEntityConfig,
 } from '../qq-bridge/src/entity-pack.mjs';
 import { describeTimeMeaning } from '../qq-bridge/src/time-sense.mjs';
+import { TarsSaveBus } from '../server/memory/tars-save.ts';
 
 function makeTempRepo() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tars-entity-test-'));
@@ -236,6 +237,50 @@ test('high drift and budget exhaustion queue pending_review, support approve/rej
     assert.equal(getEntityDriftStatus(root).currentScore, 0);
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('TarsSaveBus snapshots and restores optional entity pack files atomically', () => {
+  const root = makeTempRepo();
+  try {
+    const savesRoot = path.join(root, 'user-data', 'saves');
+    const bus = new TarsSaveBus(savesRoot);
+    bus.createSlot({ slotId: 'slot_a', agentName: 'Demo' });
+
+    // Slot without entity.json continues to snapshot/restore cleanly.
+    const emptySnap = bus.createSnapshot('slot_a', 'no-entity');
+    assert.equal('entity.json' in emptySnap.files, false);
+    bus.restoreSnapshot('slot_a', emptySnap.snapshotId);
+
+    // Seed entity.json + baseline + audit, snapshot, mutate, then restore.
+    saveEntityConfigAtomic(root, 'slot_a', {
+      displayName: 'Demo',
+      nicknames: ['d0'],
+      customDates: [{ mmdd: '04-02', year: 2026, label: '建档日' }],
+      personaSummary: '初始设定。',
+    });
+    const entitySnap = bus.createSnapshot('slot_a', 'with-entity');
+    assert.ok('entity.json' in entitySnap.files);
+    assert.ok('entity-baseline.json' in entitySnap.files);
+    assert.ok('entity-audit.jsonl' in entitySnap.files);
+
+    const slotDir = path.join(savesRoot, 'slot_a');
+    fs.writeFileSync(path.join(slotDir, 'entity.json'), JSON.stringify({
+      schema: 'tars-entity-v1',
+      displayName: 'Demo',
+      nicknames: ['mutated'],
+      personaSummary: '被修改过的设定。',
+    }));
+    assert.equal(loadEntityPack(root, { slotId: 'slot_a' }).config.personaSummary, '被修改过的设定。');
+
+    const restored = bus.restoreSnapshot('slot_a', entitySnap.snapshotId);
+    assert.ok(restored.restoredFiles.includes('entity.json'));
+    assert.ok(restored.restoredFiles.includes('entity-baseline.json'));
+    assert.ok(restored.restoredFiles.includes('entity-audit.jsonl'));
+    assert.equal(loadEntityPack(root, { slotId: 'slot_a' }).config.personaSummary, '初始设定。');
+    assert.deepEqual(loadEntityPack(root, { slotId: 'slot_a' }).config.nicknames, ['d0']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
