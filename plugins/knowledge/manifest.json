@@ -42,6 +42,16 @@
       "method": "POST",
       "path": "/api/knowledge/import-legacy",
       "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/knowledge/repair",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/knowledge/delete",
+      "readOnly": false
     }
   ],
   "actions": [
@@ -56,6 +66,18 @@
       "enableWhen": "always",
       "multi": "single",
       "busyLabel": "迁入中…"
+    },
+    {
+      "id": "repair",
+      "family": "knowledge",
+      "label": "自动巡检纠错",
+      "style": "ghost",
+      "method": "POST",
+      "path": "/api/knowledge/repair",
+      "body": {},
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "纠错中…"
     }
   ],
   "ui": {

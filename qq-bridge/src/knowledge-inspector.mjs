@@ -3,12 +3,15 @@
 // Implements the RhineLibrary/GreyZoneLibrary-style closed loop:
 //   L0: Local verified dictionary footnote injection (zero extra LLM cost)
 //   L1: 3-part meme-image breakdown hint from [本地图签参考] / OCR signals
-//   L3: Unresolved meme ledger (待解梗本) for owner / external Agent review
-//   Patrol: 7 deterministic error/quality checks invocable via UI or `tarsctl kb check --json`
+//   L3: Unresolved meme ledger (待解梗本) for owner / external Agent / idle patrol review
+//   Patrol: 7 deterministic error/quality checks invocable via UI, idle loop, MCP, or `tarsctl kb`
+//   Auto-Repair & Curate: safe deterministic repairs, external lookup, audit log, and rate-limited brain curation
 //
 // Slot-scoped storage (never overwritten by code upgrades):
 //   <repoRoot>/user-data/saves/<slotId>/knowledge.json
 //   <repoRoot>/user-data/saves/<slotId>/unresolved-memes.json
+//   <repoRoot>/user-data/saves/<slotId>/knowledge-audit.jsonl
+//   <repoRoot>/user-data/saves/<slotId>/knowledge-patrol.json
 // Zero external dependencies. Zero hardcoded personal names or secrets.
 
 import fs from 'node:fs';
@@ -36,12 +39,16 @@ import {
 } from './entity-pack.mjs';
 
 export const UNRESOLVED_SCHEMA = 'tars-unresolved-memes-v1';
+export const PATROL_SCHEMA = 'tars-kb-patrol-v1';
 export const SAFE_SCOPE_RE = /^(?:global|group:\d{1,24}|private:\d{1,24}|console:[A-Za-z0-9._-]{1,40})$/;
 const CTRL_RE = /[\u0000-\u001f\u007f]+/g;
 const CACHE_TTL_MS = 15_000;
 const MAX_FOOTNOTE_CHARS = 320;
 const DEFAULT_STALE_CANDIDATE_DAYS = 14;
 const DEFAULT_HOT_UNRESOLVED_HITS = 2;
+const DEFAULT_LOOKUP_COOLDOWN_MS = 12 * 3600_000;
+const DEFAULT_MAX_ENTITY_EDITS_PER_HOUR = 10;
+const DEFAULT_NUDGE_COOLDOWN_MS = 2 * 3600_000;
 
 // Generic prompt-injection / persona-hijack patterns (zero personal names).
 const KB_HIJACK_PATTERNS = Object.freeze([
@@ -63,10 +70,42 @@ function cleanLine(value, maxLen = 200) {
   return String(value ?? '').replace(CTRL_RE, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
 }
 
+function cleanList(list, maxItems = 12, itemMaxLen = 120) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of list) {
+    const item = cleanLine(raw, itemMaxLen);
+    if (!item || seen.has(item.toLowerCase())) continue;
+    seen.add(item.toLowerCase());
+    out.push(item);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function statMtimeMsSafe(filePath) {
+  try {
+    return fs.statSync(filePath).mtimeMs;
+  } catch {
+    return -1;
+  }
+}
+
 function hasHijackPayload(text) {
   const s = String(text ?? '');
   if (!s) return false;
   return KB_HIJACK_PATTERNS.some((re) => re.test(s));
+}
+
+function hasOwnerManualSource(entry) {
+  const sources = Array.isArray(entry?.sources) ? entry.sources : [];
+  return sources.some((s) => String(s ?? '').trim().toLowerCase() === 'owner:manual');
+}
+
+function hasOwnerManualInList(rawSources) {
+  const list = Array.isArray(rawSources) ? rawSources : (rawSources ? [rawSources] : []);
+  return list.some((s) => String(s ?? '').trim().toLowerCase() === 'owner:manual');
 }
 
 function makeCacheKey(repoRoot, slotId) {
@@ -111,6 +150,10 @@ export function resolveSlotKnowledgePaths(repoRoot, opts = {}) {
     slotDir,
     knowledgePath: path.join(slotDir, 'knowledge.json'),
     unresolvedPath: path.join(slotDir, 'unresolved-memes.json'),
+    auditPath: path.join(slotDir, 'knowledge-audit.jsonl'),
+    patrolReportPath: path.join(slotDir, 'knowledge-patrol.json'),
+    relKnowledgePath: `user-data/saves/${slotId}/knowledge.json`,
+    relUnresolvedPath: `user-data/saves/${slotId}/unresolved-memes.json`,
     legacyKnowledgePath: path.join(root, 'qq-bridge', 'state', 'chat-knowledge.json'),
     legacySlangPath: path.join(root, 'qq-bridge', 'state', 'slang.json'),
   };
@@ -134,6 +177,68 @@ function readRawKnowledgeStore(filePath) {
   } catch {
     return { exists: true, raw: createEmptyStore(), rawEntries: [], parseError: true };
   }
+}
+
+export function appendKnowledgeAudit(auditPath, record = {}) {
+  try {
+    fs.mkdirSync(path.dirname(auditPath), { recursive: true });
+    const entry = {
+      at: Number(record.at) || Date.now(),
+      actor: cleanLine(record.actor || 'system', 32),
+      action: cleanLine(record.action || 'event', 48),
+      entryId: cleanLine(record.entryId || '', 64),
+      term: cleanLine(record.term || '', 80),
+      detail: cleanLine(record.detail || '', 240),
+    };
+    fs.appendFileSync(auditPath, `${JSON.stringify(entry)}\n`, 'utf8');
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function readAuditLinesRaw(auditPath) {
+  try {
+    if (!fs.existsSync(auditPath)) return [];
+    const lines = fs.readFileSync(auditPath, 'utf8').split(/\r?\n/).filter(Boolean);
+    const out = [];
+    for (const line of lines) {
+      try {
+        const parsed = JSON.parse(line);
+        if (parsed && typeof parsed === 'object') out.push(parsed);
+      } catch {
+        // skip corrupted line without breaking reader
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function readRecentKnowledgeAudit(repoRoot, opts = {}) {
+  const paths = resolveSlotKnowledgePaths(repoRoot, opts);
+  const limit = Math.min(100, Math.max(1, Number(opts.limit) || 25));
+  const lines = readAuditLinesRaw(paths.auditPath);
+  return lines.slice(-limit).reverse();
+}
+
+function readPatrolState(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return { schema: PATROL_SCHEMA, lastAutoRunAt: 0, lastBrainNudgeAt: 0 };
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+    return parsed && typeof parsed === 'object' ? parsed : { schema: PATROL_SCHEMA, lastAutoRunAt: 0, lastBrainNudgeAt: 0 };
+  } catch {
+    return { schema: PATROL_SCHEMA, lastAutoRunAt: 0, lastBrainNudgeAt: 0 };
+  }
+}
+
+function writePatrolStateAtomic(filePath, payload) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, filePath);
 }
 
 export function ensureSlotKnowledgeStore(repoRoot, opts = {}) {
@@ -168,6 +273,7 @@ export function loadUnresolvedMemes(filePath) {
           hits: Math.max(1, Math.floor(Number(it.hits) || 1)),
           firstSeenAt: Number(it.firstSeenAt) || Date.now(),
           lastSeenAt: Number(it.lastSeenAt) || Date.now(),
+          lastLookupAt: Number(it.lastLookupAt) || 0,
           resolvedEntryId: cleanLine(it.resolvedEntryId || '', 64),
           note: cleanLine(it.note || '', 200),
         })),
@@ -239,6 +345,7 @@ export function recordUnresolvedMeme(filePath, raw = {}, opts = {}) {
     hits: 1,
     firstSeenAt: now,
     lastSeenAt: now,
+    lastLookupAt: 0,
     resolvedEntryId: '',
     note,
   };
@@ -282,11 +389,20 @@ export function loadSlotKnowledgeSnapshot(repoRoot, opts = {}) {
   const now = Number(opts.nowMs) || Date.now();
   const ttlMs = Number.isFinite(Number(opts.ttlMs)) ? Math.max(0, Number(opts.ttlMs)) : CACHE_TTL_MS;
   const cacheKey = makeCacheKey(repoRoot, paths.slotId);
+  const knowledgeMtimeMs = statMtimeMsSafe(paths.knowledgePath);
+  const unresolvedMtimeMs = statMtimeMsSafe(paths.unresolvedPath);
   const cached = snapshotCache.get(cacheKey);
-  if (!opts.force && ttlMs > 0 && cached && now - cached.loadedAt < ttlMs) {
+  if (
+    !opts.force
+    && ttlMs > 0
+    && cached
+    && now - cached.loadedAt < ttlMs
+    && cached.knowledgeMtimeMs === knowledgeMtimeMs
+    && cached.unresolvedMtimeMs === unresolvedMtimeMs
+  ) {
     return cached;
   }
-  const knowledgeExists = fs.existsSync(paths.knowledgePath);
+  const knowledgeExists = knowledgeMtimeMs >= 0;
   const store = knowledgeExists ? loadKnowledgeStore(paths.knowledgePath) : createEmptyStore();
   const unresolved = loadUnresolvedMemes(paths.unresolvedPath);
   const snap = {
@@ -296,9 +412,50 @@ export function loadSlotKnowledgeSnapshot(repoRoot, opts = {}) {
     unresolved,
     source: knowledgeExists ? 'slot' : 'empty',
     loadedAt: now,
+    knowledgeMtimeMs,
+    unresolvedMtimeMs,
   };
   snapshotCache.set(cacheKey, snap);
   return snap;
+}
+
+export function saveActiveSlotKnowledgeStore(repoRoot, store, opts = {}) {
+  const paths = resolveSlotKnowledgePaths(repoRoot, opts);
+  const payload = store && typeof store === 'object' ? store : createEmptyStore();
+  payload.schema = KNOWLEDGE_SCHEMA;
+  payload.updatedAt = Number(opts.nowMs) || Date.now();
+  if (!Array.isArray(payload.entries)) payload.entries = [];
+  saveKnowledgeStoreAtomic(paths.knowledgePath, payload);
+  invalidateKnowledgeCache(repoRoot, paths.slotId);
+  return { ok: true, slotId: paths.slotId, knowledgePath: paths.relKnowledgePath, totalEntries: payload.entries.length };
+}
+
+export function deleteActiveSlotKnowledgeEntry(repoRoot, entryId, opts = {}) {
+  const targetId = cleanLine(entryId, 64);
+  if (!targetId) return { ok: false, error: 'invalid_id' };
+  const actor = opts.actor === 'entity' ? 'entity' : (opts.actor || 'owner');
+  const paths = resolveSlotKnowledgePaths(repoRoot, opts);
+  if (!fs.existsSync(paths.knowledgePath)) return { ok: false, error: 'entry_not_found' };
+  const store = loadKnowledgeStore(paths.knowledgePath);
+  const idx = store.entries.findIndex((e) => e && e.id === targetId);
+  if (idx < 0) return { ok: false, error: 'entry_not_found' };
+  const target = store.entries[idx];
+  if (actor === 'entity' && hasOwnerManualSource(target)) {
+    return { ok: false, error: 'owner_locked_entry' };
+  }
+  store.entries.splice(idx, 1);
+  store.updatedAt = Number(opts.nowMs) || Date.now();
+  saveKnowledgeStoreAtomic(paths.knowledgePath, store);
+  appendKnowledgeAudit(paths.auditPath, {
+    at: opts.nowMs,
+    actor,
+    action: 'delete_entry',
+    entryId: target.id,
+    term: target.term,
+    detail: opts.note || '删除词条',
+  });
+  invalidateKnowledgeCache(repoRoot, paths.slotId);
+  return { ok: true, slotId: paths.slotId, removed: target };
 }
 
 function readLegacySlangArray(filePath) {
@@ -346,11 +503,19 @@ export function importLegacyKnowledgeToSlot(repoRoot, opts = {}) {
   }
 
   saveKnowledgeStoreAtomic(paths.knowledgePath, store);
+  appendKnowledgeAudit(paths.auditPath, {
+    at: opts.nowMs,
+    actor: opts.actor || 'owner',
+    action: 'import_legacy',
+    entryId: '',
+    term: '',
+    detail: `chat-knowledge +${importedFromChatKnowledge}，slang +${importedFromSlang}，共 ${store.entries.length} 条`,
+  });
   invalidateKnowledgeCache(repoRoot, paths.slotId);
   return {
     ok: true,
     slotId: paths.slotId,
-    knowledgePath: paths.knowledgePath,
+    knowledgePath: paths.relKnowledgePath,
     legacyChatKnowledgeFound: fs.existsSync(paths.legacyKnowledgePath),
     legacySlangFound: fs.existsSync(paths.legacySlangPath),
     importedFromChatKnowledge,
@@ -386,10 +551,18 @@ export function upsertActiveSlotKnowledge(repoRoot, rawEntry = {}, opts = {}) {
   if (opts.resolveUnresolvedId) {
     const r = resolveUnresolvedMeme(paths.unresolvedPath, opts.resolveUnresolvedId, {
       resolvedEntryId: res.entry.id,
-      note: '已录入知识库',
+      note: opts.resolveNote || '已录入知识库',
     });
     if (r.ok) resolvedItem = r.item;
   }
+  appendKnowledgeAudit(paths.auditPath, {
+    at: opts.nowMs,
+    actor: opts.actor || 'owner',
+    action: res.action === 'updated' ? 'update_entry' : 'insert_entry',
+    entryId: res.entry.id,
+    term: res.entry.term,
+    detail: `status=${res.entry.status} scope=${res.entry.scope}`,
+  });
   invalidateKnowledgeCache(repoRoot, paths.slotId);
   return { ...res, slotId: paths.slotId, resolvedItem };
 }
@@ -545,9 +718,9 @@ export function inspectKnowledgeStore(store, unresolvedData = null, opts = {}) {
     : (Array.isArray(store?.entries) ? store.entries : []);
 
   const findings = [];
-  const termMap = new Map(); // scope::lower(term) -> entryId[]
-  const aliasMap = new Map(); // scope::lower(alias) -> entryId[]
-  const primaryTermsByScope = new Map(); // scope::lower(term) -> entryId
+  const termMap = new Map();
+  const aliasMap = new Map();
+  const primaryTermsByScope = new Map();
 
   let verifiedCount = 0;
   let candidateCount = 0;
@@ -591,7 +764,7 @@ export function inspectKnowledgeStore(store, unresolvedData = null, opts = {}) {
       });
     }
 
-    // Check 2: hijack_or_injection_payload
+    // Check 2: hijack_or_injection_payload (quarantined rejected entries are inert and excluded from L0)
     const haystack = [
       term,
       raw.meaning,
@@ -600,7 +773,7 @@ export function inspectKnowledgeStore(store, unresolvedData = null, opts = {}) {
       ...(Array.isArray(raw.aliases) ? raw.aliases : []),
       ...(Array.isArray(raw.examples) ? raw.examples : []),
     ].join(' ');
-    if (hasHijackPayload(haystack)) {
+    if (status !== 'rejected' && hasHijackPayload(haystack)) {
       findings.push({
         rule: 'hijack_or_injection_payload',
         severity: 'error',
@@ -610,14 +783,16 @@ export function inspectKnowledgeStore(store, unresolvedData = null, opts = {}) {
       });
     }
 
-    // Check 4: empty_or_circular_meaning
+    // Check 4: empty_or_circular_meaning (error on verified, warn on candidate awaiting completion)
     if (status !== 'rejected' && isMeaningEmptyOrCircular(term, raw.meaning || raw.summary || '')) {
       findings.push({
         rule: 'empty_or_circular_meaning',
-        severity: 'error',
+        severity: status === 'verified' ? 'error' : 'warn',
         entryId: id,
         term,
-        detail: '释义为空、过短或仅重复词条本身',
+        detail: status === 'verified'
+          ? '已核实词条释义为空、过短或仅重复词条本身'
+          : '待核实词条释义为空或循环，待补全',
       });
     }
 
@@ -654,7 +829,6 @@ export function inspectKnowledgeStore(store, unresolvedData = null, opts = {}) {
     }
   }
 
-  // Emit Check 5 findings
   for (const [key, list] of termMap.entries()) {
     if (list.length > 1) {
       findings.push({
@@ -680,7 +854,6 @@ export function inspectKnowledgeStore(store, unresolvedData = null, opts = {}) {
     }
   }
 
-  // Check 7: hot_unresolved_meme
   const unresolvedItems = Array.isArray(unresolvedData?.items) ? unresolvedData.items : [];
   let openUnresolvedCount = 0;
   for (const item of unresolvedItems) {
@@ -737,9 +910,490 @@ export function inspectActiveSlotKnowledge(repoRoot, opts = {}) {
   return {
     ...report,
     slotId: paths.slotId,
-    knowledgePath: paths.knowledgePath,
-    unresolvedPath: paths.unresolvedPath,
+    knowledgePath: paths.relKnowledgePath,
+    unresolvedPath: paths.relUnresolvedPath,
     knowledgeExists: exists,
     schema: KNOWLEDGE_SCHEMA,
   };
+}
+
+function mergeTwoEntries(primary, secondary, nowMs) {
+  const pCirc = isMeaningEmptyOrCircular(primary.term, primary.meaning);
+  const sCirc = isMeaningEmptyOrCircular(secondary.term, secondary.meaning);
+  const pOwner = hasOwnerManualSource(primary);
+  const sOwner = hasOwnerManualSource(secondary);
+  let winner = primary;
+  let loser = secondary;
+  if ((!pOwner && sOwner) || (pOwner === sOwner && pCirc && !sCirc) || (pOwner === sOwner && pCirc === sCirc && String(secondary.meaning || '').length > String(primary.meaning || '').length)) {
+    winner = secondary;
+    loser = primary;
+  }
+  return {
+    ...winner,
+    aliases: cleanList([...(winner.aliases || []), ...(loser.aliases || [])], 12, 60)
+      .filter((a) => a.toLowerCase() !== String(winner.term || '').toLowerCase()),
+    sources: cleanList([...(winner.sources || []), ...(loser.sources || [])], 8, 240),
+    examples: cleanList([...(winner.examples || []), ...(loser.examples || [])], 4, 160),
+    hitCount: Math.max(Number(winner.hitCount) || 0, Number(loser.hitCount) || 0),
+    lastHitAt: Math.max(Number(winner.lastHitAt) || 0, Number(loser.lastHitAt) || 0),
+    updatedAt: nowMs,
+  };
+}
+
+/**
+ * Safe, deterministic auto-repair for idle patrol and UI/CLI one-click repair.
+ * Never silently deletes real user entries (only merges exact duplicates and demotes/quarantines bad entries).
+ */
+export function autoRepairSlotKnowledge(repoRoot, opts = {}) {
+  const paths = resolveSlotKnowledgePaths(repoRoot, opts);
+  const nowMs = Number(opts.nowMs) || Date.now();
+  const actor = cleanLine(opts.actor || 'idle-auto', 32);
+  const stats = {
+    quarantinedHijack: 0,
+    demotedMissingSource: 0,
+    demotedCircularMeaning: 0,
+    fixedInvalidScope: 0,
+    mergedDuplicates: 0,
+    externalVerified: 0,
+  };
+  const repairs = [];
+
+  if (!fs.existsSync(paths.knowledgePath)) {
+    return { ok: true, slotId: paths.slotId, changed: false, stats, repairs };
+  }
+  const { rawEntries, parseError } = readRawKnowledgeStore(paths.knowledgePath);
+  if (parseError) {
+    return { ok: false, error: 'knowledge_json_corrupt', slotId: paths.slotId, changed: false, stats, repairs };
+  }
+
+  let changed = false;
+  const processed = [];
+
+  for (const raw of rawEntries) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rawScope = String(raw.scope ?? 'global').trim();
+    const norm = normalizeKnowledgeEntry(raw);
+    if (!norm) continue;
+    const entry = { ...norm };
+    const origStatus = KNOWLEDGE_STATUS.includes(raw.status) ? raw.status : 'candidate';
+    entry.status = origStatus;
+
+    // 1. Check hijack payload
+    const haystack = [
+      entry.term,
+      entry.meaning,
+      entry.usage,
+      entry.avoid,
+      ...(Array.isArray(entry.aliases) ? entry.aliases : []),
+      ...(Array.isArray(entry.examples) ? entry.examples : []),
+    ].join(' ');
+    if (hasHijackPayload(haystack) && entry.status !== 'rejected') {
+      entry.status = 'rejected';
+      entry.avoid = cleanLine(`[auto-patrol:hijack] ${entry.avoid || ''}`, 240);
+      entry.updatedAt = nowMs;
+      stats.quarantinedHijack += 1;
+      changed = true;
+      repairs.push({ action: 'quarantine_hijack', entryId: entry.id, term: entry.term, detail: '疑似注入/劫持内容，已降级为 rejected 隔离' });
+    }
+
+    // 2. Check invalid scope format
+    if (!SAFE_SCOPE_RE.test(rawScope)) {
+      entry.scope = 'global';
+      if (entry.status === 'verified') {
+        entry.status = 'candidate';
+      }
+      entry.updatedAt = nowMs;
+      stats.fixedInvalidScope += 1;
+      changed = true;
+      repairs.push({ action: 'fix_invalid_scope', entryId: entry.id, term: entry.term, detail: `非法作用域「${cleanLine(rawScope, 40)}」已归一为 global 并置 candidate` });
+    }
+
+    // 3. Check verified meme missing source
+    if (entry.kind === 'meme' && entry.status === 'verified' && (!Array.isArray(entry.sources) || entry.sources.length === 0)) {
+      entry.status = 'candidate';
+      entry.updatedAt = nowMs;
+      stats.demotedMissingSource += 1;
+      changed = true;
+      repairs.push({ action: 'demote_missing_source', entryId: entry.id, term: entry.term, detail: '已核实梗词缺来源，已降级为 candidate 待补来源' });
+    }
+
+    // 4. Check empty or circular meaning on verified entry
+    if (entry.status === 'verified' && isMeaningEmptyOrCircular(entry.term, entry.meaning)) {
+      entry.status = 'candidate';
+      entry.updatedAt = nowMs;
+      stats.demotedCircularMeaning += 1;
+      changed = true;
+      recordUnresolvedMeme(paths.unresolvedPath, {
+        term: entry.term,
+        roomKey: entry.scope,
+        kind: entry.kind === 'entity' ? 'meme' : 'meme',
+        note: '原词条释义为空或循环，待补全',
+      }, { nowMs });
+      repairs.push({ action: 'demote_circular_meaning', entryId: entry.id, term: entry.term, detail: '释义为空或循环，已降级 candidate 并加入待解梗本' });
+    }
+
+    processed.push(entry);
+  }
+
+  // 5. Merge exact duplicates (same scope + kind + term.toLowerCase(), non-rejected)
+  const deduped = [];
+  const dupIdx = new Map();
+  for (const entry of processed) {
+    if (entry.status === 'rejected') {
+      deduped.push(entry);
+      continue;
+    }
+    const key = `${entry.scope}::${entry.kind}::${entry.term.toLowerCase()}`;
+    if (dupIdx.has(key)) {
+      const targetPos = dupIdx.get(key);
+      const merged = mergeTwoEntries(deduped[targetPos], entry, nowMs);
+      deduped[targetPos] = merged;
+      stats.mergedDuplicates += 1;
+      changed = true;
+      repairs.push({ action: 'merge_duplicate', entryId: merged.id, term: merged.term, detail: `已合并重复词条 ${entry.id} -> ${merged.id}` });
+    } else {
+      dupIdx.set(key, deduped.length);
+      deduped.push(entry);
+    }
+  }
+
+  if (changed) {
+    saveKnowledgeStoreAtomic(paths.knowledgePath, {
+      schema: KNOWLEDGE_SCHEMA,
+      updatedAt: nowMs,
+      entries: deduped,
+    });
+    for (const rep of repairs) {
+      appendKnowledgeAudit(paths.auditPath, {
+        at: nowMs,
+        actor,
+        action: rep.action,
+        entryId: rep.entryId,
+        term: rep.term,
+        detail: rep.detail,
+      });
+    }
+    invalidateKnowledgeCache(repoRoot, paths.slotId);
+  }
+
+  return { ok: true, slotId: paths.slotId, changed, stats, repairs };
+}
+
+/**
+ * Full async idle patrol: deterministic repair + optional external lookup for open unresolved memes
+ * + patrol report persistence.
+ */
+export async function runIdleKnowledgePatrol(repoRoot, opts = {}) {
+  const paths = resolveSlotKnowledgePaths(repoRoot, opts);
+  const nowMs = Number(opts.nowMs) || Date.now();
+  const apply = opts.apply !== false;
+  const maxLookups = Math.max(0, Math.min(8, Number(opts.maxLookups ?? 3)));
+  const lookupCooldownMs = Math.max(60_000, Number(opts.lookupCooldownMs) || DEFAULT_LOOKUP_COOLDOWN_MS);
+
+  const repair = apply
+    ? autoRepairSlotKnowledge(repoRoot, { slotId: paths.slotId, actor: 'idle-auto', nowMs })
+    : {
+      ok: true,
+      slotId: paths.slotId,
+      changed: false,
+      stats: {
+        quarantinedHijack: 0,
+        demotedMissingSource: 0,
+        demotedCircularMeaning: 0,
+        fixedInvalidScope: 0,
+        mergedDuplicates: 0,
+        externalVerified: 0,
+      },
+      repairs: [],
+    };
+
+  if (apply && typeof opts.lookupFn === 'function' && maxLookups > 0) {
+    const unresolvedData = loadUnresolvedMemes(paths.unresolvedPath);
+    const eligible = unresolvedData.items
+      .filter((it) => it && it.status === 'open' && (!it.lastLookupAt || nowMs - it.lastLookupAt >= lookupCooldownMs))
+      .sort((a, b) => (Number(b.hits) || 1) - (Number(a.hits) || 1) || (Number(b.lastSeenAt) || 0) - (Number(a.lastSeenAt) || 0))
+      .slice(0, maxLookups);
+
+    if (eligible.length > 0) {
+      let unresolvedDirty = false;
+      for (const item of eligible) {
+        item.lastLookupAt = nowMs;
+        unresolvedDirty = true;
+        try {
+          const res = await opts.lookupFn(item.term);
+          if (
+            res?.hit
+            && res.meaning
+            && !isMeaningEmptyOrCircular(item.term, res.meaning)
+            && !hasHijackPayload(res.meaning)
+          ) {
+            const sources = Array.isArray(res.sources) && res.sources.length ? res.sources : ['gengwiki'];
+            const up = upsertActiveSlotKnowledge(repoRoot, {
+              kind: 'meme',
+              scope: item.roomKey || 'global',
+              term: item.term,
+              meaning: res.meaning,
+              usage: res.usage || '',
+              examples: Array.isArray(res.example) ? res.example : (res.example ? [res.example] : []),
+              sources,
+              status: 'verified',
+              confidence: 0.9,
+            }, { slotId: paths.slotId, actor: 'idle-auto', nowMs, verifiedSourceRequired: true });
+            if (up.ok) {
+              item.status = 'resolved';
+              item.resolvedEntryId = up.entry.id;
+              item.note = '空闲巡检自动查证并核实入库';
+              repair.stats.externalVerified += 1;
+              repair.changed = true;
+              repair.repairs.push({
+                action: 'external_verified',
+                entryId: up.entry.id,
+                term: item.term,
+                detail: `外部查证入库（来源：${sources.join(', ')}）`,
+              });
+            }
+          }
+        } catch {
+          // lookup failures are transient; lastLookupAt prevents hot looping
+        }
+      }
+      if (unresolvedDirty) {
+        saveUnresolvedMemesAtomic(paths.unresolvedPath, unresolvedData);
+        invalidateKnowledgeCache(repoRoot, paths.slotId);
+      }
+    }
+  }
+
+  const report = inspectActiveSlotKnowledge(repoRoot, { slotId: paths.slotId, force: true, nowMs });
+  const prev = readPatrolState(paths.patrolReportPath);
+  const nextPatrolState = {
+    schema: PATROL_SCHEMA,
+    lastAutoRunAt: nowMs,
+    lastBrainNudgeAt: Number(prev.lastBrainNudgeAt) || 0,
+    stats: repair.stats,
+    errorCount: report.errorCount,
+    warnCount: report.warnCount,
+    openUnresolvedCount: report.summary.openUnresolvedCount,
+  };
+  try {
+    writePatrolStateAtomic(paths.patrolReportPath, nextPatrolState);
+  } catch {
+    // best effort state file
+  }
+  return { ok: true, slotId: paths.slotId, repair, report };
+}
+
+/**
+ * Generates a short idle brain self-curation nudge (<=220 chars) with cooldown.
+ * Returns '' when clean or still inside cooldown window.
+ */
+export function consumeIdleKnowledgeCurationHint(repoRoot, opts = {}) {
+  const paths = resolveSlotKnowledgePaths(repoRoot, opts);
+  const nowMs = Number(opts.nowMs) || Date.now();
+  const cooldownMs = Math.max(60_000, Number(opts.cooldownMs) || DEFAULT_NUDGE_COOLDOWN_MS);
+  const report = inspectActiveSlotKnowledge(repoRoot, { slotId: paths.slotId, nowMs });
+  const issueCount = report.errorCount + report.warnCount;
+  const openUnresolved = report.summary.openUnresolvedCount;
+  if (issueCount === 0 && openUnresolved === 0) return '';
+
+  const prev = readPatrolState(paths.patrolReportPath);
+  const lastNudge = Number(prev.lastBrainNudgeAt) || 0;
+  if (lastNudge > 0 && nowMs - lastNudge < cooldownMs) return '';
+
+  try {
+    writePatrolStateAtomic(paths.patrolReportPath, {
+      ...prev,
+      schema: PATROL_SCHEMA,
+      lastBrainNudgeAt: nowMs,
+      errorCount: report.errorCount,
+      warnCount: report.warnCount,
+      openUnresolvedCount: openUnresolved,
+    });
+  } catch {
+    // non-fatal
+  }
+
+  return `[空闲知识库自检] 当前槽位有 ${issueCount} 条巡检待处理项、${openUnresolved} 条待解梗词。空闲时可通过 qq_tool_call 调用 qq_knowledge_patrol 查看并用 qq_knowledge_curate 修正（拿不准的留给主人，勿编造来源）。`;
+}
+
+/**
+ * Guardrailed self-curation entry for the mounted entity (actor='entity') or owner (actor='owner').
+ * Enforces anti-hijack, no owner:manual spoofing, owner-entry lock, and hourly edit cap.
+ */
+export function curateSlotKnowledge(repoRoot, payload = {}, opts = {}) {
+  const paths = resolveSlotKnowledgePaths(repoRoot, opts);
+  const actor = opts.actor === 'owner' ? 'owner' : 'entity';
+  const nowMs = Number(opts.nowMs) || Date.now();
+  const maxEntityEditsPerHour = Math.max(1, Number(opts.maxEntityEditsPerHour) || DEFAULT_MAX_ENTITY_EDITS_PER_HOUR);
+  const action = cleanLine(payload.action || '', 40).toLowerCase();
+
+  if (actor === 'entity') {
+    const recentEdits = readAuditLinesRaw(paths.auditPath)
+      .filter((l) => l.actor === 'entity' && nowMs - (Number(l.at) || 0) < 3600_000)
+      .length;
+    if (recentEdits >= maxEntityEditsPerHour) {
+      return { ok: false, error: 'curation_rate_limited', slotId: paths.slotId };
+    }
+  }
+
+  const allText = [
+    payload.term,
+    payload.meaning,
+    payload.usage,
+    payload.avoid,
+    payload.note,
+    ...(Array.isArray(payload.aliases) ? payload.aliases : []),
+    ...(Array.isArray(payload.sources) ? payload.sources : []),
+  ].join(' ');
+  if (hasHijackPayload(allText)) {
+    return { ok: false, error: 'hijack_payload_blocked', slotId: paths.slotId };
+  }
+
+  if (actor === 'entity' && hasOwnerManualInList(payload.sources)) {
+    return { ok: false, error: 'cannot_spoof_owner_source', slotId: paths.slotId };
+  }
+
+  if (action === 'auto_repair') {
+    return autoRepairSlotKnowledge(repoRoot, { slotId: paths.slotId, actor, nowMs });
+  }
+
+  if (action === 'dismiss_unresolved' || action === 'annotate_unresolved') {
+    const targetId = cleanLine(payload.unresolvedId || payload.id || '', 64);
+    if (!targetId) return { ok: false, error: 'invalid_id', slotId: paths.slotId };
+    if (action === 'dismiss_unresolved') {
+      const r = dismissUnresolvedMeme(paths.unresolvedPath, targetId, { note: payload.note || '' });
+      if (!r.ok) return { ...r, slotId: paths.slotId };
+      appendKnowledgeAudit(paths.auditPath, { at: nowMs, actor, action, entryId: targetId, term: r.item.term, detail: payload.note || '忽略待解梗' });
+      invalidateKnowledgeCache(repoRoot, paths.slotId);
+      return { ok: true, slotId: paths.slotId, item: r.item };
+    }
+    const data = loadUnresolvedMemes(paths.unresolvedPath);
+    const item = data.items.find((it) => it.id === targetId);
+    if (!item) return { ok: false, error: 'unresolved_not_found', slotId: paths.slotId };
+    item.note = cleanLine(payload.note || item.note, 200);
+    item.lastSeenAt = nowMs;
+    saveUnresolvedMemesAtomic(paths.unresolvedPath, data);
+    appendKnowledgeAudit(paths.auditPath, { at: nowMs, actor, action, entryId: targetId, term: item.term, detail: item.note || '批注待解梗' });
+    invalidateKnowledgeCache(repoRoot, paths.slotId);
+    return { ok: true, slotId: paths.slotId, item };
+  }
+
+  if (action === 'resolve_unresolved') {
+    const unresolvedId = cleanLine(payload.unresolvedId || payload.id || '', 64);
+    const term = cleanLine(payload.term || '', 80);
+    const meaning = cleanLine(payload.meaning || '', 500);
+    const status = KNOWLEDGE_STATUS.includes(payload.status) ? payload.status : 'candidate';
+    const kind = normalizeKind(payload.kind || 'meme');
+    const sources = cleanList(payload.sources, 8, 240);
+    if (!unresolvedId || !term) return { ok: false, error: 'invalid_term_or_id', slotId: paths.slotId };
+    if (isMeaningEmptyOrCircular(term, meaning)) return { ok: false, error: 'circular_or_empty_meaning', slotId: paths.slotId };
+    if (kind === 'meme' && status === 'verified' && sources.length === 0) {
+      return { ok: false, error: 'verified_meme_requires_source', slotId: paths.slotId };
+    }
+    return upsertActiveSlotKnowledge(repoRoot, {
+      term,
+      kind,
+      scope: payload.scope || 'global',
+      status,
+      meaning,
+      usage: payload.usage || '',
+      avoid: payload.avoid || '',
+      aliases: cleanList(payload.aliases, 12, 60),
+      sources,
+    }, {
+      slotId: paths.slotId,
+      actor,
+      nowMs,
+      resolveUnresolvedId: unresolvedId,
+      resolveNote: payload.note || (actor === 'entity' ? '本体自检补全' : '主人核销'),
+      verifiedSourceRequired: true,
+    });
+  }
+
+  if (action === 'fix_entry') {
+    const store = fs.existsSync(paths.knowledgePath) ? loadKnowledgeStore(paths.knowledgePath) : createEmptyStore();
+    const targetId = cleanLine(payload.entryId || payload.id || '', 64);
+    const scope = SAFE_SCOPE_RE.test(String(payload.scope || '').trim()) ? String(payload.scope).trim() : '';
+    const term = cleanLine(payload.term || '', 80);
+    const idx = store.entries.findIndex((e) => (
+      (targetId && e.id === targetId)
+      || (!targetId && term && e.term.toLowerCase() === term.toLowerCase() && (!scope || e.scope === scope))
+    ));
+    if (idx < 0) return { ok: false, error: 'entry_not_found', slotId: paths.slotId };
+    const existing = store.entries[idx];
+    if (actor === 'entity' && hasOwnerManualSource(existing)) {
+      return { ok: false, error: 'owner_locked_entry', slotId: paths.slotId };
+    }
+    const nextStatus = KNOWLEDGE_STATUS.includes(payload.status) ? payload.status : existing.status;
+    const nextMeaning = payload.meaning !== undefined ? cleanLine(payload.meaning, 500) : existing.meaning;
+    const nextScope = scope || existing.scope;
+    const nextSources = payload.sources !== undefined
+      ? cleanList([...(existing.sources || []), ...(Array.isArray(payload.sources) ? payload.sources : [payload.sources])], 8, 240)
+      : existing.sources;
+    if (nextStatus !== 'rejected' && isMeaningEmptyOrCircular(existing.term, nextMeaning)) {
+      return { ok: false, error: 'circular_or_empty_meaning', slotId: paths.slotId };
+    }
+    if (existing.kind === 'meme' && nextStatus === 'verified' && (!Array.isArray(nextSources) || nextSources.length === 0)) {
+      return { ok: false, error: 'verified_meme_requires_source', slotId: paths.slotId };
+    }
+    const updated = {
+      ...existing,
+      scope: nextScope,
+      status: nextStatus,
+      meaning: nextMeaning,
+      usage: payload.usage !== undefined ? cleanLine(payload.usage, 400) : existing.usage,
+      avoid: payload.avoid !== undefined ? cleanLine(payload.avoid, 240) : existing.avoid,
+      aliases: payload.aliases !== undefined ? cleanList(payload.aliases, 12, 60) : existing.aliases,
+      sources: nextSources,
+      updatedAt: nowMs,
+    };
+    store.entries[idx] = updated;
+    store.updatedAt = nowMs;
+    saveKnowledgeStoreAtomic(paths.knowledgePath, store);
+    appendKnowledgeAudit(paths.auditPath, {
+      at: nowMs,
+      actor,
+      action: 'fix_entry',
+      entryId: updated.id,
+      term: updated.term,
+      detail: payload.note || `status=${updated.status} scope=${updated.scope}`,
+    });
+    invalidateKnowledgeCache(repoRoot, paths.slotId);
+    return { ok: true, slotId: paths.slotId, entry: updated };
+  }
+
+  if (action === 'merge_duplicate') {
+    const targetEntryId = cleanLine(payload.targetEntryId || '', 64);
+    const sourceEntryId = cleanLine(payload.sourceEntryId || '', 64);
+    if (!targetEntryId || !sourceEntryId || targetEntryId === sourceEntryId) {
+      return { ok: false, error: 'invalid_merge_ids', slotId: paths.slotId };
+    }
+    const store = fs.existsSync(paths.knowledgePath) ? loadKnowledgeStore(paths.knowledgePath) : createEmptyStore();
+    const tIdx = store.entries.findIndex((e) => e.id === targetEntryId);
+    const sIdx = store.entries.findIndex((e) => e.id === sourceEntryId);
+    if (tIdx < 0 || sIdx < 0) return { ok: false, error: 'entry_not_found', slotId: paths.slotId };
+    const target = store.entries[tIdx];
+    const source = store.entries[sIdx];
+    if (target.scope !== source.scope) return { ok: false, error: 'scope_mismatch', slotId: paths.slotId };
+    if (actor === 'entity' && hasOwnerManualSource(source)) {
+      return { ok: false, error: 'owner_locked_entry', slotId: paths.slotId };
+    }
+    const merged = mergeTwoEntries(target, source, nowMs);
+    store.entries[tIdx] = merged;
+    store.entries.splice(sIdx, 1);
+    store.updatedAt = nowMs;
+    saveKnowledgeStoreAtomic(paths.knowledgePath, store);
+    appendKnowledgeAudit(paths.auditPath, {
+      at: nowMs,
+      actor,
+      action: 'merge_duplicate',
+      entryId: merged.id,
+      term: merged.term,
+      detail: payload.note || `合并 ${sourceEntryId} -> ${targetEntryId}`,
+    });
+    invalidateKnowledgeCache(repoRoot, paths.slotId);
+    return { ok: true, slotId: paths.slotId, entry: merged, removedId: sourceEntryId };
+  }
+
+  return { ok: false, error: `unknown_curate_action:${action || 'empty'}`, slotId: paths.slotId };
 }

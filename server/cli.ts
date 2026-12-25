@@ -72,7 +72,7 @@ const COMMAND_USAGE = [
   'tarsctl verify --full [--changed|--scope ...] [--json]',
   'tarsctl ui <subcmd> [--json]    # 依赖 cli-ui.ts（W234-E），仅分支内动态 import',
   'tarsctl patch <subcmd> [--json] # 依赖 cli-patch.ts（W234-E），仅分支内动态 import',
-  'tarsctl kb <check|search <query>|unresolved> [--slot <id>] [--json]',
+  'tarsctl kb <check|repair|audit|search <query>|unresolved> [--slot <id>] [--json]',
   '--base-url <url> 覆盖 console 默认地址 127.0.0.1:3210（也可用环境变量 TARS_BASE_URL）',
 ];
 
@@ -731,6 +731,15 @@ export async function dispatchTarsCli(
     if (sub === 'check') {
       const report = kbMod.inspectActiveSlotKnowledge(rootDir, kbOpts);
       return { ok: report.ok, rc: report.ok ? 0 : 1, command: 'kb:check', report };
+    }
+    if (sub === 'repair') {
+      const repair = kbMod.autoRepairSlotKnowledge(rootDir, { ...kbOpts, actor: 'cli-repair' });
+      const report = kbMod.inspectActiveSlotKnowledge(rootDir, kbOpts);
+      return { ok: report.ok && repair.ok !== false, rc: (report.ok && repair.ok !== false) ? 0 : 1, command: 'kb:repair', repair, report };
+    }
+    if (sub === 'audit') {
+      const items = kbMod.readRecentKnowledgeAudit(rootDir, { ...kbOpts, limit: 30 });
+      return { ok: true, rc: 0, command: 'kb:audit', total: items.length, items };
     }
     if (sub === 'search') {
       const qParts: string[] = [];

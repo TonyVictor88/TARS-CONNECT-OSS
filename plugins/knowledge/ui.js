@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 'use strict';
 
-import { postWithWriteGate } from '../_shared/write-client.js';
+import { postWithWriteGate, createInlineConfirm } from '../_shared/write-client.js';
 
 /**
  * knowledge · 槽位隔离的知识库与本地梗理解闭环
@@ -24,6 +24,16 @@ const UNRESOLVED_STATUS_LABEL = {
   open: '待解',
   resolved: '已补全',
   dismissed: '已忽略',
+};
+
+const ACTOR_LABEL = {
+  'idle-auto': '空闲自愈',
+  entity: '本体纠错',
+  owner: '主人',
+  'cli-repair': 'CLI 纠错',
+  'boot-migrate': '启动迁入',
+  'bridge-api': '桥接口',
+  system: '系统',
 };
 
 const RULE_LABEL = {
@@ -292,7 +302,84 @@ function renderEntriesList(st) {
       card.appendChild(subEl);
     }
 
+    const rowBtns = ui.el('div', 'kb-entry-actions');
+    rowBtns.style.display = 'flex';
+    rowBtns.style.flexWrap = 'wrap';
+    rowBtns.style.gap = '6px';
+    rowBtns.style.marginTop = '4px';
+
+    const editBtn = styleBtn(ui.el('button', 'tool-btn', '装入编辑'), false);
+    editBtn.type = 'button';
+    editBtn.addEventListener('click', () => {
+      st.resolveUnresolvedId = '';
+      st.termInput.value = e.term || '';
+      st.kindSelect.value = e.kind || 'meme';
+      st.scopeInput.value = e.scope || 'global';
+      st.statusSelect.value = e.status || 'candidate';
+      st.meaningInput.value = e.meaning || '';
+      st.aliasesInput.value = Array.isArray(e.aliases) ? e.aliases.join(', ') : '';
+      st.sourceInput.value = Array.isArray(e.sources) && e.sources.length ? e.sources.join(', ') : 'owner:manual';
+      st.usageInput.value = e.usage || '';
+      setStatusText(st.formStatusEl, `已装入「${e.term}」，修改后点击保存到知识库。`, false);
+      st.termInput.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    });
+
+    const delBtn = styleBtn(ui.el('button', 'tool-btn', '删除'), false);
+    delBtn.type = 'button';
+    const confirmDel = createInlineConfirm(delBtn, { confirmText: '再点确认删除', ttlMs: 3500 });
+    confirmDel.onClick(async () => {
+      const res = await postWithWriteGate(st.ctx, {
+        pluginId: 'knowledge',
+        family: 'knowledge',
+        action: 'knowledge',
+        url: '/api/knowledge/delete',
+        body: { slotId: st.slotId, id: e.id },
+        buttonEl: delBtn,
+        lockKey: `knowledge:delete:${e.id}`,
+        busyText: '删除中…',
+      });
+      if (!res.ok) {
+        setStatusText(st.syncStatusEl, '删除失败：' + String(res.error || '操作失败'), true);
+        return;
+      }
+      const data = res.data || {};
+      if (data.snapshot) applySnapshot(st, data.snapshot);
+      setStatusText(st.syncStatusEl, `已删除「${e.term}」。`, false);
+    });
+
+    rowBtns.appendChild(editBtn);
+    rowBtns.appendChild(delBtn);
+    card.appendChild(rowBtns);
+
     listHost.appendChild(card);
+  }
+}
+
+function renderAuditList(st) {
+  const { ui, auditHost, recentAudit } = st;
+  if (!auditHost) return;
+  auditHost.textContent = '';
+  const list = Array.isArray(recentAudit) ? recentAudit : [];
+  if (list.length === 0) {
+    const empty = ui.el('div', 'kb-audit-empty', '暂无自动纠错或变更记录。');
+    empty.style.fontSize = '12px';
+    empty.style.color = 'var(--fg-2)';
+    auditHost.appendChild(empty);
+    return;
+  }
+  for (const row of list.slice(0, 15)) {
+    const el = ui.el('div', 'kb-audit-row');
+    el.style.padding = '6px 10px';
+    el.style.border = '1px solid var(--line)';
+    el.style.background = 'var(--bg)';
+    el.style.fontSize = '11.5px';
+    el.style.color = 'var(--fg-2)';
+    const actor = ACTOR_LABEL[row.actor] || row.actor || '系统';
+    const parts = [formatDateTime(row.at), actor, row.action || 'event'];
+    if (row.term) parts.push(`「${row.term}」`);
+    if (row.detail) parts.push(row.detail);
+    el.textContent = parts.join(' · ');
+    auditHost.appendChild(el);
   }
 }
 
@@ -338,6 +425,7 @@ function applySnapshot(st, snap) {
   st.slotId = snap.slotId || '';
   st.entries = Array.isArray(snap.entries) ? snap.entries : [];
   st.unresolvedItems = Array.isArray(snap.unresolved) ? snap.unresolved : [];
+  st.recentAudit = Array.isArray(snap.recentAudit) ? snap.recentAudit : [];
   const c = snap.counts || {};
   st.slotMetaEl.textContent = `当前槽位：${st.slotId || '—'} · 词库路径：${snap.knowledgePath || '—'} · 待解路径：${snap.unresolvedPath || '—'}`;
   st.mTotal.val.textContent = String(c.total ?? 0);
@@ -355,6 +443,7 @@ function applySnapshot(st, snap) {
   }
   renderUnresolvedList(st);
   renderEntriesList(st);
+  renderAuditList(st);
 }
 
 function uiElCode(ui, text) {
@@ -511,10 +600,13 @@ function buildKnowledgeView(root, initial, ui, ctx) {
   b3Btns.style.gap = '8px';
   const checkBtn = styleBtn(ui.el('button', 'tool-btn', '运行巡检查错'), true);
   checkBtn.type = 'button';
-  st.checkStatusEl = ui.el('span', 'kb-status', '覆盖 7 项确定性规则，供 UI 与外部 Agent 共享。');
+  const repairBtn = styleBtn(ui.el('button', 'tool-btn', '一键自动纠错'), false);
+  repairBtn.type = 'button';
+  st.checkStatusEl = ui.el('span', 'kb-status', '覆盖 7 项确定性规则，供 UI、空闲巡检与外部 Agent 共享。');
   st.checkStatusEl.style.fontSize = '12px';
   st.checkStatusEl.style.color = 'var(--fg-2)';
   b3Btns.appendChild(checkBtn);
+  b3Btns.appendChild(repairBtn);
   b3Btns.appendChild(st.checkStatusEl);
   b3.appendChild(b3Btns);
 
@@ -523,6 +615,16 @@ function buildKnowledgeView(root, initial, ui, ctx) {
   st.checkHost.style.flexDirection = 'column';
   st.checkHost.style.gap = '6px';
   b3.appendChild(st.checkHost);
+
+  const auditLabel = ui.el('div', 'kb-audit-label', '最近巡检与自愈记录（knowledge-audit.jsonl）：');
+  auditLabel.style.fontSize = '12px';
+  auditLabel.style.color = 'var(--fg-2)';
+  b3.appendChild(auditLabel);
+  st.auditHost = ui.el('div', 'kb-audit-host');
+  st.auditHost.style.display = 'flex';
+  st.auditHost.style.flexDirection = 'column';
+  st.auditHost.style.gap = '4px';
+  b3.appendChild(st.auditHost);
 
   const cliLabel = ui.el('div', 'kb-cli-label', '外部 Agent 巡检命令（只读 JSON 输出，错误时退出码为 1）：');
   cliLabel.style.fontSize = '12px';
@@ -672,6 +774,36 @@ function buildKnowledgeView(root, initial, ui, ctx) {
     } finally {
       checkBtn.disabled = false;
     }
+  });
+
+  repairBtn.addEventListener('click', async () => {
+    setStatusText(st.checkStatusEl, '正在执行安全自动纠错…', false);
+    const res = await postWithWriteGate(st.ctx, {
+      pluginId: 'knowledge',
+      family: 'knowledge',
+      action: 'knowledge',
+      url: '/api/knowledge/repair',
+      body: { slotId: st.slotId },
+      buttonEl: repairBtn,
+      lockKey: 'knowledge:repair',
+      busyText: '纠错中…',
+    });
+    if (!res.ok) {
+      setStatusText(st.checkStatusEl, '自动纠错失败：' + String(res.error || '操作失败'), true);
+      return;
+    }
+    const data = res.data || {};
+    if (data.snapshot) applySnapshot(st, data.snapshot);
+    if (data.report) renderCheckReport(st, data.report);
+    const s = (data.repair && data.repair.stats) || {};
+    const totalFixed = (s.quarantinedHijack || 0) + (s.demotedMissingSource || 0) + (s.demotedCircularMeaning || 0) + (s.fixedInvalidScope || 0) + (s.mergedDuplicates || 0);
+    setStatusText(
+      st.checkStatusEl,
+      totalFixed > 0
+        ? `自动纠错完成：修正 ${totalFixed} 项（隔离 ${s.quarantinedHijack || 0} / 降级缺源 ${s.demotedMissingSource || 0} / 降级循环 ${s.demotedCircularMeaning || 0} / 修作用域 ${s.fixedInvalidScope || 0} / 合并重复 ${s.mergedDuplicates || 0}）。`
+        : '无需修复：未发现可自动处理的确定性异常。',
+      false,
+    );
   });
 
   searchBtn.addEventListener('click', async () => {

@@ -10,12 +10,15 @@ import { fileURLToPath } from 'node:url';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
 import { isValidSlotId, loadEntityPack } from '../../qq-bridge/src/entity-pack.mjs';
 import {
+  autoRepairSlotKnowledge,
+  deleteActiveSlotKnowledgeEntry,
   dismissUnresolvedMeme,
   importLegacyKnowledgeToSlot,
   inspectActiveSlotKnowledge,
   invalidateKnowledgeCache,
   loadSlotKnowledgeSnapshot,
   logUnresolvedMemeForActiveSlot,
+  readRecentKnowledgeAudit,
   resolveSlotKnowledgePaths,
   resolveUnresolvedMeme,
   searchActiveSlotKnowledge,
@@ -82,8 +85,10 @@ export function buildKnowledgeSnapshot(repoRoot = REPO_ROOT, opts: {
     },
     entries: search.hits.map((h) => h.entry),
     unresolved: unresolvedItems.slice(0, 80),
+    recentAudit: readRecentKnowledgeAudit(repoRoot, { slotId, limit: 15 }),
     cliHints: [
       `node server/cli.ts kb check --slot ${slotId} --json`,
+      `node server/cli.ts kb repair --slot ${slotId} --json`,
       `node server/cli.ts kb search "关键词" --slot ${slotId} --json`,
       `node server/cli.ts kb unresolved --slot ${slotId} --json`,
     ],
@@ -214,5 +219,55 @@ export default {
         },
       });
     }, { readOnly: false, delegateTokenGate: true, timeoutMs: 12000 });
+
+    ctx.addRoute('POST', '/api/knowledge/repair', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'knowledge',
+        tokenFamily: 'knowledge',
+        badJsonError: 'bad_request',
+        handler: async ({ body }) => {
+          const requestedSlot = typeof body.slotId === 'string' && body.slotId.trim()
+            ? body.slotId.trim()
+            : loadEntityPack(REPO_ROOT).slotId;
+          if (!isValidSlotId(requestedSlot)) {
+            ctx.json(res, 400, { ok: false, error: 'invalid_slot_id' });
+            return;
+          }
+          const repair = autoRepairSlotKnowledge(REPO_ROOT, { slotId: requestedSlot, actor: 'owner' });
+          const report = inspectActiveSlotKnowledge(REPO_ROOT, { slotId: requestedSlot, force: true });
+          ctx.json(res, 200, {
+            ok: repair.ok !== false,
+            slotId: requestedSlot,
+            repair,
+            report,
+            snapshot: buildKnowledgeSnapshot(REPO_ROOT, { slotId: requestedSlot }),
+          });
+        },
+      });
+    }, { readOnly: false, delegateTokenGate: true, timeoutMs: 12000 });
+
+    ctx.addRoute('POST', '/api/knowledge/delete', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'knowledge',
+        tokenFamily: 'knowledge',
+        badJsonError: 'bad_request',
+        handler: async ({ body }) => {
+          const requestedSlot = typeof body.slotId === 'string' && body.slotId.trim()
+            ? body.slotId.trim()
+            : loadEntityPack(REPO_ROOT).slotId;
+          if (!isValidSlotId(requestedSlot)) {
+            ctx.json(res, 400, { ok: false, error: 'invalid_slot_id' });
+            return;
+          }
+          const entryId = typeof body.id === 'string' ? body.id.trim() : '';
+          const del = deleteActiveSlotKnowledgeEntry(REPO_ROOT, entryId, { slotId: requestedSlot, actor: 'owner' });
+          if (!del.ok) {
+            ctx.json(res, del.error === 'entry_not_found' ? 404 : 400, del);
+            return;
+          }
+          ctx.json(res, 200, { ...del, snapshot: buildKnowledgeSnapshot(REPO_ROOT, { slotId: requestedSlot }) });
+        },
+      });
+    }, { readOnly: false, delegateTokenGate: true, timeoutMs: 8000 });
   },
 };

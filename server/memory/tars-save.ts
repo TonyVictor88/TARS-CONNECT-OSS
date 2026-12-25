@@ -96,6 +96,7 @@ const OPTIONAL_ENTITY_FILES: readonly string[] = [
   'entity-audit.jsonl',
   'knowledge.json',
   'unresolved-memes.json',
+  'knowledge-audit.jsonl',
 ];
 
 function sha256(bytes: string | Buffer): string {

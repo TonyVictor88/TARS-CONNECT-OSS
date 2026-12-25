@@ -149,7 +149,7 @@ function createTtsHeaderBar(ui, ctx, onProbe) {
   } else {
     const startBtn = pseudoButton(ui, '启动', 'opt-btn is-primary', () => {
       void postWithWriteGate(ctx, {
-        pluginId: 'tts', family: 'service', action: 'start', url: '/api/tts/start',
+        pluginId: 'tts', family: 'service', action: 'tts-start', url: '/api/tts/start',
         body: {}, buttonEl: startBtn, lockKey: 'tts:service', timeoutMs: 210_000,
       }).then((res) => {
         label.textContent = res.ok ? 'TTS :9881 · 已触发启动' : `TTS :9881 · ${res.error || '启动失败'}`;
@@ -160,7 +160,7 @@ function createTtsHeaderBar(ui, ctx, onProbe) {
     const confirmStop = createInlineConfirm(stopBtn, { confirmText: '再点确认停止', ttlMs: 3000 });
     confirmStop.onClick(async () => {
       const res = await postWithWriteGate(ctx, {
-        pluginId: 'tts', family: 'service', action: 'stop', url: '/api/tts/stop',
+        pluginId: 'tts', family: 'service', action: 'tts-stop', url: '/api/tts/stop',
         body: {}, buttonEl: stopBtn, lockKey: 'tts:service', timeoutMs: 35_000,
       });
       label.textContent = res.ok ? 'TTS :9881 · 已停止' : `TTS :9881 · ${res.error || '停止失败'}`;
@@ -170,7 +170,7 @@ function createTtsHeaderBar(ui, ctx, onProbe) {
     const confirmRestart = createInlineConfirm(restartBtn, { confirmText: '再点确认重启', ttlMs: 3000 });
     confirmRestart.onClick(async () => {
       const res = await postWithWriteGate(ctx, {
-        pluginId: 'tts', family: 'service', action: 'restart', url: '/api/tts/restart',
+        pluginId: 'tts', family: 'service', action: 'tts-restart', url: '/api/tts/restart',
         body: {}, buttonEl: restartBtn, lockKey: 'tts:service', timeoutMs: 210_000,
       });
       label.textContent = res.ok ? 'TTS :9881 · 已触发重启' : `TTS :9881 · ${res.error || '重启失败'}`;
@@ -1127,8 +1127,8 @@ async function runServiceAction(ctx, st, action) {
   try {
     const res = await postWithWriteGate(ctx, {
       pluginId: PLUGIN_ID,
-      family: 'tts',
-      action: 'tts',
+      family: 'service',
+      action: 'tts-' + action,
       url: '/api/tts/' + action,
       body: {},
       buttonEl: st.svcButtons[action],

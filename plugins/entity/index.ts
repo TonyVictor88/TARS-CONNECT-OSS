@@ -24,6 +24,7 @@ import {
 import { auditAndCleanSelfMemory } from '../../qq-bridge/src/self-memory-store.mjs';
 import { auditAndCleanSlangEntries } from '../../qq-bridge/src/slang-learner.js';
 import { describeCognitiveArchitecture } from '../../qq-bridge/src/cognitive-layers.mjs';
+import { inspectActiveSlotKnowledge } from '../../qq-bridge/src/knowledge-inspector.mjs';
 import { TarsSaveBus } from '../../server/memory/tars-save.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -114,6 +115,31 @@ export function runEntityHealthCheck(repoRoot = REPO_ROOT) {
     slangSuspicious = [];
   }
 
+  let knowledgeInfo: {
+    exists: boolean;
+    total: number;
+    errorCount: number;
+    warnCount: number;
+    findings: Array<{ rule: string; severity: string; term: string; detail: string }>;
+  } = { exists: false, total: 0, errorCount: 0, warnCount: 0, findings: [] };
+  try {
+    const kbReport = inspectActiveSlotKnowledge(repoRoot, { slotId: active.slotId, force: true });
+    knowledgeInfo = {
+      exists: Boolean(kbReport?.knowledgeExists),
+      total: Number(kbReport?.summary?.totalEntries || 0),
+      errorCount: Number(kbReport?.errorCount || 0),
+      warnCount: Number(kbReport?.warnCount || 0),
+      findings: (Array.isArray(kbReport?.findings) ? kbReport.findings : []).slice(0, 20).map((f) => ({
+        rule: String(f?.rule || ''),
+        severity: String(f?.severity || 'warn'),
+        term: String(f?.term || ''),
+        detail: String(f?.detail || '').slice(0, 120),
+      })),
+    };
+  } catch {
+    knowledgeInfo = { exists: false, total: 0, errorCount: 0, warnCount: 0, findings: [] };
+  }
+
   return {
     ok: true,
     checkedAt: Date.now(),
@@ -140,7 +166,8 @@ export function runEntityHealthCheck(repoRoot = REPO_ROOT) {
       suspiciousCount: slangSuspicious.length,
       suspicious: slangSuspicious,
     },
-    totalFlags: selfMemSuspicious.length + slangSuspicious.length,
+    knowledge: knowledgeInfo,
+    totalFlags: selfMemSuspicious.length + slangSuspicious.length + knowledgeInfo.errorCount,
   };
 }
 

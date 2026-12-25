@@ -61,7 +61,14 @@ import { cropImage as studioCrop, zoomImage as studioZoom, editImage as studioEd
 // MCP 侧只做工具接线，权限闸由 qq-tool-restrict 与桥端负责，handler 内不另做权限判断。
 import { querySelfMemories, upsertSelfMemory, removeSelfMemory } from './self-memory-store.mjs';
 import { loadEntityPack, applyEntitySelfUpdate, getEntityDriftStatus } from './entity-pack.mjs';
-import { logUnresolvedMemeForActiveSlot, searchActiveSlotKnowledge } from './knowledge-inspector.mjs';
+import {
+  logUnresolvedMemeForActiveSlot,
+  searchActiveSlotKnowledge,
+  inspectActiveSlotKnowledge,
+  curateSlotKnowledge,
+  readRecentKnowledgeAudit,
+  loadSlotKnowledgeSnapshot,
+} from './knowledge-inspector.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -1423,6 +1430,11 @@ const CATALOG_SUMMARIES = {
   qq_slang_pending: '查已研究出释义但未人工确认的黑话候选（只读，仅主脑）',
   qq_tag_image: '用本地 WD 图签器识别消息图片里的二次元/梗图角色与作品（支持冷启等待）',
   qq_slang_submit: '把陌生词提交给管理员筛选',
+  qq_entity_read: '读取当前挂载实体包的身份配置、自改策略与漂移状态（只读）',
+  qq_entity_self_update: '受控补充实体包可变字段（需主人私聊或 console 会话 key+token，过漂移闸）',
+  qq_knowledge_log_unresolved: '把看不懂的梗词或梗图记入当前槽位待解梗本，并查本地近似词条',
+  qq_knowledge_patrol: '巡检当前槽位知识库（7 项规则 + 待解梗本 + 最近自动纠错记录，只读）',
+  qq_knowledge_curate: '空闲时受控纠错知识库（修循环释义/合并重复/核销或批注待解梗，需主人私聊或 console key+token）',
   // 表情 / 图片 / 语音
   qq_list_stickers: '列自己收藏的表情包（可按备注搜）',
   qq_get_sticker_image: '看某个收藏表情长什么样',
@@ -3120,10 +3132,22 @@ server.tool(
   }
 );
 
+async function verifyOwnerMcpCaller(key, token) {
+  const session = await verifySkillSession(key, token);
+  if (!session.ok) return session;
+  const actor = skillActorForKey(session.key);
+  if (!actor.actorKey && !actor.senderUserId) {
+    return { ok: false, error: 'owner_session_required' };
+  }
+  return { ok: true, key: session.key, via: session.via, actor };
+}
+
 server.tool(
   'qq_entity_self_update',
-  '受控补充或更新当前挂载实体包中的可变信息（仅限 personaSummary / addNicknames / addCustomDates / evolvingNotes）。displayName、ownerLabel、必回关键词与主人置顶纪念日（pinnedByOwner）已锁定不可改；越狱/出戏表述会被拦截，大幅变动或超预算会自动进入主人待审批队列。',
+  '受控补充或更新当前挂载实体包中的可变信息（仅限 personaSummary / addNicknames / addCustomDates / evolvingNotes）。须传主人私聊或 console:owner 会话的 key 与本轮 token；displayName、ownerLabel、必回关键词与主人置顶纪念日（pinnedByOwner）已锁定不可改；越狱/出戏表述会被拦截，大幅变动或超预算会自动进入主人待审批队列。',
   {
+    key: z.string().min(1).describe('当前会话 key（仅限 private:<主人QQ> 或 console:owner）'),
+    token: z.string().min(1).describe('本轮【会话令牌】'),
     personaSummary: z.string().max(240).optional().describe('可选：更新后的一句话性格摘要'),
     addNicknames: z.array(z.string().max(24)).max(10).optional().describe('可选：追加的昵称/别名'),
     addCustomDates: z.array(z.object({
@@ -3134,8 +3158,15 @@ server.tool(
     evolvingNotes: z.array(z.string().max(80)).max(8).optional().describe('可选：演进笔记（最多 8 条）'),
     note: z.string().max(160).optional().describe('可选：本次补充的原因说明'),
   },
-  async ({ personaSummary, addNicknames, addCustomDates, evolvingNotes, note }) => {
+  async ({ key, token, personaSummary, addNicknames, addCustomDates, evolvingNotes, note }) => {
     try {
+      const auth = await verifyOwnerMcpCaller(key, token);
+      if (!auth.ok) {
+        return {
+          content: [{ type: 'text', text: serializeModelData({ ok: false, error: auth.error, hint: '仅限主人私聊或 console:owner 回合带有效会话令牌调用。' }) }],
+          isError: true,
+        };
+      }
       const repoRoot = path.resolve(ROOT, '..');
       const patch = {};
       if (typeof personaSummary === 'string') patch.personaSummary = personaSummary;
@@ -3180,6 +3211,84 @@ server.tool(
       };
     } catch (error) {
       return { content: [{ type: 'text', text: `待解梗本记录失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_knowledge_patrol',
+  '只读巡检当前挂载实体槽位的知识库（7 项确定性规则 + 待解梗本 + 待核实候选 + 最近自动纠错记录），适合在空闲时自查错漏。',
+  {
+    query: z.string().max(80).optional().describe('可选：顺手按关键词筛选词条'),
+    includeAudit: z.boolean().optional().describe('是否返回最近自动纠错记录（默认 true）'),
+  },
+  async ({ query, includeAudit }) => {
+    try {
+      const repoRoot = path.resolve(ROOT, '..');
+      const report = inspectActiveSlotKnowledge(repoRoot, { force: true });
+      const snap = loadSlotKnowledgeSnapshot(repoRoot, { force: true });
+      const openUnresolved = (snap.unresolved?.items || []).filter((it) => it && it.status === 'open').slice(0, 30);
+      const candidates = (snap.store?.entries || []).filter((e) => e && e.status === 'candidate').slice(0, 30);
+      const recentAudit = includeAudit === false ? [] : readRecentKnowledgeAudit(repoRoot, { limit: 15 });
+      const searchHits = query
+        ? searchActiveSlotKnowledge(repoRoot, { query, includeAllStatuses: true, limit: 15 }).hits.map((h) => h.entry)
+        : [];
+      return {
+        content: [{
+          type: 'text',
+          text: serializeModelData({
+            ok: true,
+            slotId: report.slotId,
+            report,
+            openUnresolved,
+            candidates,
+            recentAudit,
+            ...(query ? { searchHits } : {}),
+          }),
+        }],
+      };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `知识库巡检失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_knowledge_curate',
+  '空闲时受控纠错当前槽位知识库（auto_repair / fix_entry / resolve_unresolved / dismiss_unresolved / annotate_unresolved / merge_duplicate）。须传主人私聊或 console:owner 的 key + token；不可伪造 owner:manual 来源、不可篡改主人锁定词条，受每小时 10 次预算与防注入拦截保护。',
+  {
+    key: z.string().min(1).describe('当前会话 key（仅限 private:<主人QQ> 或 console:owner）'),
+    token: z.string().min(1).describe('本轮【会话令牌】'),
+    action: z.enum(['auto_repair', 'fix_entry', 'resolve_unresolved', 'dismiss_unresolved', 'annotate_unresolved', 'merge_duplicate']),
+    entryId: z.string().max(64).optional(),
+    targetEntryId: z.string().max(64).optional(),
+    sourceEntryId: z.string().max(64).optional(),
+    unresolvedId: z.string().max(64).optional(),
+    term: z.string().max(80).optional(),
+    scope: z.string().max(64).optional(),
+    kind: z.enum(['meme', 'entity', 'topic']).optional(),
+    status: z.enum(['verified', 'candidate', 'rejected']).optional(),
+    meaning: z.string().max(500).optional(),
+    usage: z.string().max(400).optional(),
+    avoid: z.string().max(240).optional(),
+    aliases: z.array(z.string().max(60)).max(12).optional(),
+    sources: z.array(z.string().max(240)).max(8).optional(),
+    note: z.string().max(200).optional(),
+  },
+  async ({ key, token, ...payload }) => {
+    try {
+      const auth = await verifyOwnerMcpCaller(key, token);
+      if (!auth.ok) {
+        return {
+          content: [{ type: 'text', text: serializeModelData({ ok: false, error: auth.error, hint: '仅限主人私聊或 console:owner 回合带有效会话令牌调用。' }) }],
+          isError: true,
+        };
+      }
+      const repoRoot = path.resolve(ROOT, '..');
+      const res = curateSlotKnowledge(repoRoot, payload, { actor: 'entity' });
+      return { content: [{ type: 'text', text: serializeModelData(res) }], isError: !res.ok };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `知识库纠错失败：${error?.message ?? error}` }], isError: true };
     }
   }
 );

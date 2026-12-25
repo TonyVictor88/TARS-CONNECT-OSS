@@ -103,6 +103,20 @@ function normalizeYear(rawYear) {
   return n;
 }
 
+const DAYS_IN_MONTH = Object.freeze([0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]);
+
+function isValidCalendarDate(mmdd, year) {
+  if (!MMDD_RE.test(mmdd)) return false;
+  const month = Number(mmdd.slice(0, 2));
+  const day = Number(mmdd.slice(3, 5));
+  if (month < 1 || month > 12 || day < 1 || day > DAYS_IN_MONTH[month]) return false;
+  if (month === 2 && day === 29 && year !== null) {
+    const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    if (!isLeap) return false;
+  }
+  return true;
+}
+
 function cleanCustomDates(raw, maxItems = 32) {
   if (!Array.isArray(raw)) return [];
   const out = [];
@@ -111,8 +125,8 @@ function cleanCustomDates(raw, maxItems = 32) {
     if (!item || typeof item !== 'object') continue;
     const mmdd = cleanLine(item.mmdd, 5);
     const label = cleanLine(item.label, 24);
-    if (!MMDD_RE.test(mmdd) || !label) continue;
     const year = normalizeYear(item.year);
+    if (!label || !isValidCalendarDate(mmdd, year)) continue;
     const key = `${mmdd}:${label}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -869,7 +883,45 @@ export function resolvePendingEntityProposal(repoRoot, slotId, proposalId, decis
   const now = Date.now();
   if (decision === 'approve') {
     const before = normalizeEntityConfig(readJsonSafe(paths.entityFile));
-    const nextCfg = normalizeEntityConfig(proposal.candidate);
+    const cand = normalizeEntityConfig(proposal.candidate);
+    const allowedSet = new Set(ALLOWED_SELF_EDIT_FIELDS);
+    const requestedFields = Array.isArray(proposal.changedFields) && proposal.changedFields.length > 0
+      ? proposal.changedFields.filter((f) => allowedSet.has(f))
+      : [...ALLOWED_SELF_EDIT_FIELDS];
+    const fieldsToApply = new Set(requestedFields);
+
+    // Safe merge: keep all owner-locked fields strictly from `before` so approving an
+    // older pending proposal never clobbers newer owner edits or pinned dates.
+    const merged = {
+      ...before,
+      displayName: before.displayName,
+      ownerLabel: before.ownerLabel,
+      mustReplyKeywords: [...before.mustReplyKeywords],
+      recommendedKeywords: [...before.recommendedKeywords],
+      selfEditPolicy: { ...before.selfEditPolicy },
+    };
+    if (fieldsToApply.has('personaSummary')) {
+      merged.personaSummary = cand.personaSummary;
+    }
+    if (fieldsToApply.has('nicknames')) {
+      merged.nicknames = [...before.nicknames, ...cand.nicknames];
+    }
+    if (fieldsToApply.has('evolvingNotes')) {
+      merged.evolvingNotes = cand.evolvingNotes;
+    }
+    if (fieldsToApply.has('customDates')) {
+      const preserved = before.customDates.filter((d) => d && d.pinnedByOwner === true);
+      const seen = new Set(preserved.map((d) => `${d.mmdd}:${d.label}`));
+      const extra = [];
+      for (const d of cand.customDates) {
+        const k = `${d.mmdd}:${d.label}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        extra.push({ ...d, pinnedByOwner: false });
+      }
+      merged.customDates = [...preserved, ...extra];
+    }
+    const nextCfg = normalizeEntityConfig(merged);
     writeJsonAtomic(paths.entityFile, { ...nextCfg, updatedAt: now });
     writeJsonAtomic(paths.baselineFile, { at: now, actor: 'owner', config: nextCfg });
     appendAuditEntry(paths.auditFile, {

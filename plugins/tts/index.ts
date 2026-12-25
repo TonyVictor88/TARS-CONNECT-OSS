@@ -1220,7 +1220,7 @@ export default {
     const serviceHandler = async (req: IncomingMessage, res: ServerResponse) => {
       await handleWrite(req, res, {
         pluginId: 'tts',
-        tokenFamily: 'tts',
+        tokenFamily: 'service',
         allowedActions: ['start', 'stop', 'restart'],
         actionFrom: 'pathTail',
         handler: async ({ action }) => {

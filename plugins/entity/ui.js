@@ -413,13 +413,16 @@ function renderHealthResult(st, res) {
   const selfCount = Number(res.selfMemory && res.selfMemory.total || 0);
   const slangCount = Number(res.slang && res.slang.total || 0);
   const slangNotes = Number(res.slang && res.slang.noteCount || 0);
+  const kbTotal = Number(res.knowledge && res.knowledge.total || 0);
+  const kbErr = Number(res.knowledge && res.knowledge.errorCount || 0);
+  const kbWarn = Number(res.knowledge && res.knowledge.warnCount || 0);
   setStatusText(
     st.healthStatus,
-    `只读体检完成（${formatDateTime(res.checkedAt)}）：自我记忆 ${selfCount} 条 · 黑话 ${slangCount} 条（慎用提示 ${slangNotes}）· 高危/越狱异常 ${totalFlags} 项`,
+    `只读体检完成（${formatDateTime(res.checkedAt)}）：自我记忆 ${selfCount} 条 · 黑话 ${slangCount} 条（慎用提示 ${slangNotes}）· 知识库 ${kbTotal} 条（错误 ${kbErr}/提醒 ${kbWarn}）· 高危异常 ${totalFlags} 项`,
     totalFlags > 0
   );
-  if (totalFlags === 0) {
-    st.healthList.appendChild(uiTextRow(st.ui, '未检测到人设篡改、越狱注入或 AI 自认污染条目。', 'ok'));
+  if (totalFlags === 0 && kbWarn === 0) {
+    st.healthList.appendChild(uiTextRow(st.ui, '未检测到人设篡改、越狱注入、AI 自认污染或知识库错误条目。', 'ok'));
     return;
   }
   const pushItems = (kind, items) => {
@@ -434,6 +437,11 @@ function renderHealthResult(st, res) {
   };
   pushItems('自我记忆', res.selfMemory && res.selfMemory.suspicious);
   pushItems('黑话库', res.slang && res.slang.suspicious);
+  for (const f of (res.knowledge && Array.isArray(res.knowledge.findings) ? res.knowledge.findings : [])) {
+    st.healthList.appendChild(
+      uiTextRow(st.ui, `[知识库] ${f.term || f.rule} · ${f.rule} · ${f.detail || ''}`, f.severity === 'error' ? 'err' : 'warn')
+    );
+  }
 }
 
 async function fetchEntitySnapshot(ctx) {

@@ -31,7 +31,17 @@ import { looksLikeUnfinished } from './v2-wait.js';
 import { compactModelMessage, describeAge } from './qq-model-view.js';
 import { formatWakeClockTag, buildTimeMeaningNote, buildStaleReminderLine } from './time-sense.mjs';
 import { loadEntityPack, buildEntityIdentityLine } from './entity-pack.mjs';
-import { loadSlotKnowledgeSnapshot, buildMemeAssistFootnote } from './knowledge-inspector.mjs';
+import {
+  loadSlotKnowledgeSnapshot,
+  buildMemeAssistFootnote,
+  importLegacyKnowledgeToSlot,
+  saveActiveSlotKnowledgeStore,
+  deleteActiveSlotKnowledgeEntry,
+  logUnresolvedMemeForActiveSlot,
+  runIdleKnowledgePatrol,
+  consumeIdleKnowledgeCurationHint,
+  upsertActiveSlotKnowledge,
+} from './knowledge-inspector.mjs';
 import { safeFetchBuffer, looksLikeImageBuffer } from './safe-fetch.js';
 import { normalizeImageForModel } from './media-normalize.js';
 import { resizeForQq } from './qq-resize.js';
@@ -14775,21 +14785,22 @@ async function main() {
     slangStoreWritable = false;
     log(`⚠️ 黑话库加载失败，已暂停写入以免覆盖磁盘数据（修好后重启即可恢复）：${error?.message ?? error}`);
   }
+  const KB_REPO_ROOT = path.resolve(ROOT, '..');
   const CHAT_KNOWLEDGE_FILE = path.join(STATE_DIR, 'chat-knowledge.json');
-  let chatKnowledgeStore = loadKnowledgeStore(CHAT_KNOWLEDGE_FILE);
-  if (!fs.existsSync(CHAT_KNOWLEDGE_FILE) && Array.isArray(slangEntries) && slangEntries.length > 0) {
-    const mig = migrateConfirmedSlangToKnowledge(slangEntries);
-    chatKnowledgeStore = mig.store;
-    try {
-      saveKnowledgeStoreAtomic(CHAT_KNOWLEDGE_FILE, chatKnowledgeStore);
-      log(`📚 已初始化聊天知识库 ${CHAT_KNOWLEDGE_FILE}：迁入 ${mig.migrated} 条已核实词条（丢弃 ${mig.skipped} 条未核实候选）`);
-    } catch (err) {
-      log(`⚠️ 初始化聊天知识库落盘失败：${err?.message ?? err}`);
+  const getActiveKnowledgeStore = () => loadSlotKnowledgeSnapshot(KB_REPO_ROOT).store;
+  const saveActiveKnowledgeStore = (store) => saveActiveSlotKnowledgeStore(KB_REPO_ROOT, store);
+  try {
+    const bootKbSnap = loadSlotKnowledgeSnapshot(KB_REPO_ROOT, { force: true });
+    if (bootKbSnap.source === 'empty' && (fs.existsSync(CHAT_KNOWLEDGE_FILE) || (Array.isArray(slangEntries) && slangEntries.length > 0))) {
+      const mig = importLegacyKnowledgeToSlot(KB_REPO_ROOT, { includeSlang: true, actor: 'boot-migrate' });
+      log(`📚 已迁移聊天知识库至当前槽位 ${mig.slotId}：chat-knowledge +${mig.importedFromChatKnowledge}，slang +${mig.importedFromSlang}（共 ${mig.totalEntries} 条）`);
     }
+  } catch (err) {
+    log(`⚠️ 初始化槽位知识库迁入失败（已忽略，继续使用空槽位）：${err?.message ?? err}`);
   }
   const knowledgeResearchQueue = createKnowledgeResearchQueue({
-    getStore: () => chatKnowledgeStore,
-    saveStore: (store) => saveKnowledgeStoreAtomic(CHAT_KNOWLEDGE_FILE, store),
+    getStore: getActiveKnowledgeStore,
+    saveStore: saveActiveKnowledgeStore,
     queryGengWiki: lookupGengWiki,
     onVerified: (entry) => {
       log(`📚 聊天知识库后台查证入库：${entry.term}`);
@@ -19135,6 +19146,53 @@ async function main() {
     }
   }
 
+  const KNOWLEDGE_IDLE_PATROL_INTERVAL_MS = 30 * 60 * 1000;
+  let lastKnowledgeIdlePatrolAt = 0;
+  let knowledgeIdlePatrolInFlight = false;
+
+  async function knowledgeIdlePatrolTick(nowMs = Date.now()) {
+    if (knowledgeIdlePatrolInFlight) return { fired: false, reason: 'in-flight' };
+    try {
+      if (!isForegroundChatQuietForHealthCheck(nowMs)) return { fired: false, reason: 'foreground-busy' };
+      if (lastKnowledgeIdlePatrolAt > 0 && nowMs - lastKnowledgeIdlePatrolAt < KNOWLEDGE_IDLE_PATROL_INTERVAL_MS) {
+        return { fired: false, reason: 'cooldown-30m' };
+      }
+      knowledgeIdlePatrolInFlight = true;
+      lastKnowledgeIdlePatrolAt = nowMs;
+      const res = await runIdleKnowledgePatrol(KB_REPO_ROOT, {
+        apply: true,
+        lookupFn: lookupGengWiki,
+        maxLookups: 3,
+        nowMs,
+      });
+      const st = res?.repair?.stats || {};
+      const totalFixed = (st.quarantinedHijack || 0)
+        + (st.demotedMissingSource || 0)
+        + (st.demotedCircularMeaning || 0)
+        + (st.fixedInvalidScope || 0)
+        + (st.mergedDuplicates || 0)
+        + (st.externalVerified || 0);
+      if (totalFixed > 0) {
+        log(`[knowledge-patrol] 空闲巡检自愈完成：修正 ${totalFixed} 项（隔离 ${st.quarantinedHijack || 0} / 降级缺源 ${st.demotedMissingSource || 0} / 降级循环 ${st.demotedCircularMeaning || 0} / 修作用域 ${st.fixedInvalidScope || 0} / 合并重复 ${st.mergedDuplicates || 0} / 外查入库 ${st.externalVerified || 0}）`);
+        noteWorkingMemoryV2({
+          room: 'system:knowledge-patrol',
+          kind: 'maintenance',
+          actor: 'system',
+          summary: `空闲知识库巡检：自动修正 ${totalFixed} 项（外查核实 ${st.externalVerified || 0}），当前错误 ${res.report.errorCount} / 提醒 ${res.report.warnCount} / 待解梗 ${res.report.summary.openUnresolvedCount}`,
+          visibility: 'owner_private',
+          at: nowMs,
+        });
+        saveSocialV2State();
+      }
+      return { fired: true, totalFixed, stats: st, report: res.report };
+    } catch (error) {
+      log(`[knowledge-patrol] 空闲巡检异常（不影响主流程）：${error?.message ?? error}`);
+      return { fired: false, reason: 'error' };
+    } finally {
+      knowledgeIdlePatrolInFlight = false;
+    }
+  }
+
   // 单独一个 60 秒计时器（不蹭现役 social.loopTimer 的名字）：开关关着时它只做一次布尔判断。
   let planScheduleTimer = null;
   function startPlanScheduler() {
@@ -19147,6 +19205,8 @@ async function main() {
       try { communityPatrolTick(); } catch (error) { log(`[community-patrol] 定时器异常（不影响主流程）：${error?.message ?? error}`); }
       // 记忆体检与脏数据空闲巡检：每 24h 在 sleep/ambient 空闲期自动执行，不抢占前台对话。
       try { memoryHealthIdleTick(); } catch (error) { log(`[memory-health] 定时器异常（不影响主流程）：${error?.message ?? error}`); }
+      // 槽位知识库空闲巡检纠错：每 30min 在 sleep/ambient 空闲期自动修复与查证待解梗。
+      void knowledgeIdlePatrolTick();
     }, 60 * 1000);
     planScheduleTimer?.unref?.();
     const c = planCfg();
@@ -21684,6 +21744,14 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           });
           slangEntries.push(entry);
           saveSlangStore();
+          try {
+            logUnresolvedMemeForActiveSlot(KB_REPO_ROOT, {
+              term: content,
+              context,
+              roomKey: key,
+              kind: 'slang',
+            });
+          } catch {}
           log(`控制台：新增黑话「${content}」`);
           sendJson({ ok: true, entry });
           return;
@@ -21919,33 +21987,34 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           sendJson({ ok: true, config: cfg.slang });
           return;
         }
-        // ── 聊天知识库管理（chat-knowledge） ─────────────────────────────────
+        // ── 聊天知识库管理（统一落盘当前挂载槽位 user-data/saves/<slotId>/knowledge.json） ──
         if (req.method === 'GET' && url.pathname === '/api/chat-knowledge') {
+          const kbStore = getActiveKnowledgeStore();
           const q = String(url.searchParams.get('q') ?? '').trim();
           const key = String(url.searchParams.get('key') ?? '').trim();
           const kind = String(url.searchParams.get('kind') ?? '').trim().toLowerCase();
           const rawLimit = Number(url.searchParams.get('limit'));
           const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, rawLimit) : 50;
           const byKind = {};
-          for (const e of chatKnowledgeStore.entries) {
+          for (const e of kbStore.entries) {
             byKind[e.kind] = (byKind[e.kind] || 0) + 1;
           }
           let entries;
           if (q) {
-            entries = searchChatKnowledge(chatKnowledgeStore, {
+            entries = searchChatKnowledge(kbStore, {
               query: q,
               roomKey: key || 'global',
               kinds: kind ? [kind] : null,
               limit,
             }).map(({ entry, score, matchType }) => ({ ...entry, score, matchType }));
           } else {
-            entries = chatKnowledgeStore.entries
+            entries = kbStore.entries
               .filter((e) => (!kind || e.kind === kind) && (!key || e.scope === key || e.scope === 'global'))
               .slice(0, limit);
           }
           sendJson({
             ok: true,
-            total: chatKnowledgeStore.entries.length,
+            total: kbStore.entries.length,
             returned: entries.length,
             byKind,
             entries,
@@ -21956,37 +22025,42 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const body = await readBody();
           const action = String(body.action ?? '').trim().toLowerCase();
           if (action === 'verify' || action === 'reject') {
+            const kbStore = getActiveKnowledgeStore();
             const id = String(body.id ?? '').trim();
             if (!id) { sendJson({ ok: false, error: 'id 不能为空' }, 400); return; }
-            const target = chatKnowledgeStore.entries.find((e) => e.id === id);
+            const target = kbStore.entries.find((e) => e.id === id);
             if (!target) { sendJson({ ok: false, error: '未找到指定词条' }, 404); return; }
+            if (action === 'verify' && target.kind === 'meme' && (!Array.isArray(target.sources) || target.sources.length === 0)) {
+              sendJson({ ok: false, error: 'verified_meme_requires_source' }, 400);
+              return;
+            }
             target.status = action === 'verify' ? 'verified' : 'rejected';
             target.updatedAt = Date.now();
-            chatKnowledgeStore.updatedAt = Date.now();
-            saveKnowledgeStoreAtomic(CHAT_KNOWLEDGE_FILE, chatKnowledgeStore);
+            kbStore.updatedAt = Date.now();
+            saveActiveKnowledgeStore(kbStore);
             sendJson({ ok: true, action, entry: target });
             return;
           }
-          const res = upsertKnowledgeEntry(chatKnowledgeStore, body, {
-            verifiedSourceRequired: body.verifiedSourceRequired === true,
+          const res = upsertActiveSlotKnowledge(KB_REPO_ROOT, body, {
+            actor: 'bridge-api',
+            verifiedSourceRequired: body.verifiedSourceRequired !== false,
           });
           if (!res.ok) {
             sendJson({ ok: false, error: res.error }, 400);
             return;
           }
-          saveKnowledgeStoreAtomic(CHAT_KNOWLEDGE_FILE, chatKnowledgeStore);
           sendJson({ ok: true, action: res.action, entry: res.entry });
           return;
         }
         if (req.method === 'DELETE' && url.pathname === '/api/chat-knowledge') {
           const id = String(url.searchParams.get('id') ?? '').trim();
           if (!id) { sendJson({ ok: false, error: 'id 不能为空' }, 400); return; }
-          const idx = chatKnowledgeStore.entries.findIndex((e) => e.id === id);
-          if (idx === -1) { sendJson({ ok: false, error: '未找到指定词条' }, 404); return; }
-          const [removed] = chatKnowledgeStore.entries.splice(idx, 1);
-          chatKnowledgeStore.updatedAt = Date.now();
-          saveKnowledgeStoreAtomic(CHAT_KNOWLEDGE_FILE, chatKnowledgeStore);
-          sendJson({ ok: true, removed });
+          const del = deleteActiveSlotKnowledgeEntry(KB_REPO_ROOT, id, { actor: 'bridge-api' });
+          if (!del.ok) {
+            sendJson({ ok: false, error: del.error === 'entry_not_found' ? '未找到指定词条' : del.error }, del.error === 'entry_not_found' ? 404 : 400);
+            return;
+          }
+          sendJson({ ok: true, removed: del.removed });
           return;
         }
         // ── 会话查看 ──────────────────────────────────────────────────────────
@@ -28555,9 +28629,10 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               ...(m?.role ? { role: String(m.role) } : {})
             })).filter((m) => m.userId);
             try {
-              const syncRes = syncGroupMemberEntities(chatKnowledgeStore, key, members);
+              const kbStore = getActiveKnowledgeStore();
+              const syncRes = syncGroupMemberEntities(kbStore, key, members);
               if (syncRes.synced > 0) {
-                saveKnowledgeStoreAtomic(CHAT_KNOWLEDGE_FILE, chatKnowledgeStore);
+                saveActiveKnowledgeStore(kbStore);
               }
             } catch {}
             sendJson({ ok: true, key, count: raw.length, returned: members.length, truncated: raw.length > members.length, members });
@@ -28585,7 +28660,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (category === 'pendingThought') schedulePendingThoughtTimerV2(key);
           if (category === 'activeTopic' && content) {
             try {
-              upsertKnowledgeEntry(chatKnowledgeStore, {
+              const kbStore = getActiveKnowledgeStore();
+              upsertKnowledgeEntry(kbStore, {
                 kind: 'topic',
                 scope: key,
                 term: content,
@@ -28593,7 +28669,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
                 sources: ['qq:active-topic'],
                 status: 'verified',
               }, { verifiedSourceRequired: false });
-              saveKnowledgeStoreAtomic(CHAT_KNOWLEDGE_FILE, chatKnowledgeStore);
+              saveActiveKnowledgeStore(kbStore);
             } catch {}
           }
           sendJson({ ok: true, key, category, content, memory: formatMemoryV2(st) });
@@ -29018,7 +29094,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const kindParam = String(url.searchParams.get('kind') ?? '').trim().toLowerCase();
           const rawLimit = Number(url.searchParams.get('limit'));
           const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(20, rawLimit) : 8;
-          const hits = searchChatKnowledge(chatKnowledgeStore, {
+          const hits = searchChatKnowledge(getActiveKnowledgeStore(), {
             query: q,
             roomKey: key,
             kinds: kindParam ? [kindParam] : null,
@@ -29087,6 +29163,14 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             }
             existing.updatedAt = new Date().toISOString();
             saveSlangStore();
+            try {
+              logUnresolvedMemeForActiveSlot(KB_REPO_ROOT, {
+                term: content,
+                context,
+                roomKey: key,
+                kind: 'slang',
+              });
+            } catch {}
             if (cfg.slang?.autoResearch !== false) {
               const thresholds = Array.isArray(cfg.slang?.inferenceThresholds) ? cfg.slang.inferenceThresholds.map(Number).filter(Boolean) : [2, 4, 8];
               if (thresholds.includes(existing.count) && existing.count > (Number(existing.lastInferenceCount) || 0)) {
@@ -29105,6 +29189,14 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           });
           slangEntries.push(entry);
           saveSlangStore();
+          try {
+            logUnresolvedMemeForActiveSlot(KB_REPO_ROOT, {
+              term: content,
+              context,
+              roomKey: key,
+              kind: 'slang',
+            });
+          } catch {}
           if (cfg.slang?.autoResearch !== false) {
             queueSlangTask(() => runSlangResearch([entry]));
           }
@@ -43047,6 +43139,25 @@ if (!lines.length) return '';
    * 🔴 这里**只读** deltaState：真正置真在 commitPromptDelta（投递成功后），否则本函数第二次被调
    * （deliverPromptNow 真正投递那一发）会误以为已经发过而漏内容。
    */
+  function buildConversationMemeFootnoteV2(key, st) {
+    try {
+      const kbNewest = [...(Array.isArray(st?.unread) ? st.unread : [])].reverse().find((m) => m && !m.isSelf)
+        || [...(Array.isArray(st?.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf)
+        || null;
+      if (!kbNewest) return '';
+      const kbText = String(kbNewest.text || kbNewest.content || kbNewest.plainText || '').trim();
+      const kbImgs = Array.isArray(kbNewest.images)
+        ? kbNewest.images.map((im) => String(im?.text || im?.hint || im?.ocrText || '')).filter(Boolean).join(' ')
+        : '';
+      const kbHint = [String(kbNewest.imageHint || kbNewest.ocrText || ''), kbImgs].filter(Boolean).join(' ');
+      if (!kbText && !kbHint) return '';
+      const kbSnap = loadSlotKnowledgeSnapshot(path.resolve(ROOT, '..'));
+      return buildMemeAssistFootnote(kbText, kbSnap.store, { roomKey: key, imageHint: kbHint, maxLen: 320 });
+    } catch {
+      return '';
+    }
+  }
+
   function buildLiteWakePromptV2(ctx) {
     const { key, reason, tier, st, tokenLine, statusLine, handoffLine, triggeredLine, moodDeltaLine, catchphraseDeltaLine, diaryContextLine, interruptionLine, deltaState, token, sessionId, wakeDetail, lowPowerPerception, source, directiveId } = ctx;
     const dynamic = dynamicPromptEnabledV2();
@@ -43107,21 +43218,16 @@ if (!lines.length) return '';
       return buildStaleReminderLine({ ageMin, ageText, chatMin, silentMin });
     })();
     // L0/L1 本地梗词脚注与梗图三段拆解（零额外 LLM 成本，超 320 字截断，无命中为空）。
+    const memeFootnote = buildConversationMemeFootnoteV2(key, st);
+    if (memeFootnote) parts.push(memeFootnote);
+    // 空闲时温和提示主脑顺手自检/纠错槽位知识库（带 2h 冷却，零问题时不输出）。
     try {
-      const kbNewest = [...(Array.isArray(st?.unread) ? st.unread : [])].reverse().find((m) => m && !m.isSelf)
-        || [...(Array.isArray(st?.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf)
-        || null;
-      if (kbNewest) {
-        const kbText = String(kbNewest.text || kbNewest.content || kbNewest.plainText || '').trim();
-        const kbImgs = Array.isArray(kbNewest.images)
-          ? kbNewest.images.map((im) => String(im?.text || im?.hint || im?.ocrText || '')).filter(Boolean).join(' ')
-          : '';
-        const kbHint = [String(kbNewest.imageHint || kbNewest.ocrText || ''), kbImgs].filter(Boolean).join(' ');
-        if (kbText || kbHint) {
-          const kbSnap = loadSlotKnowledgeSnapshot(path.resolve(ROOT, '..'));
-          const memeFootnote = buildMemeAssistFootnote(kbText, kbSnap.store, { roomKey: key, imageHint: kbHint, maxLen: 320 });
-          if (memeFootnote) parts.push(memeFootnote);
-        }
+      const ownerPrivateKey = cfg.ownerQQ ? `private:${String(cfg.ownerQQ).trim()}` : '';
+      const reasonBase = String(reason || '').split(':')[0].split('@')[0];
+      const isIdleWake = lowPowerPerception === true || ['proactive', 'proactiveCheck', 'selfWake', 'timeout'].includes(reasonBase);
+      if (isIdleWake && (key === 'console:owner' || (ownerPrivateKey && key === ownerPrivateKey))) {
+        const kbNudge = consumeIdleKnowledgeCurationHint(path.resolve(ROOT, '..'), { nowMs: nowClockMs });
+        if (kbNudge) parts.push(kbNudge);
       }
     } catch {}
     if (timeSenseLine) parts.push(timeSenseLine);
@@ -43311,7 +43417,9 @@ if (!lines.length) return '';
       planPromptDelta(sessionId, { crossRoomSeq: presenceDynamic.nextSeq });
     }
     const gapLine = takeGapNoteV2();
-    const base = roleLine + identityLine + tokenLine + initialPromptLine + handoffLine + antiAiLine + autonomyLine + identityAnchorLine + moodLine + gapLine + catchphraseLine + proactiveLine + stickerLine + stickerInlineLine + voiceEmotionLine + replyLine + statusLine + presenceBlock + wakeLine + memoryLine + diaryContextLine + interruptionLine + WAKE_TOOL_GUIDE_FULL_V2 + participationLine + elsewhereLine + timeSenseLine;
+    const fullMemeFootnote = buildConversationMemeFootnoteV2(key, st);
+    const fullMemeBlock = fullMemeFootnote ? `${fullMemeFootnote}\n\n` : '';
+    const base = roleLine + identityLine + tokenLine + initialPromptLine + handoffLine + antiAiLine + autonomyLine + identityAnchorLine + moodLine + gapLine + catchphraseLine + proactiveLine + stickerLine + stickerInlineLine + voiceEmotionLine + replyLine + statusLine + presenceBlock + wakeLine + memoryLine + diaryContextLine + interruptionLine + WAKE_TOOL_GUIDE_FULL_V2 + participationLine + elsewhereLine + fullMemeBlock + timeSenseLine;
     if (isConsoleChatKey(key)) {
       const consoleRule = `【TARS 面板直聊 · ${key}】\n`
         + '你现在是在 **TARS-CONNECT 控制面板「对话」页** 里直接和管理员（主人）一对一对话，**不是 QQ 群、也不是 QQ 私聊**。\n'
