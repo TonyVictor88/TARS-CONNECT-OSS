@@ -490,14 +490,44 @@ function buildDshEntry(ui, services) {
   return box;
 }
 
-/* ---------- A 精密读数（KPI + 刻度条 + 延迟读数） & C 现场操作（消息链路节点） ---------- */
+/* ---------- A 精密读数（KPI + 刻度条 + 延迟读数） & C 现场操作（Entity-First 信息中枢链路） ---------- */
 
 const CHAIN_DEFS = [
-  { id: 'snowluma', label: 'SnowLuma', match: (s) => s.id === 'snowluma' || /snowluma/i.test(s.label || '') },
-  { id: 'qq-bridge', label: 'QQ 桥', match: (s) => s.id === 'qq-bridge' || (s.id === 'bridge') || (/bridge|qq\s*桥/i.test((s.id || '') + ' ' + (s.label || '')) && !/dsh/i.test(s.id || '')) },
-  { id: 'dsh-web', label: 'DSH 主脑', match: (s) => s.id === 'dsh-web' || (/dsh/i.test((s.id || '') + ' ' + (s.label || '')) && !/tts|voice|语音/i.test((s.id || '') + ' ' + (s.label || ''))) },
-  { id: 'tts', label: '语音合成', match: (s) => s.id === 'tts' || /breeze|tts/i.test((s.id || '') + ' ' + (s.label || '')) },
+  { id: 'snowluma', label: 'SnowLuma', role: '协议运行时', match: (s) => s.id === 'snowluma' || /snowluma/i.test(s.label || '') },
+  { id: 'qq-bridge', label: 'QQ 桥 Adapter', role: '协议适配器', match: (s) => s.id === 'qq-bridge' || (s.id === 'bridge') || (/bridge|qq\s*桥/i.test((s.id || '') + ' ' + (s.label || '')) && !/dsh/i.test(s.id || '')) },
+  {
+    id: 'entity-hub',
+    label: '信息中枢',
+    role: 'Entity-First Hub',
+    synthetic: true,
+    match: () => false,
+  },
+  { id: 'dsh-web', label: 'DSH 主脑', role: '主脑运行面', match: (s) => s.id === 'dsh-web' || (/dsh/i.test((s.id || '') + ' ' + (s.label || '')) && !/tts|voice|语音/i.test((s.id || '') + ' ' + (s.label || ''))) },
+  { id: 'tts', label: '语音合成', role: '外部执行器', match: (s) => s.id === 'tts' || /breeze|tts/i.test((s.id || '') + ' ' + (s.label || '')) },
 ];
+
+function summarizeUpstreamPlugins(pl) {
+  const items = pl && Array.isArray(pl.items) ? pl.items : [];
+  let total = 0;
+  let manual = 0;
+  let verifiedZip = 0;
+  let externalManaged = 0;
+  items.forEach((it) => {
+    if (!it || !it.upstream) return;
+    total += 1;
+    const pol = it.updatePolicy || 'manual';
+    if (pol === 'external_managed') externalManaged += 1;
+    else if (pol === 'verified_zip') verifiedZip += 1;
+    else manual += 1;
+  });
+  return { total, manual, verifiedZip, externalManaged };
+}
+
+function formatUpstreamSummary(pl) {
+  if (!pl || !Array.isArray(pl.items)) return '上游组件与更新策略：等待插件清单加载';
+  const s = summarizeUpstreamPlugins(pl);
+  return '上游组件：' + s.total + ' 个（手动核对 ' + s.manual + ' / 受控ZIP ' + s.verifiedZip + ' / 外部托管 ' + s.externalManaged + '）';
+}
 
 function toneClassOf(state) {
   if (state === 'err' || state === 'down') return 'state-down';
@@ -636,11 +666,32 @@ function updatePrecisionDeck(ui, state, summary, services, plSum) {
 
 function resolveChainNodes(services) {
   return CHAIN_DEFS.map((def, idx) => {
+    if (def.synthetic) {
+      const tarsSvc = services.find((s) => s && s.id === 'tars') || null;
+      const hubState = tarsSvc ? (tarsSvc.state || 'ok') : 'ok';
+      return {
+        key: def.id,
+        step: '0' + (idx + 1),
+        label: def.label,
+        role: def.role,
+        svc: {
+          id: 'entity-hub',
+          label: def.label,
+          state: hubState,
+          host: (tarsSvc && tarsSvc.host) || '127.0.0.1',
+          port: (tarsSvc && tarsSvc.port) || 3210,
+          latencyMs: tarsSvc ? tarsSvc.latencyMs : null,
+          detail: 'server/core/entity-bridge.ts · 薄规则核（仅身份键/准入/路由，不承载协议细节）',
+        },
+        state: hubState,
+      };
+    }
     const svc = services.find((s) => s && def.match(s)) || null;
     return {
       key: def.id,
       step: '0' + (idx + 1),
       label: (svc && (svc.label || svc.id)) || def.label,
+      role: def.role,
       svc,
       state: svc ? (svc.state || 'unknown') : 'missing',
     };
@@ -653,7 +704,7 @@ function renderChainTopology(ui, state, services) {
   const nodes = resolveChainNodes(services);
   if (!state.selectedChainKey || !nodes.some((n) => n.key === state.selectedChainKey)) {
     const broken = nodes.find((n) => n.state === 'down' || n.state === 'degraded');
-    state.selectedChainKey = (broken || nodes[0]).key;
+    state.selectedChainKey = (broken || nodes.find((n) => n.key === 'entity-hub') || nodes[0]).key;
   }
 
   const layout = ui.el('div', '');
@@ -692,7 +743,7 @@ function renderChainTopology(ui, state, services) {
     const led = ui.el('span', 'led ' + stateClass(n.svc ? n.svc.state : 'down'));
     top.appendChild(led);
     top.appendChild(ui.el('span', '', n.label));
-    const sub = ui.el('span', '', n.step + ' · ' + (n.svc ? stateText(n.svc.state) : '未接入'));
+    const sub = ui.el('span', '', n.step + ' · ' + n.role + ' · ' + (n.svc ? stateText(n.svc.state) : '未接入'));
     sub.style.fontSize = '11px';
     sub.style.opacity = '0.8';
     card.appendChild(top);
@@ -712,6 +763,7 @@ function renderChainTopology(ui, state, services) {
   const detail = ui.el('div', 'readout');
   const rows = [
     ['节点', sel.label],
+    ['角色', sel.role || '—'],
     ['状态', sel.svc ? stateText(sel.svc.state) : '未接入'],
     ['地址', sel.svc ? serviceAddress(sel.svc) : '—'],
     ['延迟', sel.svc ? serviceLatency(sel.svc) : '—'],
@@ -1084,8 +1136,38 @@ export default {
       }
     })();
 
-    /* 块 1a：消息链路（C 方案拓扑参考：节点状态 + 右侧详情，严格沿用既有发光色令牌） */
-    const chainBlock = makeBlock(ui, root, '消息链路');
+    /* 轻量上游来源与分层更新策略摘要（直接复用 ctx.data.plugins，零额外轮询） */
+    const upRow = ui.el('div', '');
+    upRow.style.display = 'flex';
+    upRow.style.flexWrap = 'wrap';
+    upRow.style.alignItems = 'center';
+    upRow.style.justifyContent = 'space-between';
+    upRow.style.gap = '8px';
+    upRow.style.marginTop = '8px';
+    upRow.style.paddingTop = '8px';
+    upRow.style.borderTop = '1px solid var(--line)';
+    const upText = ui.el('span', 'setting-hint', formatUpstreamSummary(pl));
+    state.upstreamText = upText;
+    const upGo = ui.el('span', 'tool-btn', '插件市场');
+    upGo.setAttribute('role', 'button');
+    upGo.tabIndex = 0;
+    const goMarket = () => {
+      try {
+        if (typeof location !== 'undefined') location.hash = '#marketplace';
+      } catch (err) {
+        noteDegrade(state, 'market-nav', err);
+      }
+    };
+    upGo.addEventListener('click', goMarket);
+    upGo.addEventListener('keydown', (e) => {
+      if (e && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); goMarket(); }
+    });
+    upRow.appendChild(upText);
+    upRow.appendChild(upGo);
+    overviewBlock.body.appendChild(upRow);
+
+    /* 块 1a：消息链路（Entity-First 拓扑：适配器 → 信息中枢 → 主脑 → 执行器） */
+    const chainBlock = makeBlock(ui, root, '消息链路（适配器 → 信息中枢）');
     state.chainBox = ui.el('div');
     chainBlock.body.appendChild(state.chainBox);
     renderChainTopology(ui, state, services);
@@ -1203,6 +1285,9 @@ export default {
 
     /* 精密读数与延迟折线每轮刷新，节点复用不跳动。 */
     updatePrecisionDeck(ctx.ui, st, summary, services, plSum);
+    if (st.upstreamText && st.upstreamText.isConnected) {
+      st.upstreamText.textContent = formatUpstreamSummary(pl);
+    }
     renderChainTopology(ctx.ui, st, services);
 
     /* 探测明细按 id 就地 upsert：行与单元格引用复用，延迟/时间/状态只改文本，节点身份不变；
@@ -1220,7 +1305,7 @@ export default {
 };
 
 /* 可测纯函数导出：不破坏上面的 export default。 */
-export const __pure = { ovWriteViaGate, isCoreService, translateProbeError };
+export const __pure = { ovWriteViaGate, isCoreService, translateProbeError, summarizeUpstreamPlugins, formatUpstreamSummary };
 
 function sigOf(summary, services, plSum) {
   const plPart = plSum ? (plSum.enabled || 0) + '/' + (plSum.total || 0) : 'na';

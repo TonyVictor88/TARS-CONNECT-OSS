@@ -45,6 +45,7 @@ type RulesShape = {
     style: string[];
     method: string[];
     multi: string[];
+    updatePolicy?: string[];
     enableWhen: { exact: string[]; param: EnableWhenParam[] };
   };
 };
@@ -222,6 +223,96 @@ export function normalizePluginCapabilities(raw: unknown, warnings: string[] = [
   return out;
 }
 
+/** 第三方上游开源项目归属元数据（可选，向后兼容 contract: "v1"）。 */
+export type PluginUpdatePolicy = 'manual' | 'verified_zip' | 'external_managed';
+export const PLUGIN_UPDATE_POLICIES: readonly PluginUpdatePolicy[] = (
+  Array.isArray(RULES.enums.updatePolicy) && RULES.enums.updatePolicy.length > 0
+    ? RULES.enums.updatePolicy.filter(
+        (v): v is PluginUpdatePolicy => v === 'manual' || v === 'verified_zip' || v === 'external_managed',
+      )
+    : ['manual', 'verified_zip', 'external_managed']
+);
+
+export interface PluginUpstream {
+  name: string;
+  repo?: string;
+  license?: string;
+  version?: string;
+  commit?: string;
+  author?: string;
+  notice?: string;
+}
+
+function boundUpstreamText(raw: unknown, maxLen: number): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const v = raw.trim();
+  if (!v) return undefined;
+  return v.length > maxLen ? v.slice(0, maxLen) : v;
+}
+
+/**
+ * 校验并规范化 manifest.upstream（可选字段）：
+ *  - 缺省 / null → null（完全向后兼容既有插件）；
+ *  - repo 只允许无凭据的合法 https:// URL（拒绝 http:/javascript:/data: 等）；
+ *  - 非法形态仅记 warning 并安全降级，绝不因此拒载插件。
+ */
+export function normalizePluginUpstream(raw: unknown, warnings: string[] = []): PluginUpstream | null {
+  if (raw === undefined || raw === null) return null;
+  if (!isPlainObject(raw)) {
+    warnings.push('upstream 必须是对象，已忽略');
+    return null;
+  }
+  const name = boundUpstreamText(raw.name, 64);
+  if (!name) {
+    warnings.push('upstream.name 缺失或为空，已忽略');
+    return null;
+  }
+  const out: PluginUpstream = { name };
+  if (raw.repo !== undefined && raw.repo !== null && raw.repo !== '') {
+    if (typeof raw.repo !== 'string') {
+      warnings.push('upstream.repo 必须是字符串，已忽略');
+    } else {
+      const candidate = raw.repo.trim();
+      try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '' || !parsed.hostname) {
+          warnings.push(`upstream.repo 仅允许无凭据的 https:// 地址：${candidate.slice(0, 64)}`);
+        } else {
+          out.repo = parsed.toString();
+        }
+      } catch {
+        warnings.push(`upstream.repo URL 非法，已忽略：${candidate.slice(0, 64)}`);
+      }
+    }
+  }
+  const license = boundUpstreamText(raw.license, 64);
+  const version = boundUpstreamText(raw.version, 32);
+  const commit = boundUpstreamText(raw.commit, 64);
+  const author = boundUpstreamText(raw.author, 64);
+  const notice = boundUpstreamText(raw.notice, 240);
+  if (license) out.license = license;
+  if (version) out.version = version;
+  if (commit) out.commit = commit;
+  if (author) out.author = author;
+  if (notice) out.notice = notice;
+  return out;
+}
+
+/**
+ * 规范化 manifest.updatePolicy（可选字段）：
+ *  - 缺省 / null → 'manual'（禁止静默自动更新）；
+ *  - 仅认 manual | verified_zip | external_managed（大小写不敏感）。
+ */
+export function normalizePluginUpdatePolicy(raw: unknown, warnings: string[] = []): PluginUpdatePolicy {
+  if (raw === undefined || raw === null || raw === '') return 'manual';
+  const v = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if ((PLUGIN_UPDATE_POLICIES as readonly string[]).includes(v)) {
+    return v as PluginUpdatePolicy;
+  }
+  warnings.push(`updatePolicy 非法（仅允许 ${PLUGIN_UPDATE_POLICIES.join('|')}）：${String(raw)}，已回退 manual`);
+  return 'manual';
+}
+
 
 export type DeclaredRoute = {
   method: string;
@@ -257,6 +348,10 @@ export type PluginRecord = {
   capabilities: string[];
   /** 计算字段：`platforms` 是否包含当前 `HOST_PLATFORM`（前端据此柔和置灰 PC 专用插件）。 */
   compatibleOnHost: boolean;
+  /** manifest.upstream（可选）：第三方上游开源项目归属（仅展示与审计，不自动拉代码）。 */
+  upstream: PluginUpstream | null;
+  /** manifest.updatePolicy（可选）：缺省 manual；绝不隐式执行 git pull / pip install -U。 */
+  updatePolicy: PluginUpdatePolicy;
   /** manifest.actions[] 校验后的规范化动作清单（契约 v1.4）；动作声明非法 ⇒ 致命 problem，插件拒载 broken */
   actions: ActionDef[];
   /** 兼容线协议保留；动作校验已走 problems 致命通道，本字段现阶段恒为空 */
@@ -402,6 +497,8 @@ function placeholderRecord(dirName: string, error: string, problems: string[]): 
     platforms: [...PLUGIN_DEFAULT_PLATFORMS],
     capabilities: [],
     compatibleOnHost: computeCompatibleOnHost(PLUGIN_DEFAULT_PLATFORMS),
+    upstream: null,
+    updatePolicy: 'manual',
     actions: [],
     warnings: [],
     manifest: null,
@@ -766,6 +863,9 @@ function scanOne(
   const platforms = normalizePluginPlatforms(m.platforms, warnings);
   const capabilities = normalizePluginCapabilities(m.capabilities, warnings);
   const compatibleOnHost = computeCompatibleOnHost(platforms);
+  // 第三方上游归属与分层更新策略（可选）：向后兼容；repo 仅接受无凭据 https://。
+  const upstream = normalizePluginUpstream(m.upstream, warnings);
+  const updatePolicy = normalizePluginUpdatePolicy(m.updatePolicy, warnings);
 
   // 权限-声明一致性（与 runtime 注册门、静态通道、离线 core 同口径）：缺声明记 problem → broken。
   const hasGetRoute = routes.some((r) => r.method === 'GET');
@@ -815,6 +915,8 @@ function scanOne(
     platforms,
     capabilities,
     compatibleOnHost,
+    upstream,
+    updatePolicy,
     actions,
     warnings,
     manifest: raw,

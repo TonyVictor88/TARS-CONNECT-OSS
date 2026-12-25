@@ -9,6 +9,16 @@
   "order": 8,
   "icon": "heart",
   "description": "五维情绪统计与近期情绪事件",
+  "upstream": {
+    "name": "dsh-feiyu-mood",
+    "repo": "https://github.com/Yuuyuko-uu/dsh-feiyu-mood",
+    "version": "0.8.5",
+    "commit": "1881cef1ae348a991c634647e8a0561d7452f9fd",
+    "author": "Yuuyuko-uu",
+    "license": "Yuuyuko-uu Plugin License 1.2",
+    "notice": "仅参考判定口径并净室重写（MIT）；上游源码未复制。"
+  },
+  "updatePolicy": "manual",
   "deps": [],
   "featureIds": [],
   "permissions": [

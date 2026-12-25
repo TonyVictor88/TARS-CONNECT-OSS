@@ -9,6 +9,13 @@
   "order": 12,
   "icon": "layers",
   "description": "Breeze TTS 2 + LoRA(r4-500) 文本转 wav · 试听与落盘 · 9881 引擎启停",
+  "upstream": {
+    "name": "Breeze TTS 2",
+    "repo": "https://github.com/breezeblue-ai/breeze-tts",
+    "license": "Apache-2.0",
+    "notice": "独立 Python venv 与模型权重托管于本地 9881 引擎；升级前请先备份模型与参考音。"
+  },
+  "updatePolicy": "external_managed",
   "deps": [],
   "featureIds": [],
   "permissions": [

@@ -166,6 +166,8 @@ function publicItem(r: PluginRecord, metaRaw?: unknown, serviceDecl?: PluginServ
     platforms: r.platforms,
     capabilities: r.capabilities,
     compatibleOnHost: r.compatibleOnHost,
+    upstream: r.upstream ?? null,
+    updatePolicy: r.updatePolicy ?? 'manual',
   };
 }
 

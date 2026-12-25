@@ -9,6 +9,15 @@
   "order": 9,
   "icon": "eye",
   "description": "自主陪伴（四源陪看 + 5Hz/30Hz 自主陪玩闭环、SASH 记忆与一键急停）",
+  "upstream": {
+    "name": "WhaleLife (whalelife-plugin-vision)",
+    "repo": "https://github.com/iinukami/whalelife",
+    "version": "0.5.0",
+    "author": "iinukami",
+    "license": "AGPL-3.0-only",
+    "notice": "设计思路参考上游并按 TARS 插件架构重写适配；详情见 THIRD_PARTY_NOTICES.md。"
+  },
+  "updatePolicy": "manual",
   "deps": [],
   "featureIds": [],
   "permissions": [

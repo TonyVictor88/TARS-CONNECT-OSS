@@ -9,6 +9,12 @@
   "order": 4,
   "icon": "layers",
   "description": "SnowLuma WebUI 镜像 · 整页嵌入",
+  "upstream": {
+    "name": "@snowluma/runtime",
+    "version": "2.1.1",
+    "notice": "外部独立运行时托管（5099 WebUI）；不在控制台内执行覆盖更新。"
+  },
+  "updatePolicy": "external_managed",
   "deps": [],
   "featureIds": [
     "snowlumaMirror"

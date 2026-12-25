@@ -80,6 +80,27 @@ function openHash(hash) {
 }
 
 const PROTECTED_IDS = new Set(['plugins', 'marketplace', 'contract']);
+const UPDATE_POLICY_LABELS = {
+  manual: '手动核对',
+  verified_zip: '受控ZIP更新',
+  external_managed: '外部托管',
+};
+
+function safeHttpsUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !parsed.hostname) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function updatePolicyLabel(policy) {
+  return UPDATE_POLICY_LABELS[policy] || UPDATE_POLICY_LABELS.manual;
+}
+
 const PAGE_HASH_MAP = {
   chat: '#chat',
   vivian: '#vivian',
@@ -125,7 +146,8 @@ function buildMarketplace(ctx) {
   guideTable.style.marginTop = '12px';
   [
     ['启用 / 停用', '已安装插件直接点卡片底部「启用」或「停用」按钮，经写门校验后立即生效。'],
-    ['安装插件', '点上方「安装插件 ZIP」或未安装卡片上的「导入 ZIP 安装」，自动校验 SHA-256 与权限后装入。'],
+    ['安装 / 升级', '点上方「安装插件 ZIP」或未安装卡片上的「导入 ZIP 安装」，自动校验 SHA-256 与权限后装入。'],
+    ['第三方上游', '标注上游仓库与许可的插件遵循分层更新策略（手动核对 / 受控 ZIP / 外部托管），禁止盲跑 git pull 或 pip 升级。'],
     ['卸载移除', '停用后移出 plugins/<id>/ 目录并在左侧「插件」页点重扫即可卸载；核心组件受保护不可停用。'],
   ].forEach(([k, v]) => {
     const r = el('div', 'readout-row');
@@ -286,6 +308,7 @@ function buildMarketplace(ctx) {
       { id: 'installed', name: '已安装 (' + fullItems.filter((x) => x.installed).length + ')' },
       { id: 'uninstalled', name: '未安装 (' + fullItems.filter((x) => !x.installed).length + ')' },
       { id: 'update_available', name: '可升级 (' + fullItems.filter((x) => x.versionStatus === 'update_available').length + ')' },
+      { id: 'upstream', name: '第三方上游 (' + fullItems.filter((x) => Boolean(x.upstream)).length + ')' },
       { id: 'local_only', name: '本地独有 (' + fullItems.filter((x) => x.source === 'local_only').length + ')' },
       { id: 'warn', name: '异常/告警 (' + fullItems.filter((x) => x.liveStatus === 'broken' || x.liveStatus === 'warn').length + ')' },
     ];
@@ -401,6 +424,50 @@ function buildMarketplace(ctx) {
     body.appendChild(desc);
     body.appendChild(perms);
 
+    // Optional upstream attribution & safe update policy block (never bare shell auto-update)
+    const upstream = item.upstream && typeof item.upstream === 'object' ? item.upstream : null;
+    const safeRepo = upstream ? safeHttpsUrl(upstream.repo) : null;
+    const policy = item.updatePolicy || 'manual';
+    if (upstream) {
+      const upBox = el('div', 'readout');
+      upBox.style.marginTop = '4px';
+      const parts = [upstream.name];
+      if (upstream.version) parts.push('v' + upstream.version);
+      if (upstream.license) parts.push(upstream.license);
+      const upHead = el('div', 'readout-row');
+      const upKey = el('span', 'ro-name', '上游来源');
+      upKey.style.flex = '0 0 64px';
+      const upVal = el('span', 'ro-addr', parts.join(' · '));
+      upVal.style.flex = '1 1 auto';
+      upVal.style.whiteSpace = 'normal';
+      upHead.appendChild(upKey);
+      upHead.appendChild(upVal);
+      upBox.appendChild(upHead);
+
+      const polRow = el('div', 'readout-row');
+      const polKey = el('span', 'ro-name', '更新策略');
+      polKey.style.flex = '0 0 64px';
+      const polDetail = policy === 'external_managed'
+        ? updatePolicyLabel(policy) + '（外部运行时独立维护，禁止控制台覆盖）'
+        : policy === 'verified_zip'
+          ? updatePolicyLabel(policy) + '（仅限校验 SHA-256 的官方 ZIP）'
+          : updatePolicyLabel(policy) + '（人工比对上游变更后再同步）';
+      const polVal = el('span', 'ro-addr', polDetail);
+      polVal.style.flex = '1 1 auto';
+      polVal.style.whiteSpace = 'normal';
+      polRow.appendChild(polKey);
+      polRow.appendChild(polVal);
+      upBox.appendChild(polRow);
+
+      if (upstream.notice) {
+        const upNote = el('div', 'setting-hint', upstream.notice);
+        upNote.style.padding = '4px 8px 2px';
+        upNote.style.whiteSpace = 'normal';
+        upBox.appendChild(upNote);
+      }
+      body.appendChild(upBox);
+    }
+
     // Action bar with unmistakable native .tool-btn buttons
     const foot = el('div', '');
     foot.style.display = 'flex';
@@ -429,6 +496,16 @@ function buildMarketplace(ctx) {
       if (item.enabled && targetHash && item.id !== 'marketplace') {
         foot.appendChild(makeActionBtn('打开页面', '', () => { openHash(targetHash); }));
       }
+      if (safeRepo) {
+        const repoLink = el('a', 'tool-btn', '上游项目');
+        repoLink.href = safeRepo;
+        repoLink.target = '_blank';
+        repoLink.rel = 'noopener noreferrer';
+        foot.appendChild(repoLink);
+      }
+      if (policy === 'verified_zip') {
+        foot.appendChild(makeActionBtn('受控ZIP更新', '', () => { installInput.click(); }));
+      }
       if (!isProtected) {
         foot.appendChild(makeActionBtn('卸载指引', '', () => {
           note.textContent = '卸载 ' + item.name + '：先停用，再移除 plugins/' + item.id + '/ 目录，最后到「插件」页重扫。';
@@ -442,8 +519,22 @@ function buildMarketplace(ctx) {
       foot.appendChild(el('span', 'setting-hint', '受保护组件，禁止 ZIP 覆盖'));
     } else if (item.installMode === 'bundled') {
       foot.appendChild(el('span', 'setting-hint', '随完整版内置（含脚本/sidecar），请使用官方发行包安装'));
+      if (safeRepo) {
+        const repoLink = el('a', 'tool-btn', '上游项目');
+        repoLink.href = safeRepo;
+        repoLink.target = '_blank';
+        repoLink.rel = 'noopener noreferrer';
+        foot.appendChild(repoLink);
+      }
     } else {
       foot.appendChild(makeActionBtn('导入 ZIP 安装', 'is-active', () => { installInput.click(); }));
+      if (safeRepo) {
+        const repoLink = el('a', 'tool-btn', '上游项目');
+        repoLink.href = safeRepo;
+        repoLink.target = '_blank';
+        repoLink.rel = 'noopener noreferrer';
+        foot.appendChild(repoLink);
+      }
       foot.appendChild(el('span', 'setting-hint', '支持官方独立 ZIP 校验安装'));
     }
 
@@ -459,10 +550,12 @@ function buildMarketplace(ctx) {
       if (selectedState === 'installed' && !it.installed) return false;
       if (selectedState === 'uninstalled' && it.installed) return false;
       if (selectedState === 'update_available' && it.versionStatus !== 'update_available') return false;
+      if (selectedState === 'upstream' && !it.upstream) return false;
       if (selectedState === 'local_only' && it.source !== 'local_only') return false;
       if (selectedState === 'warn' && it.liveStatus !== 'broken' && it.liveStatus !== 'warn') return false;
       if (!q) return true;
-      const hay = [it.id, it.name, it.description, it.category, it.versionStatus].join(' ').toLowerCase();
+      const upName = it.upstream && it.upstream.name ? it.upstream.name : '';
+      const hay = [it.id, it.name, it.description, it.category, it.versionStatus, upName, it.updatePolicy || ''].join(' ').toLowerCase();
       return hay.includes(q);
     });
 
@@ -525,6 +618,7 @@ function buildMarketplace(ctx) {
       const updateN = st.updateAvailable ?? fullItems.filter((x) => x.versionStatus === 'update_available').length;
       const localN = st.localOnly ?? fullItems.filter((x) => x.source === 'local_only').length;
       const warnN = st.brokenOrWarn ?? fullItems.filter((x) => x.liveStatus === 'broken' || x.liveStatus === 'warn').length;
+      const upstreamN = st.upstreamBacked ?? fullItems.filter((x) => Boolean(x.upstream)).length;
 
       kpiTotal.num.textContent = String(totalN);
       kpiEnabled.num.textContent = String(enabledN);
@@ -533,7 +627,7 @@ function buildMarketplace(ctx) {
       kpiUpdates.num.textContent = String(updateN);
       kpiLocal.num.textContent = String(localN);
       kpiWarn.num.textContent = String(warnN);
-      guideBlk.rightEl.textContent = `总计 ${totalN} · 已装 ${enabledN + disabledN} · 未装 ${availN} · 可升级 ${updateN} · 更新于 ${data.updatedAt || '-'}`;
+      guideBlk.rightEl.textContent = `总计 ${totalN} · 已装 ${enabledN + disabledN} · 未装 ${availN} · 可升级 ${updateN} · 上游 ${upstreamN} · 更新于 ${data.updatedAt || '-'}`;
       note.textContent = '已汇总所有市场登记与本地独有插件；支持按状态/分类筛选、版本对比、一键启停与重新扫描。';
 
       renderTabs();

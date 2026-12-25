@@ -9,6 +9,13 @@
   "order": 36,
   "icon": "tag",
   "description": "本地 ONNX 二次元/梗图角色图签器（按需热驻 + 空闲卸载 + dHash 缓存），辅助多模态认出角色与作品。",
+  "upstream": {
+    "name": "SmilingWolf/wd-swinv2-tagger-v3",
+    "repo": "https://huggingface.co/SmilingWolf/wd-swinv2-tagger-v3",
+    "author": "SmilingWolf",
+    "notice": "ONNX 模型由插件按需从模型仓或镜像下载，不包含在代码发行包内。"
+  },
+  "updatePolicy": "manual",
   "deps": [],
   "featureIds": [],
   "permissions": [

@@ -86,6 +86,8 @@ export default {
             installedVersion,
             latestVersion,
             versionStatus,
+            upstream: local?.upstream ?? null,
+            updatePolicy: local?.updatePolicy ?? 'manual',
             compat: checkEntryCompatibility(entry),
           };
         });
@@ -116,6 +118,8 @@ export default {
             installedVersion: String(p.version || '0.0.0'),
             latestVersion: null,
             versionStatus: 'local_only' as const,
+            upstream: p.upstream ?? null,
+            updatePolicy: p.updatePolicy ?? 'manual',
             compat: { compatible: true, reasons: [] },
           }));
 
@@ -131,6 +135,12 @@ export default {
           brokenOrWarn: items.filter((x) => x.liveStatus === 'broken' || x.liveStatus === 'warn').length,
           highRisk: items.filter((x) => x.riskTier === 'high').length,
           core: items.filter((x) => x.core).length,
+          upstreamBacked: items.filter((x) => Boolean(x.upstream)).length,
+          updatePolicies: {
+            manual: items.filter((x) => (x.updatePolicy || 'manual') === 'manual').length,
+            verified_zip: items.filter((x) => x.updatePolicy === 'verified_zip').length,
+            external_managed: items.filter((x) => x.updatePolicy === 'external_managed').length,
+          },
         };
 
         const categories = localOnlyItems.length > 0 && !reg.categories.some((c) => c.id === 'local')

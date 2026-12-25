@@ -44,4 +44,4 @@ flowchart LR
 
 ## 本期明确边界
 - 同桌面且具备键鼠控制权的部署，**不承诺**防借手自批；扩大授权保留在独立受保护的管理端/离线配置。
-- `qq-bridge` 不重写、不拆桥；通用核心不反向导入 `qq-bridge/`，保证 `core` 包无桥可独立加载与单测。
+- `qq-bridge` 不重写、不拆桥、**不升级为信息中枢**：它保持 QQ 协议适配器（Adapter）定位；信息中枢职责统一落在零 `qq-bridge` 依赖的 `server/core/entity-bridge.ts`（Hub），保证 `core` 包无桥可独立加载与单测。
