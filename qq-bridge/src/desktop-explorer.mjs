@@ -452,3 +452,114 @@ export function createExplorationRuntime({
     getStatus,
   };
 }
+
+/**
+ * Versioned skill promotion lifecycle with 1-click Undo rollback (OpenClaw-inspired):
+ *   draft -> verified (requires passing replay verification) -> active -> rolled_back
+ * Persists atomically inside `<baseDir>/vivian-skills/lifecycle.json`. Zero global singletons.
+ */
+export function createSkillLifecycleManager({ baseDir, now = () => Date.now() } = {}) {
+  const filePath = baseDir ? path.join(path.resolve(baseDir), 'vivian-skills', 'lifecycle.json') : '';
+  let memStore = {};
+
+  function loadAll() {
+    if (!filePath) return memStore;
+    try {
+      if (!fs.existsSync(filePath)) return {};
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveAll(data) {
+    if (!filePath) {
+      memStore = data;
+      return true;
+    }
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmp, filePath);
+    return true;
+  }
+
+  function registerDraft(slug, payload = {}) {
+    const key = cleanLine(slug, 48);
+    if (!key) return { ok: false, error: 'invalid_slug' };
+    const all = loadAll();
+    const prev = all[key];
+    const nextVersion = (prev?.version ?? 0) + 1;
+    all[key] = {
+      slug: key,
+      status: 'draft',
+      version: nextVersion,
+      payload: { ...payload },
+      history: prev ? [...(prev.history || []).slice(-9), { version: prev.version, status: prev.status, payload: prev.payload, at: prev.updatedAt }] : [],
+      verifiedAt: null,
+      promotedAt: null,
+      updatedAt: now(),
+    };
+    saveAll(all);
+    return { ok: true, entry: all[key] };
+  }
+
+  function recordReplayVerification(slug, { passed = false, note = '' } = {}) {
+    const key = cleanLine(slug, 48);
+    const all = loadAll();
+    const entry = all[key];
+    if (!entry) return { ok: false, error: 'skill_not_found' };
+    entry.verification = { passed: passed === true, note: cleanLine(note, 160), at: now() };
+    if (passed === true) {
+      entry.status = 'verified';
+      entry.verifiedAt = now();
+    } else if (entry.status === 'verified') {
+      entry.status = 'draft';
+    }
+    entry.updatedAt = now();
+    saveAll(all);
+    return { ok: true, entry };
+  }
+
+  function promoteSkill(slug) {
+    const key = cleanLine(slug, 48);
+    const all = loadAll();
+    const entry = all[key];
+    if (!entry) return { ok: false, error: 'skill_not_found' };
+    if (entry.status !== 'verified' || entry.verification?.passed !== true) {
+      return { ok: false, error: 'replay_verification_required' };
+    }
+    entry.history = [...(entry.history || []).slice(-9), { version: entry.version, status: entry.status, payload: entry.payload, at: entry.updatedAt }];
+    entry.status = 'active';
+    entry.promotedAt = now();
+    entry.updatedAt = now();
+    saveAll(all);
+    return { ok: true, entry };
+  }
+
+  function undoPromotion(slug) {
+    const key = cleanLine(slug, 48);
+    const all = loadAll();
+    const entry = all[key];
+    if (!entry) return { ok: false, error: 'skill_not_found' };
+    const hist = Array.isArray(entry.history) ? entry.history : [];
+    if (hist.length === 0) return { ok: false, error: 'no_previous_snapshot' };
+    const previous = hist.pop();
+    entry.history = hist;
+    entry.version = previous.version;
+    entry.payload = previous.payload;
+    entry.status = previous.status === 'active' ? 'active' : 'rolled_back';
+    entry.updatedAt = now();
+    saveAll(all);
+    return { ok: true, entry, restoredFromVersion: previous.version };
+  }
+
+  function getSkill(slug) {
+    const key = cleanLine(slug, 48);
+    const all = loadAll();
+    return all[key] ?? null;
+  }
+
+  return { registerDraft, recordReplayVerification, promoteSkill, undoPromotion, getSkill, listAll: () => loadAll() };
+}

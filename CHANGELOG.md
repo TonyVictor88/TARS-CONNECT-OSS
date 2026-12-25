@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.4.9 (2026-12-25)
+全面落地两期实测视频（Skydive 本地复刻 + 看视频插件三件套原理解析）精华与下一阶段三项王牌能力：**HSV 因果切点检测 + 陪看稳健护栏 + 多屏预取与后台操控接线 + 准双工语音纯核 + 第二通道 Webhook 适配器 + 探索技能回放晋升与一键 Undo**。
+
+- **#see 陪看底层与桌面操控全面接线**：
+  - 新增 `qq-bridge/src/hsv-cut-detector.mjs`：零模型三通道 HSV（环形色相距离 + 低饱和度降权 + 块运动补偿面积分数 + `0.4s` 跨帧叠化差分），因果输出 `cutsPerSecond`（杜绝概率/速率混用 30× 误判与积分阈值自抵消陷阱）。
+  - 新增 `qq-bridge/src/companion-loop-rules.mjs`：拆分系统可用性（`windowAlive`）与用户意图（`userExplicitlyClosed`）防休眠/心跳抖动误挂断；新增插话重写脚本队列（`popPendingForRewrite`）与「先占座再叫醒」（`reserveFrameAndWake`）。
+  - 新增 `qq-bridge/src/frame-prefetch-buffer.mjs`（多屏独立缓存禁拼图 + 非阻塞预取）与 `qq-bridge/src/background-input-driver.mjs`（复用 `dual_input.py` 后台键鼠，缺驱动/窗口硬拒绝不抢前台鼠标）。
+  - `qq-bridge/src/desktop-control.mjs`、`qq-bridge/src/bridge.js` 与 `qq-bridge/src/mcp-snowluma-safe.js` 全线接通 `ui_tree`（UI Automation 只读控件树）、`inputMode=background` 与 `prefetchBuffer`（描述与枚举严格对齐）。
+- **P0 信息中枢真数据面与受控插件更新器**：
+  - 新增 `server/routes/hub-status.ts`（`GET /api/hub/status`）与 `server/plugins/package-updater.ts`（`GET /api/plugins/updates/check` + `POST /api/plugins/updates/apply`：含 GitHub API `403/429` 直链回退、精确 `sizeBytes` + `SHA-256` 校验与自动备份回滚）。
+  - `server/memory/vector-store.ts` `health()` 补齐真实容量水位字段（`fillPercent` / `triggerPercent` / `shouldCompress` / `entries` / `maxEntries`）。
+- **下一阶段三项王牌纯逻辑核**：
+  - **准双工语音**（`server/core/duplex-voice.ts`）：短首句分句、流式 ASR 半句早决策（`act_now` / `wait_more` / `abort_and_revise`）与世代号打断语音队列。
+  - **第二通道薄适配器**（`server/adapters/webhook-channel-adapter.ts`）：零 `qq-bridge` 依赖，复用 `entity-bridge.ts` 唯一资源键、默认拒绝与零未授权正文泄漏，实战验证跨平台同号零串域。
+  - **技能库闭环**（`qq-bridge/src/desktop-explorer.mjs`）：`createSkillLifecycleManager` 支持 `draft → verified（必须过回放校验）→ active → 一键 Undo` 原子版本回滚。
+- **测试与 CI**：新增 `tests/test-p0-hub-and-updater.mjs`、`tests/test-skydive-desktop-upgrades.mjs`、`tests/test-see-hsv-and-companion-rules.mjs`、`tests/test-duplex-and-webhook-adapter.mjs` 并全部纳入 `.github/workflows/oss-ci.yml`。
+
 ## v0.4.8 (2026-12-25)
 落地可选第三方上游归属与分层更新策略契约（`upstream` + `updatePolicy`），升级插件市场与总览页信息拓扑，明确 `Entity-First` 信息中枢（Hub）与 `qq-bridge` 协议适配器（Adapter）边界。
 

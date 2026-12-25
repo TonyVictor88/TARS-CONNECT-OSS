@@ -1439,7 +1439,7 @@ const CATALOG_SUMMARIES = {
   qq_watch_together: '陪主人看他的屏幕（视频/游戏/直播）',
   // 看屏 / 中断草稿 / B 站上下文（WL-2）
   screen_view: '当场看一眼主人的屏幕：单帧或连续观察，图片直接进对话',
-  desktop_control: '本机电脑键鼠操控：status/screenshot/move/click/drag/scroll/type/key/focus_window/wait/batch（帧变化去重，仅主人私聊/控制台）',
+  desktop_control: '本机电脑键鼠操控：status/screenshot/ui_tree/move/click/drag/scroll/type/key/focus_window/wait/batch（支持 background 后台输入与帧预取去重，仅主人私聊/控制台）',
   autonomy_qq_interruption: '查/决定被中断的分段草稿（默认读当前会话；continue 会让桥真实续发未发完的段）',
   bilibili_watch_context: '按 BV 号取 B 站视频标题、UP 主、分 P、字幕清单与热评',
   qq_fetch_url: '读一个网页的正文（每轮最多 3 次）',
@@ -4501,22 +4501,28 @@ server.tool(
   'desktop_control',
   '操作主人本机电脑的鼠标与键盘（本地通用模型直接操控；Lumine 2 专用模型保留未启用）。' +
     '支持 action：status（查屏幕分辨率/光标/活动窗口/滑窗状态）、screenshot（截图并返回帧变化去重结果）、' +
+    'ui_tree（只读提取目标窗口 UI Automation 控件树及坐标，优先按控件点击）、' +
     'move（移动光标到 x,y）、click（点击 x,y，支持 button=left/right/middle、double=true）、' +
     'drag（从 x,y 拖到 toX,toY）、scroll（滚轮 delta，正上负下）、' +
     'type（通过剪贴板输入任意中文/英文 text，可选 pressEnter=true）、' +
     'key（按单键或组合键如 enter/esc/ctrl+s/alt+tab/w/space）、' +
     'focus_window（按 title 聚焦窗口）、wait（等待 ms）、batch（合并最多 8 步一次执行减少往返延迟）。' +
+    'move/click/key 支持可选 inputMode=background + targetTitle/hwnd（后台注入不抢前台鼠标，缺驱动或窗口时硬拒绝）。' +
     '写动作默认经过 allowDesktop 动作闸且群聊禁止；操作后默认自动回带变化后的画面帧。',
   {
     key: z.string().optional().describe('会话 key（group:群号 或 private:QQ号），用本轮唤醒提供的'),
     token: z.string().optional().describe('本轮唤醒提供的会话令牌'),
-    action: z.enum(['status', 'screenshot', 'move', 'click', 'drag', 'scroll', 'type', 'key', 'focus_window', 'wait', 'batch']).describe('动作类型'),
+    action: z.enum(['status', 'screenshot', 'ui_tree', 'move', 'click', 'drag', 'scroll', 'type', 'key', 'focus_window', 'wait', 'batch']).describe('动作类型'),
     x: z.number().optional().describe('目标 X 像素坐标'),
     y: z.number().optional().describe('目标 Y 像素坐标'),
     toX: z.number().optional().describe('drag 终点 X 坐标'),
     toY: z.number().optional().describe('drag 终点 Y 坐标'),
     button: z.enum(['left', 'right', 'middle']).optional().describe('click 按键，默认 left'),
     double: z.boolean().optional().describe('click 是否双击'),
+    inputMode: z.enum(['foreground', 'background']).optional().describe('输入模式：foreground（默认）或 background（后台不抢鼠标，需 targetTitle 或 hwnd）'),
+    targetTitle: z.string().optional().describe('background 输入的目标窗口标题关键字'),
+    hwnd: z.number().optional().describe('background 输入的目标窗口句柄（可选）'),
+    maxItems: z.number().optional().describe('ui_tree 返回的最大控件数量（1..120，默认 60）'),
     delta: z.number().optional().describe('scroll 滚动格数（正=向上，负=向下）'),
     text: z.string().optional().describe('type 要输入的文本（支持中文）'),
     pressEnter: z.boolean().optional().describe('type 后是否自动按回车'),
@@ -4528,7 +4534,7 @@ server.tool(
     verify: z.boolean().optional().describe('动作后是否抓帧比对变化'),
     steps: z.array(z.any()).optional().describe('batch 步骤数组（最多 8 步，不可嵌套 batch/status/screenshot）')
   },
-  async ({ key, token, action, x, y, toX, toY, button, double, delta, text, pressEnter, hotkey, title, target, region, ms, verify, steps }) => {
+  async ({ key, token, action, x, y, toX, toY, button, double, inputMode, targetTitle, hwnd, maxItems, delta, text, pressEnter, hotkey, title, target, region, ms, verify, steps }) => {
     try {
       rememberWatchKey(key);
       const headers = agentAuthHeader(key, token);
@@ -4542,6 +4548,10 @@ server.tool(
         ...(toY !== undefined ? { toY } : {}),
         ...(button !== undefined ? { button } : {}),
         ...(double !== undefined ? { double } : {}),
+        ...(inputMode !== undefined ? { inputMode } : {}),
+        ...(targetTitle !== undefined ? { targetTitle } : {}),
+        ...(hwnd !== undefined ? { hwnd } : {}),
+        ...(maxItems !== undefined ? { maxItems } : {}),
         ...(delta !== undefined ? { delta } : {}),
         ...(text !== undefined ? { text } : {}),
         ...(pressEnter !== undefined ? { pressEnter } : {}),

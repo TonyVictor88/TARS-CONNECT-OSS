@@ -246,6 +246,8 @@ import {
 // WhaleLife 移植（WL-3）：按需看屏复用 WL-1 的纯模块与 see.js 的抓帧/裁剪/灰度网格能力。
 import { screenView } from './whalelife-vision.mjs';
 import { createDesktopController } from './desktop-control.mjs';
+import { createFramePrefetchBuffer } from './frame-prefetch-buffer.mjs';
+import { createBackgroundInputExecutor } from './background-input-driver.mjs';
 import { createExplorationRuntime } from './desktop-explorer.mjs';
 import { probeUserIdleSec, readActivityHeatLevelSync } from './desktop-idle.mjs';
 import { resolveDailyOp } from './qq-daily-ops.mjs';
@@ -24666,10 +24668,15 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           const deskCfg = cfg.socialV2?.desktop && typeof cfg.socialV2.desktop === 'object' ? cfg.socialV2.desktop : {};
           const deskSeeCfg = cfg.socialV2?.see && typeof cfg.socialV2.see === 'object' ? cfg.socialV2.see : {};
           if (!_desktopCtrl) {
+            const deskGrab = (args) => captureScreenTargetFrame({ ...args, seeCfg: deskSeeCfg });
+            const deskPrefetch = createFramePrefetchBuffer({ grabFrame: deskGrab });
+            const deskBgExec = createBackgroundInputExecutor();
             _desktopCtrl = createDesktopController({
               config: deskCfg,
               canExecute: () => cfg.socialV2?.desktop?.enabled !== false && gateCheck('desktop', cfg.socialV2?.actionGate).allowed,
-              grabFrame: (args) => captureScreenTargetFrame({ ...args, seeCfg: deskSeeCfg }),
+              grabFrame: deskGrab,
+              prefetchBuffer: deskPrefetch,
+              backgroundExec: deskBgExec.execute,
             });
           }
           const desktopCtrl = _desktopCtrl;
@@ -24699,8 +24706,8 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
               return;
             }
           }
-          // 写动作统一过 actionGate allowDesktop 闸门
-          if (act !== 'status' && act !== 'screenshot') {
+          // 写动作统一过 actionGate allowDesktop 闸门（status / screenshot / ui_tree 为只读）
+          if (act !== 'status' && act !== 'screenshot' && act !== 'ui_tree') {
             const gate = gateCheck('desktop', cfg.socialV2?.actionGate);
             if (!gate.allowed) {
               log(`[desktop/control] ${gateLogLine('desktop_control', gate.flag, 'desktop')}`);
