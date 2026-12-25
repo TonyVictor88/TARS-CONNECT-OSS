@@ -2028,7 +2028,7 @@ const ROLES_DIR = path.join(ROOT, 'roles');
 const ROLE_NAME_MAX = 40;
 const ROLE_CONTENT_MAX_BYTES = 64 * 1024;
 // 注入上限：**按模式筛完小节之后**再截断，避免另一模式的专属内容白白占掉预算。
-// 默认 8000（2026-10 起：角色卡补了形象/圈层/白饭-token/开发事件梗，6000 会把
+// 默认 8000（角色卡段落较多时，6000 可能会截断后半段）
 // 末尾「你的样子」整段截掉——截断点落在卡尾而不是卡中，比调大预算更危险），
 // 仍是每条约 6~8k token 的成本护栏；可用 config.json 的 role.maxInjectChars 调整
 // （1000~20000）；启动时由 applyRoleInjectLimit() 写入。
@@ -3044,7 +3044,7 @@ function loadConfig() {
       surrenderProbability: 0,        // 已弃用：桥接不再直接生成退让短句（避免割裂），保留字段兼容旧配置
       // 摘要与展示
       maxReplyChars: 500,             // 单条 QQ 消息安全长度上限（防 AI 出 bug；分句交给 AI 用空格控制）
-      mustReplyKeywords: ['vivi', 'Vivi', '小v', '小V', 'Vivian', 'vivian'],
+      mustReplyKeywords: [],
       // 真人式多消息分条发送：按空格分句，AI 用空格表示“这里要分成下一条”
       burstEnabled: true,             // 总开关：是否允许按空格拆成多条 QQ 消息
       burstIntervalMinMs: 1000,       // 条间随机间隔下限（毫秒）
@@ -3108,7 +3108,7 @@ function loadConfig() {
         recommendedSleepMinMs: 300000,
         recommendedSleepMaxMs: 7200000,
         recommendedProbability: 0.05,
-        recommendedKeywords: ['vivi', 'Vivi', '小v', '小V', 'Vivian', 'vivian'],
+        recommendedKeywords: [],
         recommendedAtMention: true,
         recommendedNameMention: true,
         recommendedQuestion: true,
@@ -26205,7 +26205,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             const otherAt = msgsGuard.filter((m) => m && !m.isSelf).reduce((mx, m) => Math.max(mx, Number(m.time || 0)), 0);
             const unreadNow = Array.isArray(stGuard?.unread) ? stGuard.unread.length : 0;
             // 2026-11-07（V）：「只需要减少说话频次，别拦着她不说话」—— 这道闸默认**关**
-            // （她陪看时每 45 秒主动一句，被它拦得学会「等 Tony 接话」，正是主人点名要拆的行为）。
+            // （她陪看时每 45 秒主动一句，被它拦得学会「等主人接话」，正是需要避免的行为）。
             // 要再启用：config socialV2.selfTalkGuard.enabled = true（windowMs 照旧）。
             const guardEnabled = cfg.socialV2?.selfTalkGuard?.enabled === true;
             const windowMs = Math.max(30000, Number(cfg.socialV2?.selfTalkGuard?.windowMs) || 180000);
@@ -26376,7 +26376,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           // 面板会话（console:*）：不投递 QQ，逐条落 direct-chat 本地记录 + 同步二代会话状态（进记忆，不出 QQ）。
           if (isConsoleChatKey(key)) {
             if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-            const saved = appendDirectChatMessages(key, 'assistant', selfNickname || 'VIVIAN', messages);
+            const saved = appendDirectChatMessages(key, 'assistant', selfNickname || '助手', messages);
             if (saved.length !== messages.length) {
               sendJson({ ok: false, error: '面板消息未记录', key, sent: 0 }, 503);
               return;
@@ -26466,7 +26466,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             const otherAt = msgsGuard.filter((m) => m && !m.isSelf).reduce((mx, m) => Math.max(mx, Number(m.time || 0)), 0);
             const unreadNow = Array.isArray(stGuard?.unread) ? stGuard.unread.length : 0;
             // 2026-11-07（V）：「只需要减少说话频次，别拦着她不说话」—— 这道闸默认**关**
-            // （她陪看时每 45 秒主动一句，被它拦得学会「等 Tony 接话」，正是主人点名要拆的行为）。
+            // （她陪看时每 45 秒主动一句，被它拦得学会「等主人接话」，正是需要避免的行为）。
             // 要再启用：config socialV2.selfTalkGuard.enabled = true（windowMs 照旧）。
             const guardEnabled = cfg.socialV2?.selfTalkGuard?.enabled === true;
             const windowMs = Math.max(30000, Number(cfg.socialV2?.selfTalkGuard?.windowMs) || 180000);
@@ -27017,7 +27017,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (isConsoleChatKey(key)) {
             if (token && !agentTokenOk(key, token)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
             const said = typeof body.text === 'string' && body.text.trim() ? body.text.trim() : '[语音]';
-            const saved = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', said);
+            const saved = appendDirectChatMessage(key, 'assistant', selfNickname || '助手', said);
             if (!saved) { sendJson({ ok: false, error: '面板消息未记录', key, sent: 0 }, 503); return; }
             try {
               recordSentMessagesV2(key, [said]);
@@ -27175,7 +27175,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           if (isConsoleChatKey(key)) {
             if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
             const stickerLine = `[表情] ${stickerId}`;
-            const saved = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', stickerLine);
+            const saved = appendDirectChatMessage(key, 'assistant', selfNickname || '助手', stickerLine);
             if (!saved) { sendJson({ ok: false, error: '面板消息未记录', key, sent: 0 }, 503); return; }
             try {
               recordSentMessagesV2(key, [stickerLine]);
@@ -29533,7 +29533,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           { const err = sendAuthError(key, token); if (err) { sendJson({ ok: false, error: err }, 403); return; } }
           // 面板会话（console:*）：不走 QQ 发送队列，仅写入 direct-chat 本地流与二代记忆。
           if (isConsoleChatKey(key)) {
-            const saved = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', message);
+            const saved = appendDirectChatMessage(key, 'assistant', selfNickname || '助手', message);
             if (!saved) { sendJson({ ok: false, error: '面板消息未记录', key, sent: 0 }, 503); return; }
             try {
               recordSentMessagesV2(key, [message]);
@@ -30890,7 +30890,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     // 面板会话（console:*）：没有 QQ 收件人，直接落本地 direct-chat，不碰 OneBot。
     // 返回已完成的 Promise，保持调用方 `await sendToQQ(...)` 的语义不变。
     if (isConsoleChatKey(key)) {
-      const saved = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', msg);
+      const saved = appendDirectChatMessage(key, 'assistant', selfNickname || '助手', msg);
       if (saved) lastSendFailed.delete(key);
       else lastSendFailed.set(key, true);
       return Promise.resolve();
@@ -32641,7 +32641,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             const text = String(msg ?? '');
             await auditTextDeliveryV2(kind, id, text, text);
             assertSendAllowed();
-            const item = appendDirectChatMessage(key, 'assistant', selfNickname || 'VIVIAN', text);
+            const item = appendDirectChatMessage(key, 'assistant', selfNickname || '助手', text);
             if (!item) throw Error('面板消息未记录');
             sent.push(msg);
             sentIds.push(null);
@@ -35513,7 +35513,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
         // via:'watch' —— 这是她**看屏幕**时随口说的，不是对主人说的。
         // 她下次读上下文时靠这个标记区分两种"我说的话"。
         // 2026-11-21 契约 C1.3/C2.1：陪看台词不再直发主人 QQ；只落本地 console:watch 面板记录。
-        appendDirectChatMessage(WATCH_CONSOLE_KEY, 'assistant', 'vivian', result.text, { speaker: 'vivian' });
+        appendDirectChatMessage(WATCH_CONSOLE_KEY, 'assistant', '助手', result.text, { speaker: 'assistant' });
         w.sent += 1;
         // 状态层（2026-11-07 晚）：真的发出去了才算"这个状况里说过一句"。
         // 存原话（说话顺序），超过 6 句从最早的截断 —— 下一跳【现在的状况】里会原样列出来。
@@ -37705,7 +37705,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   }
 
   // 在会话状态上登记一个新的收尾后服务端观察窗口：preSleepWaitUntil = now + preSleepWaitMs（1~5 分钟可配）。
-  // 观察期内有新消息立刻唤醒报给 Vivi 接话，无新消息则到期静默收敛继续正常心跳。
+  // 观察期内有新消息立刻唤醒报给当前角色接话，无新消息则到期静默收敛继续正常心跳。
   function armPostFinishObservationV2(st, opts = {}) {
     if (!st) return planPostFinishObservationV2({ now: 0, expiresAt: 0 });
     const now = Number(opts.now) || Date.now();
@@ -37850,7 +37850,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
       const body = diaryMessageBodyV2(m);
       if (!body) return '';
       const isSelf = m && m.isSelf === true;
-      const who = isSelf ? 'vivi' : (String((m && (m.sender ?? m.ownerLabel)) ?? '').replace(/\s+/g, ' ').trim() || '某人');
+      const who = isSelf ? '自己' : (String((m && (m.sender ?? m.ownerLabel)) ?? '').replace(/\s+/g, ' ').trim() || '某人');
       return `${who}：${truncateText(body, 60)}`;
     }).filter(Boolean);
     return truncateText(`较早对话摘要（共 ${lines.length} 条）：\n${lines.join('\n')}`, 1200);
@@ -40023,7 +40023,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   // 是否"直接针对 AI"的提问/挑战：提到 AI 相关词且带疑问/比较，或对"你"开火，或追问催促
   function isDirectedAtAi(textContent) {
     const lower = String(textContent ?? '').toLowerCase();
-    const aiMention = /deepseek|claude|chatgpt|gpt|vivi|vivian|小v|ai|人工智障|机器人|模型/.test(lower);
+    const aiMention = /deepseek|claude|chatgpt|gpt|ai|人工智障|机器人|模型/.test(lower);
     const challenge = /强|弱|行不行|能不能|会不会|是不是|一半|水平|垃圾|废物|白嫖|菜|不如|厉害|赢|输|比.*强|比.*弱/.test(lower);
     const question = /[?？吗呢吧]|怎么|为什么|哪|谁/.test(lower);
     if (aiMention && (question || challenge)) return true;
@@ -42598,7 +42598,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   //    验证通过后把它设成 true 并重启 bridge 即启用，设回 false 即回滚。
   // ═══════════════════════════════════════════════════════════════════════════
 
-  const WAKE_LITE_IDENTITY = '你是谁：vivi。群里叫「小v」「Vivian」都认，@Vivian 就是叫你。别报模型名；被叫别的外号也不用认，笑一下、顺手换个话题，或者直接不接都行，不必为这个专门演一段。';
+  const WAKE_LITE_IDENTITY = '你是谁：以当前角色卡/人设为准，被 @ 或被叫到配置里的昵称就是叫你。别报模型名；被叫别的外号也不用认，笑一下、顺手换个话题，或者直接不接都行，不必为这个专门演一段。';
   const WAKE_LITE_STYLE = '别当客服，不用有求必应；可以拒、可以简短，但不故意答非所问。只按眼前快照与近期原文接话：遇跨话题断层、转发或未看[图片]时，先调 qq_get_recent_messages / qq_get_message_images 核对，勿用旧记忆硬套新消息，也别过度揣测潜台词。';
   // W75-2B（P1-1）：静态规则没可靠 bake 进 preset 时的极简保底锚（50~80 字）。
   // 只覆盖四条行为护栏，不重复完整规则段；bake 成功后（promptRulesPresetReady=true）不注入。
@@ -42883,7 +42883,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
         if (mem >= 2) {
           lines.push(`- 长期事实：memory_search(query="${q}", level="fact", days=30, k=6, content_max=200)`);
           lines.push(`- 踩过的坑：memory_search(query="${q}", level="lesson", days=30, k=6)`);
-          lines.push(`- 关于 Tony：memory_search(query="${q}", level="user", days=90, k=7)`);
+          lines.push(`- 关于主人：memory_search(query="${q}", level="user", days=90, k=7)`);
           lines.push(`- 话题主线：memory_search(query="${q}", level="topic", days=30, k=7)`);
         } else {
           lines.push(`- 今天定的事：memory_search(query="${q}", level="topic", days=1, k=5)`);
@@ -43145,7 +43145,7 @@ if (!lines.length) return '';
     // 和 moodLine 同区、放得很靠前，理由一样：位置太靠后会被长 prompt 淹没。
     // 开关 socialV2.identityAnchor：默认开，显式 false 才关。
     const identityAnchorLine = cfg.socialV2?.identityAnchor !== false
-      ? '【你是谁】你是 vivi，叫「小v」「Vivian」都认；被叫其他外号时别承认，自然带过即可，不用每次都顶一句或自嘲。\n\n'
+      ? '【你是谁】以当前角色卡/人设为准，被叫其他无关外号时别承认，自然带过即可，不用每次都顶一句或自嘲。\n\n'
       : '';
     // 情绪 + 口癖：桥接侧状态，随唤醒一起注入（都只有措辞，不带数字）。
     // 放得很靠前是因为这两段直接决定「这一轮她用什么口气说话」，位置太靠后会被长 prompt 淹没。
@@ -43477,7 +43477,7 @@ if (!lines.length) return '';
         reason,
         related: verdict.related === true,
         why: String(verdict.why ?? ''),
-        lastMsg: `${last.self ? 'vivi' : (last.sender || '某人')}：${String(last.text ?? '').slice(0, 60)}`,
+        lastMsg: `${last.self ? '自己' : (last.sender || '某人')}：${String(last.text ?? '').slice(0, 60)}`,
         latencyMs: Number(verdict.latencyMs) || 0,
         // 下面三个字段是给人看的补充，不属于契约里的必填项：
         //   shadow = 这一次是否真的会拦（false 才拦）；
@@ -44857,7 +44857,7 @@ if (!lines.length) return '';
         let reason = evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf);
         if (!reason && preSleepObsActive) {
           reason = 'preSleepObservation';
-          log(`[reserved2] 服务端观察窗口内收到新消息 ${key}，立即唤醒报给 Vivi 接话`);
+          log(`[reserved2] 服务端观察窗口内收到新消息 ${key}，立即唤醒报给当前角色接话`);
         }
         if (reason) {
           // W75-2B：把当前轮真实文本与数字 userId 交给唤醒构建，只用于「软技能按需召回」；
@@ -45186,7 +45186,7 @@ if (!lines.length) return '';
     } else if (st.wakeConfig?.triggers?.poke) {
       scheduleWakeV2(key, 'poke');
     } else if (preSleepObsActive) {
-      log(`[reserved2] 服务端观察窗口内收到拍一拍 ${key}，立即唤醒报给 Vivi`);
+      log(`[reserved2] 服务端观察窗口内收到拍一拍 ${key}，立即唤醒报给当前角色`);
       scheduleWakeV2(key, 'preSleepObservation');
     }
   }

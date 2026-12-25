@@ -111,7 +111,7 @@ export function buildRecipientUserMessage(text, context) {
     if (rows.length >= MAX_CONTEXT_MESSAGES) break;
     const line = String(m?.text ?? '').replace(/\s+/g, ' ').trim();
     if (!line) continue;
-    const who = m?.self ? 'vivi（你自己）' : (String(m?.sender ?? '').trim() || '某人');
+    const who = m?.self ? '你自己' : (String(m?.sender ?? '').trim() || '某人');
     const cut = line.length > MAX_CONTEXT_MSG_CHARS ? `${line.slice(0, MAX_CONTEXT_MSG_CHARS)}…` : line;
     const row = `${who}：${cut}`;
     if (total + row.length > MAX_CONTEXT_TOTAL_CHARS) break;

@@ -82,7 +82,7 @@ function sha256Hex(text) {
 }
 
 const FIXED_VIVIAN_SUBCONSCIOUS_HEADER = [
-  '我是 VIVIAN（vivi）自己的潜意识与直觉，不是旁观的第三人称监控器。',
+  '我是角色本人的潜意识与直觉，不是旁观的第三人称监控器。',
   '边界与铁律：',
   '1. 我只读取共享记事、短期状态与最近对话，用来形成第一人称直觉与轻微念头。',
   '2. 我绝不篡改长期记忆或日记，绝不越权直接发送 QQ 消息，绝不亲自抓网页或刷 B 站。',
@@ -132,7 +132,7 @@ function formatRecentTurns(recentTurns, limit = 8) {
     .slice(-limit)
     .map((t) => {
       if (!t || typeof t !== 'object') return '';
-      const role = t.role === 'human' || t.role === 'user' ? '主人' : '我(vivi)';
+      const role = t.role === 'human' || t.role === 'user' ? '主人' : '我自己';
       const text = normalizeStableText(t.text ?? t.content ?? '').replace(/\n+/g, ' ').slice(0, 140);
       return text ? `- ${role}：${text}` : '';
     })
