@@ -72,6 +72,7 @@ const COMMAND_USAGE = [
   'tarsctl verify --full [--changed|--scope ...] [--json]',
   'tarsctl ui <subcmd> [--json]    # 依赖 cli-ui.ts（W234-E），仅分支内动态 import',
   'tarsctl patch <subcmd> [--json] # 依赖 cli-patch.ts（W234-E），仅分支内动态 import',
+  'tarsctl kb <check|search <query>|unresolved> [--slot <id>] [--json]',
   '--base-url <url> 覆盖 console 默认地址 127.0.0.1:3210（也可用环境变量 TARS_BASE_URL）',
 ];
 
@@ -720,6 +721,36 @@ export async function dispatchTarsCli(
     return (await (fn as (...a: unknown[]) => Promise<Record<string, unknown>>)(rest[0], rest.slice(1), ctx));
   }
 
+  if (cmd === 'kb') {
+    const sub = String(rest[0] || 'check').trim().toLowerCase();
+    const kbMod = await import('../qq-bridge/src/knowledge-inspector.mjs');
+    const rootDir = ctx.rootDir ?? resolveDefaultRoot();
+    const slotIdx = rest.indexOf('--slot');
+    const slotId = slotIdx >= 0 && slotIdx + 1 < rest.length ? String(rest[slotIdx + 1]).trim() : '';
+    const kbOpts = slotId ? { slotId, force: true } : { force: true };
+    if (sub === 'check') {
+      const report = kbMod.inspectActiveSlotKnowledge(rootDir, kbOpts);
+      return { ok: report.ok, rc: report.ok ? 0 : 1, command: 'kb:check', report };
+    }
+    if (sub === 'search') {
+      const qParts: string[] = [];
+      for (let i = 1; i < rest.length; i += 1) {
+        if (rest[i] === '--slot') { i += 1; continue; }
+        if (rest[i].startsWith('--')) continue;
+        qParts.push(rest[i]);
+      }
+      const q = qParts.join(' ').trim();
+      const result = kbMod.searchActiveSlotKnowledge(rootDir, { ...kbOpts, query: q, limit: 20 });
+      return { ok: true, rc: 0, command: 'kb:search', ...result };
+    }
+    if (sub === 'unresolved') {
+      const snap = kbMod.loadSlotKnowledgeSnapshot(rootDir, kbOpts);
+      const openItems = (snap.unresolved?.items || []).filter((it: { status?: string }) => it && it.status === 'open');
+      return { ok: true, rc: 0, command: 'kb:unresolved', slotId: snap.slotId, total: openItems.length, items: openItems };
+    }
+    return { ok: false, rc: 2, command: `kb:${sub}`, error: `unknown_kb_subcommand:${sub}` };
+  }
+
   if (cmd === 'status' || cmd === 'doctor' || cmd === 'sync' || cmd === 'probe') {
     if (typeof ctx.wave1Handler === 'function') {
       return ctx.wave1Handler(cmd, rest);
@@ -767,6 +798,10 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
     }
     if (arg === '--port' && i + 1 < argv.length) {
       port = Number(argv[++i]);
+      continue;
+    }
+    if (arg === '--slot' && i + 1 < argv.length) {
+      positional.push('--slot', argv[++i]);
       continue;
     }
     if (arg === '--base-url' && i + 1 < argv.length) {
@@ -823,7 +858,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
       nowFn,
       root,
       0,
-      '用法：tarsctl <status|doctor|sync presets|verify|probe|restart|ui|patch> [--json]',
+      '用法：tarsctl <status|doctor|sync presets|verify|probe|restart|ui|patch|kb> [--json]',
       { commands: COMMAND_USAGE },
       [],
       ['tarsctl status --json', 'tarsctl doctor --json'],
@@ -831,7 +866,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
   }
 
   // W234-F：Wave 2 命令统一走 dispatchTarsCli，再包成 Wave 1 信封（不改既有命令行为）。
-  if (cmd === 'restart' || cmd === 'ui' || cmd === 'patch' || (cmd === 'verify' && full)) {
+  if (cmd === 'restart' || cmd === 'ui' || cmd === 'patch' || cmd === 'kb' || (cmd === 'verify' && full)) {
     const consoleBase = `http://${mergedDeps.host ?? '127.0.0.1'}:${mergedDeps.ports?.console ?? 3210}`;
     const raw = await dispatchTarsCli([cmd, ...positional.slice(1)], {
       baseUrl: consoleBase,
@@ -882,7 +917,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
     nowFn,
     root,
     2,
-    '用法：tarsctl <status|doctor|sync presets|verify|probe|restart|ui|patch> [--json]',
+    '用法：tarsctl <status|doctor|sync presets|verify|probe|restart|ui|patch|kb> [--json]',
     {
       commands: COMMAND_USAGE,
     },

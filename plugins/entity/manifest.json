@@ -54,6 +54,20 @@
       "readOnly": false
     }
   ],
+  "actions": [
+    {
+      "id": "snapshot",
+      "family": "entity",
+      "label": "打实体快照",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/entity/snapshot",
+      "body": { "label": "entity-manual" },
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "快照中…"
+    }
+  ],
   "ui": {
     "entry": "ui.js"
   }

@@ -31,6 +31,7 @@ import { looksLikeUnfinished } from './v2-wait.js';
 import { compactModelMessage, describeAge } from './qq-model-view.js';
 import { formatWakeClockTag, buildTimeMeaningNote, buildStaleReminderLine } from './time-sense.mjs';
 import { loadEntityPack, buildEntityIdentityLine } from './entity-pack.mjs';
+import { loadSlotKnowledgeSnapshot, buildMemeAssistFootnote } from './knowledge-inspector.mjs';
 import { safeFetchBuffer, looksLikeImageBuffer } from './safe-fetch.js';
 import { normalizeImageForModel } from './media-normalize.js';
 import { resizeForQq } from './qq-resize.js';
@@ -43105,6 +43106,24 @@ if (!lines.length) return '';
       const { chatMin, silentMin } = timeSenseCfg();
       return buildStaleReminderLine({ ageMin, ageText, chatMin, silentMin });
     })();
+    // L0/L1 本地梗词脚注与梗图三段拆解（零额外 LLM 成本，超 320 字截断，无命中为空）。
+    try {
+      const kbNewest = [...(Array.isArray(st?.unread) ? st.unread : [])].reverse().find((m) => m && !m.isSelf)
+        || [...(Array.isArray(st?.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf)
+        || null;
+      if (kbNewest) {
+        const kbText = String(kbNewest.text || kbNewest.content || kbNewest.plainText || '').trim();
+        const kbImgs = Array.isArray(kbNewest.images)
+          ? kbNewest.images.map((im) => String(im?.text || im?.hint || im?.ocrText || '')).filter(Boolean).join(' ')
+          : '';
+        const kbHint = [String(kbNewest.imageHint || kbNewest.ocrText || ''), kbImgs].filter(Boolean).join(' ');
+        if (kbText || kbHint) {
+          const kbSnap = loadSlotKnowledgeSnapshot(path.resolve(ROOT, '..'));
+          const memeFootnote = buildMemeAssistFootnote(kbText, kbSnap.store, { roomKey: key, imageHint: kbHint, maxLen: 320 });
+          if (memeFootnote) parts.push(memeFootnote);
+        }
+      }
+    } catch {}
     if (timeSenseLine) parts.push(timeSenseLine);
     // 收尾：首次 / replyCheck / timeout 给完整步骤，其余常态轮压成一句
     const fullClose = !dynamic || firstWake || reason === 'replyCheck' || reason === 'timeout';

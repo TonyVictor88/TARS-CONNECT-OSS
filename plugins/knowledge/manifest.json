@@ -1,0 +1,64 @@
+{
+  "contract": "v1",
+  "id": "knowledge",
+  "name": "知识库",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "new",
+  "stage": "now",
+  "order": 4,
+  "protected": true,
+  "icon": "tag",
+  "description": "槽位隔离的梗词与实体知识库：L0/L1 本地理解脚注、L3 待解梗本与外部 Agent 巡检查错",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/knowledge",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/knowledge/check",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/knowledge/upsert",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/knowledge/unresolved",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/knowledge/import-legacy",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "import-legacy",
+      "family": "knowledge",
+      "label": "迁入旧版词库",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/knowledge/import-legacy",
+      "body": { "includeSlang": true },
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "迁入中…"
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

@@ -61,6 +61,7 @@ import { cropImage as studioCrop, zoomImage as studioZoom, editImage as studioEd
 // MCP 侧只做工具接线，权限闸由 qq-tool-restrict 与桥端负责，handler 内不另做权限判断。
 import { querySelfMemories, upsertSelfMemory, removeSelfMemory } from './self-memory-store.mjs';
 import { loadEntityPack, applyEntitySelfUpdate, getEntityDriftStatus } from './entity-pack.mjs';
+import { logUnresolvedMemeForActiveSlot, searchActiveSlotKnowledge } from './knowledge-inspector.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -3146,6 +3147,39 @@ server.tool(
       return { content: [{ type: 'text', text: serializeModelData(res) }], isError: !res.ok };
     } catch (error) {
       return { content: [{ type: 'text', text: `实体包补充失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_knowledge_log_unresolved',
+  '遇到看不懂的群梗、黑话或梗图时，将其记入当前实体槽位的「待解梗本」（L3），供主人或外部 Agent 在控制台知识库中补全释义并巡检查错。也会顺手返回本地已核实词条的近似命中。',
+  {
+    term: z.string().min(2).max(80).describe('看不懂的词条/梗名或短语'),
+    context: z.string().max(240).optional().describe('可选：出现时的简短上下文摘录'),
+    roomKey: z.string().max(64).optional().describe('可选：会话 key（group:群号 / private:QQ号 / global）'),
+    kind: z.enum(['meme', 'slang', 'image_ref']).optional().describe('可选：类别（默认 meme）'),
+    imageHint: z.string().max(220).optional().describe('可选：本地图签或 OCR 提取的图片线索'),
+    note: z.string().max(200).optional().describe('可选：补充疑问'),
+  },
+  async ({ term, context, roomKey, kind, imageHint, note }) => {
+    try {
+      const repoRoot = path.resolve(ROOT, '..');
+      const localHits = searchActiveSlotKnowledge(repoRoot, { query: term, roomKey: roomKey || '', limit: 3 });
+      const res = logUnresolvedMemeForActiveSlot(repoRoot, {
+        term,
+        context: context || '',
+        roomKey: roomKey || 'global',
+        kind: kind || 'meme',
+        imageHint: imageHint || '',
+        note: note || '',
+      });
+      return {
+        content: [{ type: 'text', text: serializeModelData({ ...res, localHits: localHits.hits }) }],
+        isError: !res.ok,
+      };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `待解梗本记录失败：${error?.message ?? error}` }], isError: true };
     }
   }
 );

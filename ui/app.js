@@ -339,7 +339,7 @@ const NAV_CATEGORIES = [
 ];
 const NAV_CATEGORY_OF = {
   overview: 'daily', chat: 'daily', see: 'daily', 'low-power': 'daily',
-  entity: 'foundation', archive: 'foundation',
+  entity: 'foundation', archive: 'foundation', knowledge: 'foundation',
   vivian: 'adapters', tts: 'adapters', mood: 'adapters', 'wd-tagger': 'adapters',
   snowluma: 'adapters', anywhere: 'adapters', bridge: 'adapters', handoff: 'adapters',
   gate: 'system', plugins: 'system', marketplace: 'system', settings: 'system',
