@@ -8,7 +8,7 @@
   "stage": "P4",
   "order": 8,
   "icon": "swap",
-  "description": "单 VIVIAN 活跃持有 · 手动授权切换 · 存档点与局域网互通",
+  "description": "单实体活跃持有 · 手动授权切换 · 存档点与局域网互通",
   "deps": [],
   "featureIds": [],
   "platforms": ["pc", "android"],

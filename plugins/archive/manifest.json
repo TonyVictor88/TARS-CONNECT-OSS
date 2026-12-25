@@ -6,7 +6,7 @@
   "kind": "builtin",
   "origin": "legacy",
   "stage": "P3",
-  "order": 6,
+  "order": 3,
   "protected": true,
   "icon": "archive",
   "description": "持续备份批次与备份/校验/恢复",

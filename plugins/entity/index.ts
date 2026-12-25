@@ -23,6 +23,8 @@ import {
 } from '../../qq-bridge/src/entity-pack.mjs';
 import { auditAndCleanSelfMemory } from '../../qq-bridge/src/self-memory-store.mjs';
 import { auditAndCleanSlangEntries } from '../../qq-bridge/src/slang-learner.js';
+import { describeCognitiveArchitecture } from '../../qq-bridge/src/cognitive-layers.mjs';
+import { TarsSaveBus } from '../../server/memory/tars-save.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -51,11 +53,13 @@ export function buildEntitySnapshot(repoRoot = REPO_ROOT) {
   const active = loadEntityPack(repoRoot);
   const slots = listEntitySlots(repoRoot);
   const drift = getEntityDriftStatus(repoRoot, { slotId: active.slotId });
+  const cognitiveLayers = describeCognitiveArchitecture(repoRoot, { slotId: active.slotId });
   return {
     ok: true,
     active,
     slots,
     drift,
+    cognitiveLayers,
     updateBoundary: '升级仅替换代码目录（server/、ui/、plugins/、qq-bridge/src/），user-data/saves/<slotId>/ 永不覆盖。',
   };
 }
@@ -246,5 +250,28 @@ export default {
         },
       });
     }, { readOnly: false, delegateTokenGate: true, timeoutMs: 8000 });
+
+    ctx.addRoute('POST', '/api/entity/snapshot', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'entity',
+        tokenFamily: 'entity',
+        badJsonError: 'bad_request',
+        handler: async ({ body }) => {
+          const slotId = typeof body.slotId === 'string' && body.slotId.trim()
+            ? body.slotId.trim()
+            : loadEntityPack(REPO_ROOT).slotId;
+          if (!isValidSlotId(slotId)) {
+            ctx.json(res, 400, { ok: false, error: 'invalid_slot_id' });
+            return;
+          }
+          const label = typeof body.label === 'string' && body.label.trim()
+            ? body.label.trim().slice(0, 80)
+            : 'entity-manual';
+          const bus = new TarsSaveBus(path.join(REPO_ROOT, 'user-data', 'saves'));
+          const snapshot = bus.createSnapshot(slotId, label);
+          ctx.json(res, 200, { ok: true, slotId, snapshot, snapshotData: buildEntitySnapshot(REPO_ROOT) });
+        },
+      });
+    }, { readOnly: false, delegateTokenGate: true, timeoutMs: 10000 });
   },
 };

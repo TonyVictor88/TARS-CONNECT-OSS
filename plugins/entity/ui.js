@@ -372,6 +372,34 @@ function applySnapshot(st, snap) {
   st.statSlang.v.textContent = String(stats.slangCount ?? 0);
   st.statSkills.v.textContent = String(stats.skillsCount ?? 0);
 
+  st.layersGrid.replaceChildren();
+  const layers = snap.cognitiveLayers && Array.isArray(snap.cognitiveLayers.layers) ? snap.cognitiveLayers.layers : [];
+  for (const ly of layers) {
+    const card = st.ui.el('div', 'entity-layer-card');
+    card.style.display = 'flex';
+    card.style.flexDirection = 'column';
+    card.style.gap = '4px';
+    card.style.padding = '10px 12px';
+    card.style.background = 'var(--bg)';
+    card.style.border = '1px solid var(--line-soft)';
+    card.style.borderLeft = ly.state === 'warn' ? '2px solid var(--warn)' : '2px solid var(--led)';
+    const head = st.ui.el('div', 'entity-layer-label', ly.label || ly.id);
+    head.style.fontSize = '12.5px';
+    head.style.fontWeight = '600';
+    head.style.color = ly.state === 'warn' ? 'var(--warn)' : 'var(--led-hi)';
+    const own = st.ui.el('div', 'entity-layer-owner', ly.owner || '');
+    own.style.fontSize = '11.5px';
+    own.style.color = 'var(--fg-2)';
+    const det = st.ui.el('div', 'entity-layer-detail', ly.detail || '');
+    det.style.fontSize = '11px';
+    det.style.fontFamily = 'var(--font-mono)';
+    det.style.color = 'var(--text-faint)';
+    card.appendChild(head);
+    card.appendChild(own);
+    card.appendChild(det);
+    st.layersGrid.appendChild(card);
+  }
+
   renderDriftSection(st, snap.drift);
 }
 
@@ -492,12 +520,27 @@ function buildEntityView(root, data, ui, ctx) {
   actionRow.style.gap = '10px';
   const saveBtn = styleEntityBtn(ui.el('button', 'tool-btn', '保存实体配置并更新基线'), true);
   saveBtn.type = 'button';
+  const snapBtn = styleEntityBtn(ui.el('button', 'tool-btn', '立刻打个快照'), false);
+  snapBtn.type = 'button';
+  const archiveJumpBtn = styleEntityBtn(ui.el('button', 'tool-btn', '打开存档'), false);
+  archiveJumpBtn.type = 'button';
   st.statusEl = ui.el('span', 'entity-status', '');
   st.statusEl.style.fontSize = '12px';
   actionRow.appendChild(saveBtn);
+  actionRow.appendChild(snapBtn);
+  actionRow.appendChild(archiveJumpBtn);
   actionRow.appendChild(st.statusEl);
   b1.appendChild(actionRow);
   root.appendChild(b1);
+
+  /* 01.5 四层解耦架构（大脑 / 小脑 / 人设 / 人格） */
+  const bLayers = makeBlock(ui, '四层解耦架构（大脑与人设分离）');
+  st.layersGrid = ui.el('div', 'entity-layers-grid');
+  st.layersGrid.style.display = 'grid';
+  st.layersGrid.style.gridTemplateColumns = 'repeat(auto-fit, minmax(210px, 1fr))';
+  st.layersGrid.style.gap = '8px';
+  bLayers.appendChild(st.layersGrid);
+  root.appendChild(bLayers);
 
   /* 02 资产盘点（只读） */
   const b2 = makeBlock(ui, '资产盘点（只读）');
@@ -671,7 +714,30 @@ function buildEntityView(root, data, ui, ctx) {
       return;
     }
     if (res.data && res.data.snapshot) applySnapshot(st, res.data.snapshot);
-    setStatusText(st.statusEl, `已保存到 user-data/saves/${st.currentSlotId}/entity.json 并更新基线`, false);
+    setStatusText(st.statusEl, `已保存到 user-data/saves/${st.currentSlotId}/entity.json 并更新基线（桥接 :3100 将在 15s 内自动感知）`, false);
+  });
+
+  snapBtn.addEventListener('click', async () => {
+    const res = await postWithWriteGate(ctx, {
+      pluginId: 'entity',
+      family: 'entity',
+      action: 'entity',
+      url: '/api/entity/snapshot',
+      body: { slotId: st.currentSlotId, label: 'entity-manual' },
+      buttonEl: snapBtn,
+      lockKey: 'entity:snapshot',
+      busyText: '快照中…',
+    });
+    if (!res.ok) {
+      setStatusText(st.statusEl, res.error || '快照失败', true);
+      return;
+    }
+    const snapId = res.data && res.data.snapshot && res.data.snapshot.snapshotId ? res.data.snapshot.snapshotId : '';
+    setStatusText(st.statusEl, `已创建连带人设+记忆的原子快照：${snapId}`, false);
+  });
+
+  archiveJumpBtn.addEventListener('click', () => {
+    try { location.hash = '#archive'; } catch { /* noop */ }
   });
 
   const handleRollback = async (target, btnEl) => {

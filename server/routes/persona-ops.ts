@@ -35,6 +35,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { BRIDGE_CONFIG } from '../config.ts';
 import { handleWrite } from '../plugins/write-gate.ts';
+import { resolvePersonaCoreOwnership } from '../../qq-bridge/src/cognitive-layers.mjs';
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                */
@@ -441,7 +442,11 @@ export async function compactIdleSessions(
 
 /** 构造人设读写编排（依赖可注入，单测用临时目录 + 假压缩器）。 */
 export function createPersonaOps(deps: PersonaOpsDeps = {}): PersonaOps {
-  const personaPath = deps.personaPath ?? PERSONA_CORE_DEFAULT_PATH;
+  const resolveDefaultPersonaPath = (): string => {
+    const ownership = resolvePersonaCoreOwnership(REPO_ROOT);
+    return join(REPO_ROOT, ownership.activeRelativePath);
+  };
+  const personaPath = deps.personaPath ?? resolveDefaultPersonaPath();
   const historyDir = deps.historyDir ?? PERSONA_HISTORY_DEFAULT_DIR;
   const keep = deps.keep ?? PERSONA_SNAPSHOT_KEEP;
   const now = deps.now ?? (() => new Date());

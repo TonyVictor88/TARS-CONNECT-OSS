@@ -1,7 +1,7 @@
 {
   "contract": "v1",
   "id": "contract",
-  "name": "引导与设置",
+  "name": "帮助与引导",
   "version": "1.1.0",
   "kind": "builtin",
   "origin": "new",

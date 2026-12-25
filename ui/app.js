@@ -332,18 +332,18 @@ const NAV_SUPPRESSED = new Set(['settings', 'contract']);
    5 分类固定顺序输出；内置模块显式映射（注册表外的新插件回落 system）；
    帮助真身 HELP_MODULE_ID(contract) 不入分类，仍走 .side-foot 帮助入口。 */
 const NAV_CATEGORIES = [
-  { id: 'core', title: '总览与日常' },
-  { id: 'agent', title: '智能体与陪伴' },
-  { id: 'service', title: '服务接入' },
-  { id: 'ops', title: '运维与切换' },
-  { id: 'system', title: '插件与系统' },
+  { id: 'daily', title: '日常' },
+  { id: 'foundation', title: '实体底座' },
+  { id: 'adapters', title: '大脑与接入' },
+  { id: 'system', title: '治理与系统' },
 ];
 const NAV_CATEGORY_OF = {
-  overview: 'core', console: 'core', timeline: 'core',
-  vivian: 'agent', 'low-power': 'agent', mood: 'agent', chat: 'agent', see: 'agent',
-  snowluma: 'service', archive: 'service', tts: 'service', monitor: 'service',
-  gate: 'ops', guardian: 'ops', bridge: 'ops', handoff: 'ops', anywhere: 'ops',
-  plugins: 'system',
+  overview: 'daily', chat: 'daily', see: 'daily', 'low-power': 'daily',
+  entity: 'foundation', archive: 'foundation',
+  vivian: 'adapters', tts: 'adapters', mood: 'adapters', 'wd-tagger': 'adapters',
+  snowluma: 'adapters', anywhere: 'adapters', bridge: 'adapters', handoff: 'adapters',
+  gate: 'system', plugins: 'system', marketplace: 'system', settings: 'system',
+  contract: 'system', guardian: 'system', monitor: 'system', console: 'system', timeline: 'system',
 };
 const NAV_FALLBACK_CATEGORY = 'system';
 
@@ -450,6 +450,35 @@ function el(tag, className, text) {
 
 function setText(node, text) {
   if (node) node.textContent = text == null ? '' : String(text);
+}
+
+let inboxFirstHash = '#entity';
+async function refreshInboxBadge() {
+  const badge = $('inbox-badge');
+  if (!badge) return;
+  try {
+    const data = await fetchJson('/api/inbox/pending', 2500);
+    const total = Number(data && data.total) || 0;
+    const items = Array.isArray(data && data.items) ? data.items : [];
+    if (total <= 0 || items.length === 0) {
+      badge.hidden = true;
+      return;
+    }
+    inboxFirstHash = items[0].hash || '#entity';
+    badge.textContent = '待确认 ' + total;
+    badge.title = items.map((x) => `${x.label}: ${x.count}`).join(' / ');
+    badge.style.color = 'var(--warn)';
+    badge.style.borderColor = 'var(--warn)';
+    badge.hidden = false;
+    if (!badge.dataset.bound) {
+      badge.dataset.bound = '1';
+      badge.addEventListener('click', () => {
+        try { location.hash = inboxFirstHash; } catch { /* noop */ }
+      });
+    }
+  } catch {
+    badge.hidden = true;
+  }
 }
 
 /* 统一时间出口：24h / 12h 制式 + 是否带日期；状态栏、last-update、日志行都走这里，随设置联动。 */
@@ -729,6 +758,7 @@ async function refreshOnce() {
   hideLoadLine();
   updateAlert(!anyOk);
   setText($('last-update'), '更新于 ' + hms());
+  void refreshInboxBadge();
   fillBrand();
   reconcileAfterPlugins();
   updateStatusbar();
