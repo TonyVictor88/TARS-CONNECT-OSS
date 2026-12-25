@@ -846,7 +846,7 @@ const OFFLINE_RETRY_FAST_MS = 1000;      /* 点「恢复面板服务」后：1s 
 const OFFLINE_RETRY_WINDOW_MS = 15000;   /* 密集探测窗口：15s 内不恢复就露出手动兜底 */
 const OFFLINE_PROBE_TIMEOUT_MS = 1200;   /* 单次健康探针超时，必须远小于轮询的 8s */
 const OFFLINE_PROTOCOL_URI = 'tars-connect://start';
-const OFFLINE_HINT_IDLE = '本机恢复途径：桌面「TARS-CONNECT」图标，或双击 dist\\TARS-CONNECT.exe 重新拉起面板服务。';
+const OFFLINE_HINT_IDLE = '说明：上方倒计时仅检测服务是否已恢复，不会自动重启进程；点击「恢复面板服务」可唤醒启动器拉起，也可点桌面「TARS-CONNECT」图标。';
 /* 手动兜底命令：与 index.html 里 #offline-cmd 的静态文本同值。
    HTML 那份负责「脚本没跑到也能看见」，这份负责「复制按钮永不空转」，两处同改。 */
 const OFFLINE_START_CMD = 'powershell -NoProfile -Command "Start-Process -FilePath \'<TARS_ROOT>\\dist\\TARS-CONNECT.exe\'"';
@@ -1187,8 +1187,8 @@ function offlineRetryText() {
     return '正在尝试拉起并等待 3210 恢复…（1s 一次，剩 ' + Math.ceil(left / 1000) + 's）';
   }
   const secs = (Math.max(0, offline.nextRetryAt - now) / 1000).toFixed(1);
-  if (offline.recoverFailed) return '自动拉起未生效 · 仍每 3s 自动探测（下次 ' + secs + 's）';
-  return secs + 's 后自动重试 /api/health';
+  if (offline.recoverFailed) return '自动拉起未生效 · 仍每 3s 仅探测（下次 ' + secs + 's）';
+  return secs + 's 后重新检测服务是否恢复（仅探测，不自动重启）';
 }
 
 function offlineHintText() {
