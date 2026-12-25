@@ -222,7 +222,7 @@ async function fetchEntitySnapshot(ctx) {
   return r;
 }
 
-export function render(root, data, ui, ctx) {
+function buildEntityView(root, data, ui, ctx) {
   root.replaceChildren();
   root.style.display = 'flex';
   root.style.flexDirection = 'column';
@@ -425,8 +425,23 @@ export function render(root, data, ui, ctx) {
   }
 }
 
-export function update(root, data) {
-  if (root && root._entityState && data && data.ok) {
-    applySnapshot(root._entityState, data);
-  }
-}
+export default {
+  stage: 'now',
+  async render(ctx) {
+    const ui = ctx.ui;
+    const root = ui.el('div', 'blocks entity-page');
+    let initial = null;
+    try {
+      initial = await fetchEntitySnapshot(ctx);
+    } catch {
+      initial = null;
+    }
+    buildEntityView(root, initial, ui, ctx);
+    return root;
+  },
+  update(root, data) {
+    if (root && root._entityState && data && data.ok) {
+      applySnapshot(root._entityState, data);
+    }
+  },
+};
