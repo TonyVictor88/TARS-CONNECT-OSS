@@ -11,6 +11,7 @@ import { createActionFrameTracker } from './frame-diff-guard.mjs';
 export const DESKTOP_ACTIONS = Object.freeze([
   'status',
   'screenshot',
+  'ui_tree',
   'move',
   'click',
   'drag',
@@ -155,6 +156,9 @@ export function validateDesktopAction(input = {}, cfg = {}) {
     if (!['left', 'right', 'middle'].includes(button)) {
       return { ok: false, error: 'button 只能是 left / right / middle' };
     }
+    const inputMode = input.inputMode === 'background' ? 'background' : 'foreground';
+    const targetTitle = typeof input.targetTitle === 'string' ? input.targetTitle.trim().slice(0, 120) : '';
+    const hwnd = Number.isInteger(Number(input.hwnd)) && Number(input.hwnd) > 0 ? Number(input.hwnd) : 0;
     return {
       ok: true,
       spec: {
@@ -163,6 +167,9 @@ export function validateDesktopAction(input = {}, cfg = {}) {
         y: Math.round(Number(input.y)),
         button,
         double: input.double === true,
+        inputMode,
+        ...(targetTitle ? { targetTitle } : {}),
+        ...(hwnd ? { hwnd } : {}),
         verify: action === 'click' ? input.verify !== false : input.verify === true,
       },
     };
@@ -216,7 +223,29 @@ export function validateDesktopAction(input = {}, cfg = {}) {
   if (action === 'key') {
     const parsed = validateKeyCombo(input.key, { allowDangerousHotkeys: config.allowDangerousHotkeys });
     if (!parsed.ok) return parsed;
-    return { ok: true, spec: { action, key: parsed.canonical, vks: parsed.vks, verify: input.verify === true } };
+    const inputMode = input.inputMode === 'background' ? 'background' : 'foreground';
+    const targetTitle = typeof input.targetTitle === 'string' ? input.targetTitle.trim().slice(0, 120) : '';
+    const hwnd = Number.isInteger(Number(input.hwnd)) && Number(input.hwnd) > 0 ? Number(input.hwnd) : 0;
+    return {
+      ok: true,
+      spec: {
+        action,
+        key: parsed.canonical,
+        vks: parsed.vks,
+        inputMode,
+        ...(targetTitle ? { targetTitle } : {}),
+        ...(hwnd ? { hwnd } : {}),
+        verify: input.verify === true,
+      },
+    };
+  }
+
+  if (action === 'ui_tree') {
+    const title = typeof input.title === 'string' ? input.title.trim().slice(0, 120) : '';
+    const maxItems = Number.isInteger(Number(input.maxItems))
+      ? Math.max(1, Math.min(120, Number(input.maxItems)))
+      : 60;
+    return { ok: true, spec: { action, title, maxItems } };
   }
 
   if (action === 'focus_window') {
@@ -240,7 +269,7 @@ export function validateDesktopAction(input = {}, cfg = {}) {
     const compiled = [];
     for (let i = 0; i < steps.length; i += 1) {
       const sub = steps[i];
-      if (!sub || sub.action === 'batch' || sub.action === 'status' || sub.action === 'screenshot') {
+      if (!sub || sub.action === 'batch' || sub.action === 'status' || sub.action === 'screenshot' || sub.action === 'ui_tree') {
         return { ok: false, error: `batch 第 ${i + 1} 步不允许嵌套 ${sub?.action || '(空)'}` };
       }
       const res = validateDesktopAction({ ...sub, verify: false }, config);
@@ -401,6 +430,40 @@ foreach ($s in $steps) {${guard}
       Start-Sleep -Milliseconds ([int]$s.ms)
       $results += @{ action='wait'; ms=[int]$s.ms }
     }
+    'ui_tree' {
+      Add-Type -AssemblyName UIAutomationClient
+      Add-Type -AssemblyName UIAutomationTypes
+      $targetHwnd = [TarsDesktopNative]::GetForegroundWindow()
+      if ($null -ne $s.title -and ([string]$s.title).Trim().Length -gt 0) {
+        $needle = ([string]$s.title).ToLowerInvariant()
+        $found = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle.ToLowerInvariant().Contains($needle) } | Select-Object -First 1
+        if ($null -ne $found) { $targetHwnd = $found.MainWindowHandle }
+      }
+      $rootEl = [System.Windows.Automation.AutomationElement]::FromHandle($targetHwnd)
+      $maxN = if ($s.maxItems -gt 0) { [int]$s.maxItems } else { 60 }
+      $cond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+      $nodes = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+      $items = @()
+      foreach ($el in $nodes) {
+        if ($items.Count -ge $maxN) { break }
+        $nm = $el.Current.Name
+        $aid = $el.Current.AutomationId
+        $ct = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        $r = $el.Current.BoundingRectangle
+        if ($r.IsEmpty -or $r.Width -le 0 -or $r.Height -le 0) { continue }
+        if ([string]::IsNullOrWhiteSpace($nm) -and [string]::IsNullOrWhiteSpace($aid)) { continue }
+        $items += @{
+          name = [string]$nm
+          controlType = [string]$ct
+          automationId = [string]$aid
+          x = [int]($r.Left + $r.Width / 2)
+          y = [int]($r.Top + $r.Height / 2)
+          w = [int]$r.Width
+          h = [int]$r.Height
+        }
+      }
+      $results += @{ action='ui_tree'; window=$rootEl.Current.Name; count=$items.Count; items=$items }
+    }
   }
 }
 $outJson = @{ ok=(-not $cancelled); cancelled=$cancelled; screenWidth=$sw; screenHeight=$sh; results=$results } | ConvertTo-Json -Depth 5 -Compress
@@ -475,7 +538,9 @@ export function defaultExecWin32(stepsPayload, { timeoutMs = 15000, beforeStep }
 export function createDesktopController({
   config = {},
   execWin32 = defaultExecWin32,
+  backgroundExec = null,
   grabFrame = null,
+  prefetchBuffer = null,
   clock = () => performance.now(),
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   canExecute = () => true,
@@ -513,9 +578,17 @@ export function createDesktopController({
   }
 
   async function captureDiff(step, actionLabel, targetArgs = {}) {
-    if (typeof grabFrame !== 'function') return { frame: null, diff: null };
+    const screenKey = targetArgs.title ? `window:${targetArgs.title}` : String(targetArgs.target || 'screen');
+    const fetchShot = async () => {
+      if (prefetchBuffer && typeof prefetchBuffer.consumeOrCapture === 'function') {
+        return prefetchBuffer.consumeOrCapture(screenKey, targetArgs);
+      }
+      if (typeof grabFrame === 'function') return grabFrame(targetArgs);
+      return null;
+    };
+    if (!prefetchBuffer && typeof grabFrame !== 'function') return { frame: null, diff: null };
     try {
-      const shot = await grabFrame(targetArgs);
+      const shot = await fetchShot();
       if (!shot?.ok || !Buffer.isBuffer(shot.buffer) || shot.buffer.length === 0) {
         return { frame: null, diff: { changed: false, reason: 'capture_failed', error: shot?.error || 'no_buffer' } };
       }
@@ -527,6 +600,7 @@ export function createDesktopController({
           width: shot.width || null,
           height: shot.height || null,
           targetLabel: shot.targetLabel || '',
+          ...(shot.prefetched ? { prefetched: true } : {}),
         },
         diff,
       };
@@ -563,6 +637,21 @@ export function createDesktopController({
           summaryText: snap.summaryText,
         },
         dedicatedModelNote: '当前为本机通用模型操控（约 0.3~0.5 次/秒，batch 可合并最多 8 步）；Lumine 2 专用模型权重保留于 <LUMINE2_ROOT>\\weights\\Lumine2 未启用。',
+      };
+    }
+
+    if (spec.action === 'ui_tree') {
+      const native = await execWin32([spec]);
+      if (!native || native.ok === false) {
+        return { ok: false, action: 'ui_tree', error: native?.error || 'ui_tree_failed' };
+      }
+      const r0 = native.results?.[0] || native;
+      return {
+        ok: true,
+        action: 'ui_tree',
+        window: r0.window || '',
+        count: r0.count ?? (Array.isArray(r0.items) ? r0.items.length : 0),
+        items: Array.isArray(r0.items) ? r0.items : [],
       };
     }
 
@@ -606,7 +695,20 @@ export function createDesktopController({
     const step = ++stepSeq;
 
     const payload = spec.action === 'batch' ? spec.steps : [spec];
-    const native = await execWin32(payload, { beforeStep });
+    const useBackground = spec.inputMode === 'background';
+    let native;
+    if (useBackground) {
+      // Fail closed: never silently fall back to foreground cursor hijacking!
+      if (!backgroundExec || typeof backgroundExec !== 'function') {
+        return { ok: false, action: spec.action, step, error: 'background_input_driver_unavailable' };
+      }
+      if (!spec.targetTitle && !spec.hwnd) {
+        return { ok: false, action: spec.action, step, error: 'background_input_requires_window' };
+      }
+      native = await backgroundExec(payload, { targetTitle: spec.targetTitle || '', hwnd: spec.hwnd || 0, beforeStep });
+    } else {
+      native = await execWin32(payload, { beforeStep });
+    }
     if (native?.cancelled) {
       return { ok: false, cancelled: true, action: spec.action, step, results: native.results ?? [], error: '桌面操作已中止' };
     }
@@ -628,6 +730,9 @@ export function createDesktopController({
       if (frame && diff?.changed !== false) out.frame = frame;
       const snap = tracker.snapshot();
       out.tracker = { activeCount: snap.activeCount, evictedCount: snap.evictedCount, dedupedCount: snap.dedupedCount, summaryText: snap.summaryText };
+      if (prefetchBuffer && typeof prefetchBuffer.trigger === 'function') {
+        prefetchBuffer.trigger('screen', { target: 'screen' });
+      }
     }
     return out;
   }
