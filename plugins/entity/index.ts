@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: MIT
+// entity · 可挂载实体包管理（零轮询、零硬编码人设、更新器永远跳过 user-data/saves/<slotId>/）。
+//   GET  /api/entity              当前挂载实体 + 所有槽位 + 只读资产计数
+//   GET  /api/entity/health-check 按需运行只读人设一致性/防投毒体检（复用 self-memory 与 slang 审计）
+//   POST /api/entity/config       保存当前槽位 entity.json（经 write-gate 门链原子落盘）
+//   POST /api/entity/switch       切换 active-save.json 挂载槽位（经 write-gate 门链原子落盘）
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { handleWrite } from '../../server/plugins/write-gate.ts';
+import {
+  isValidSlotId,
+  listEntitySlots,
+  loadEntityPack,
+  saveEntityConfigAtomic,
+  setActiveSlotAtomic,
+} from '../../qq-bridge/src/entity-pack.mjs';
+import { auditAndCleanSelfMemory } from '../../qq-bridge/src/self-memory-store.mjs';
+import { auditAndCleanSlangEntries } from '../../qq-bridge/src/slang-learner.js';
+
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+
+export const pageMeta = {
+  sub: '可挂载实体包 · 人物卡 / 记忆 / 一致性体检',
+  icon: 'layers',
+  stage: 'now',
+  featureIds: [],
+};
+
+function readSlangEntriesSafe(filePath: string): unknown[] {
+  try {
+    if (!fs.existsSync(filePath)) return [];
+    const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (Array.isArray(data)) return data;
+    if (Array.isArray(data?.entries)) return data.entries;
+    if (Array.isArray(data?.items)) return data.items;
+    if (Array.isArray(data?.terms)) return data.terms;
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export function buildEntitySnapshot(repoRoot = REPO_ROOT) {
+  const active = loadEntityPack(repoRoot);
+  const slots = listEntitySlots(repoRoot);
+  return {
+    ok: true,
+    active,
+    slots,
+    updateBoundary: '升级仅替换代码目录（server/、ui/、plugins/、qq-bridge/src/），user-data/saves/<slotId>/ 永不覆盖。',
+  };
+}
+
+export function runEntityHealthCheck(repoRoot = REPO_ROOT) {
+  const active = loadEntityPack(repoRoot);
+  const slotDir = path.join(repoRoot, 'user-data', 'saves', active.slotId);
+  const selfMemSlot = path.join(slotDir, 'self-memory.json');
+  const selfMemPath = fs.existsSync(selfMemSlot)
+    ? selfMemSlot
+    : path.join(repoRoot, 'qq-bridge', 'state', 'vivian-self-memory.json');
+  const slangSlot = path.join(slotDir, 'slang.json');
+  const slangPath = fs.existsSync(slangSlot)
+    ? slangSlot
+    : path.join(repoRoot, 'qq-bridge', 'state', 'slang.json');
+
+  let selfMemSuspicious: Array<{ id: string; reasons: string[]; text: string }> = [];
+  let selfMemTotal = 0;
+  try {
+    if (fs.existsSync(selfMemPath)) {
+      const res = auditAndCleanSelfMemory({ storePath: selfMemPath, apply: false });
+      selfMemTotal = Number(res?.stats?.totalBefore ?? res?.stats?.totalAfter ?? res?.stats?.total ?? 0);
+      selfMemSuspicious = (Array.isArray(res?.suspicious) ? res.suspicious : []).slice(0, 20).map((s) => ({
+        id: String(s?.id || ''),
+        reasons: Array.isArray(s?.reasons) ? s.reasons.map(String) : [],
+        text: String(s?.text || '').slice(0, 120),
+      }));
+    }
+  } catch {
+    selfMemSuspicious = [];
+  }
+
+  let slangSuspicious: Array<{ term: string; reasons: string[]; text: string }> = [];
+  let slangTotal = 0;
+  let slangNotesCount = 0;
+  try {
+    const entries = readSlangEntriesSafe(slangPath);
+    slangTotal = entries.length;
+    if (entries.length > 0) {
+      const res = auditAndCleanSlangEntries(entries, { apply: false });
+      const all = Array.isArray(res?.suspicious) ? res.suspicious : [];
+      const severe = all.filter((s) => Array.isArray(s?.reasons) && s.reasons.some((r) => !String(r).startsWith('high_risk_flagged')));
+      slangNotesCount = all.length - severe.length;
+      slangSuspicious = severe.slice(0, 20).map((s) => ({
+        term: String(s?.content || s?.term || ''),
+        reasons: Array.isArray(s?.reasons) ? s.reasons.map(String) : [],
+        text: String(s?.meaning || s?.text || '').slice(0, 120),
+      }));
+    }
+  } catch {
+    slangSuspicious = [];
+  }
+
+  return {
+    ok: true,
+    checkedAt: Date.now(),
+    slotId: active.slotId,
+    readOnly: true,
+    selfMemory: {
+      exists: fs.existsSync(selfMemPath),
+      total: selfMemTotal,
+      suspiciousCount: selfMemSuspicious.length,
+      suspicious: selfMemSuspicious,
+    },
+    slang: {
+      exists: fs.existsSync(slangPath),
+      total: slangTotal,
+      noteCount: slangNotesCount,
+      suspiciousCount: slangSuspicious.length,
+      suspicious: slangSuspicious,
+    },
+    totalFlags: selfMemSuspicious.length + slangSuspicious.length,
+  };
+}
+
+export default {
+  async register(ctx) {
+    ctx.addRoute('GET', '/api/entity', async (_req, res) => {
+      try {
+        ctx.json(res, 200, buildEntitySnapshot(REPO_ROOT));
+      } catch (err) {
+        ctx.json(res, 500, { ok: false, error: 'entity_read_failed', detail: String((err as Error)?.message ?? err) });
+      }
+    }, { readOnly: true, cacheMs: 0, timeoutMs: 5000 });
+
+    ctx.addRoute('GET', '/api/entity/health-check', async (_req, res) => {
+      try {
+        ctx.json(res, 200, runEntityHealthCheck(REPO_ROOT));
+      } catch (err) {
+        ctx.json(res, 500, { ok: false, error: 'entity_health_check_failed', detail: String((err as Error)?.message ?? err) });
+      }
+    }, { readOnly: true, cacheMs: 0, timeoutMs: 8000 });
+
+    ctx.addRoute('POST', '/api/entity/config', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'entity',
+        tokenFamily: 'entity',
+        badJsonError: 'bad_request',
+        handler: async ({ body }) => {
+          const requestedSlot = typeof body.slotId === 'string' && body.slotId.trim()
+            ? body.slotId.trim()
+            : loadEntityPack(REPO_ROOT).slotId;
+          if (!isValidSlotId(requestedSlot)) {
+            ctx.json(res, 400, { ok: false, error: 'invalid_slot_id' });
+            return;
+          }
+          const saved = saveEntityConfigAtomic(REPO_ROOT, requestedSlot, body.config ?? body);
+          ctx.json(res, 200, { ok: true, slotId: requestedSlot, config: saved, snapshot: buildEntitySnapshot(REPO_ROOT) });
+        },
+      });
+    }, { readOnly: false, delegateTokenGate: true, timeoutMs: 8000 });
+
+    ctx.addRoute('POST', '/api/entity/switch', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'entity',
+        tokenFamily: 'entity',
+        badJsonError: 'bad_request',
+        handler: async ({ body }) => {
+          const slotId = typeof body.slotId === 'string' ? body.slotId.trim() : '';
+          if (!isValidSlotId(slotId)) {
+            ctx.json(res, 400, { ok: false, error: 'invalid_slot_id' });
+            return;
+          }
+          setActiveSlotAtomic(REPO_ROOT, slotId);
+          ctx.json(res, 200, { ok: true, activeSlotId: slotId, snapshot: buildEntitySnapshot(REPO_ROOT) });
+        },
+      });
+    }, { readOnly: false, delegateTokenGate: true, timeoutMs: 5000 });
+  },
+};

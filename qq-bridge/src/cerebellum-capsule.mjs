@@ -93,12 +93,16 @@ const FIXED_VIVIAN_SUBCONSCIOUS_HEADER = [
 /**
  * 构建 KV Cache 友好的静态 system 前缀（字节高度稳定，上限 550 tok）。
  */
-export function buildStaticPersonaPrefix({ personaCoreDigest = '', pinnedSelfMemory = '' } = {}) {
-  const sections = [FIXED_VIVIAN_SUBCONSCIOUS_HEADER];
+export function buildStaticPersonaPrefix({ personaCoreDigest = '', pinnedSelfMemory = '', entityName = '' } = {}) {
+  const cleanName = String(entityName ?? '').trim().slice(0, 32);
+  const header = cleanName
+    ? FIXED_VIVIAN_SUBCONSCIOUS_HEADER.replace('角色本人', cleanName)
+    : FIXED_VIVIAN_SUBCONSCIOUS_HEADER;
+  const sections = [header];
   const core = normalizeStableText(personaCoreDigest);
   const pinned = normalizeStableText(pinnedSelfMemory);
 
-  const headerTokens = estimateTokens(FIXED_VIVIAN_SUBCONSCIOUS_HEADER);
+  const headerTokens = estimateTokens(header);
   let remaining = Math.max(0, CAPSULE_BUDGETS.staticPrefixMaxTokens - headerTokens - 12);
 
   if (core && remaining > 24) {
@@ -126,13 +130,14 @@ export function buildStaticPersonaPrefix({ personaCoreDigest = '', pinnedSelfMem
   };
 }
 
-function formatRecentTurns(recentTurns, limit = 8) {
+function formatRecentTurns(recentTurns, limit = 8, entityName = '') {
   if (!Array.isArray(recentTurns) || recentTurns.length === 0) return '(无近期对话)';
+  const selfLabel = String(entityName ?? '').trim() ? `我(${String(entityName).trim()})` : '我自己';
   return recentTurns
     .slice(-limit)
     .map((t) => {
       if (!t || typeof t !== 'object') return '';
-      const role = t.role === 'human' || t.role === 'user' ? '主人' : '我自己';
+      const role = t.role === 'human' || t.role === 'user' ? '主人' : selfLabel;
       const text = normalizeStableText(t.text ?? t.content ?? '').replace(/\n+/g, ' ').slice(0, 140);
       return text ? `- ${role}：${text}` : '';
     })

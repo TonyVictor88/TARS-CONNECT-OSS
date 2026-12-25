@@ -102,7 +102,7 @@ export const RECIPIENT_SYSTEM_PROMPT = `你在判断一句话的性质：它是*
  * @param {Array<{sender?:string,text?:string,self?:boolean}>} context 最近的对话（正序）
  * @returns {string} 空串表示没有可判内容（调用方直接放行）
  */
-export function buildRecipientUserMessage(text, context) {
+export function buildRecipientUserMessage(text, context, opts = {}) {
   const body = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT_CHARS);
   if (!body) return '';
   const rows = [];
@@ -111,7 +111,8 @@ export function buildRecipientUserMessage(text, context) {
     if (rows.length >= MAX_CONTEXT_MESSAGES) break;
     const line = String(m?.text ?? '').replace(/\s+/g, ' ').trim();
     if (!line) continue;
-    const who = m?.self ? '你自己' : (String(m?.sender ?? '').trim() || '某人');
+    const selfTag = opts?.selfName ? `${String(opts.selfName).trim()}（你自己）` : '你自己';
+    const who = m?.self ? selfTag : (String(m?.sender ?? '').trim() || '某人');
     const cut = line.length > MAX_CONTEXT_MSG_CHARS ? `${line.slice(0, MAX_CONTEXT_MSG_CHARS)}…` : line;
     const row = `${who}：${cut}`;
     if (total + row.length > MAX_CONTEXT_TOTAL_CHARS) break;

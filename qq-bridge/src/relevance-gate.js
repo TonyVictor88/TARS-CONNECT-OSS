@@ -40,10 +40,19 @@ const MAX_MESSAGE_CHARS = 140;
 // ── 判定提示词 ────────────────────────────────────────────────────────────
 // 判据只看一件事：这段话里有没有在说她 / 点她 / 问她，或者是一件她插嘴会有用的事。
 // 最后一条「拿不准给 false」是刻意的默认偏置 —— 与「无关的 95% 跳过」是同一件事。
-export const GATE_SYSTEM_PROMPT = `你在判断一件事：QQ 群里刚冒出来的这几条消息，值不值得把当前角色从后台叫醒。
+export function buildGateSystemPrompt(entity) {
+  const name = String(entity?.displayName ?? '').trim();
+  const nicks = Array.isArray(entity?.nicknames) ? entity.nicknames.map((n) => String(n || '').trim()).filter(Boolean) : [];
+  const label = name ? `「${name}」` : '当前角色';
+  const alias = nicks.length ? `（也叫「${nicks.join('」「')}」）` : '';
+  const summary = String(entity?.personaSummary ?? '').trim();
+  const whoLine = name
+    ? `${name}${alias}，群里的常驻成员。${summary ? `${summary}` : ''}跟这些人已经熟了，会插话、会吐槽、会陪着聊，但不想每句都接。`
+    : '当前配置的角色，群里的常驻成员。跟这些人已经熟了，会插话、会吐槽、会陪着聊，但不想每句都接。';
+  return `你在判断一件事：QQ 群里刚冒出来的这几条消息，值不值得把${label}从后台叫醒。
 
 【她是谁】
-当前配置的角色，群里的常驻成员。跟这些人已经熟了，会插话、会吐槽、会陪着聊，但不想每句都接。
+${whoLine}
 她不在场的时候，群里照样在聊她听不懂或者不关心的事——那种时候她安静待着就好。
 
 【只回答一个问题】
@@ -65,6 +74,9 @@ related = false，这些情况一律 false：
 
 【输出】只输出一个 JSON，不要解释，不要代码围栏，不要多余文字：
 {"related": true, "why": "一句话理由（中文，20 字以内）"}`;
+}
+
+export const GATE_SYSTEM_PROMPT = buildGateSystemPrompt();
 
 /**
  * 拼「要判断的这几条消息」。messages 由桥按时间正序整理好：
@@ -74,10 +86,11 @@ related = false，这些情况一律 false：
 export function buildGateUserMessage(messages, opts = {}) {
   const list = Array.isArray(messages) ? messages : [];
   const rows = [];
+  const selfTag = opts?.selfName ? `${String(opts.selfName).trim()}（你自己）` : '你自己';
   for (const m of list) {
     const text = String(m?.text ?? '').replace(/\s+/g, ' ').trim();
     if (!text) continue;
-    const who = m?.self ? '你自己' : (String(m?.sender ?? '').trim() || '某人');
+    const who = m?.self ? selfTag : (String(m?.sender ?? '').trim() || '某人');
     const body = text.length > MAX_MESSAGE_CHARS ? `${text.slice(0, MAX_MESSAGE_CHARS)}…` : text;
     rows.push(`${who}：${body}`);
   }

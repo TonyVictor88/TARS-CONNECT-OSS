@@ -30,6 +30,7 @@ import { SENSITIVE_RE } from './sensitive.js';
 import { looksLikeUnfinished } from './v2-wait.js';
 import { compactModelMessage, describeAge } from './qq-model-view.js';
 import { formatWakeClockTag, buildTimeMeaningNote, buildStaleReminderLine } from './time-sense.mjs';
+import { loadEntityPack, buildEntityIdentityLine } from './entity-pack.mjs';
 import { safeFetchBuffer, looksLikeImageBuffer } from './safe-fetch.js';
 import { normalizeImageForModel } from './media-normalize.js';
 import { resizeForQq } from './qq-resize.js';
@@ -42318,7 +42319,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     const staleNow = ageMin >= chatMin;
     const tooOld = ageMin >= silentMin;
     const lines = [
-      `【时间感：先看消息多旧，再决定怎么开口】${buildTimeMeaningNote(now, { customDates: cfg.socialV2?.timeSense?.customDates })}；最新一条来自「${sender}」，是 ${ageText} 之前发的（${localClockText(newest.time)}）。`,
+      `【时间感：先看消息多旧，再决定怎么开口】${buildTimeMeaningNote(now, { customDates: mergedCustomDates() })}；最新一条来自「${sender}」，是 ${ageText} 之前发的（${localClockText(newest.time)}）。`,
       '- 消息里的 at 是本地时间、ago 是距现在多久；开口前先确认最新那条的 ago，不要凭感觉当成"刚刚"。',
       `- ${chatMin} 分钟以内：正常接，当实时对话。`
     ];
@@ -42598,6 +42599,27 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   //    验证通过后把它设成 true 并重启 bridge 即启用，设回 false 即回滚。
   // ═══════════════════════════════════════════════════════════════════════════
 
+  // Active Entity Pack cache (read-only from user-data/saves/<slotId>/entity.json; 15s TTL, zero polling).
+  let entityPackCache = { at: 0, config: null };
+  function getMountedEntityConfig() {
+    const now = Date.now();
+    if (entityPackCache.config && now - entityPackCache.at < 15000) return entityPackCache.config;
+    try {
+      const cfg = loadEntityPack(path.resolve(ROOT, '..')).config;
+      entityPackCache = { at: now, config: cfg };
+      return cfg;
+    } catch {
+      return entityPackCache.config || { displayName: '', nicknames: [], mustReplyKeywords: [], recommendedKeywords: [], customDates: [], personaSummary: '', ownerLabel: '主人' };
+    }
+  }
+  function mergedCustomDates() {
+    const ec = getMountedEntityConfig();
+    const out = [];
+    if (Array.isArray(ec.customDates)) out.push(...ec.customDates);
+    if (Array.isArray(cfg.socialV2?.timeSense?.customDates)) out.push(...cfg.socialV2.timeSense.customDates);
+    return out;
+  }
+
   const WAKE_LITE_IDENTITY = '你是谁：以当前角色卡/人设为准，被 @ 或被叫到配置里的昵称就是叫你。别报模型名；被叫别的外号也不用认，笑一下、顺手换个话题，或者直接不接都行，不必为这个专门演一段。';
   const WAKE_LITE_STYLE = '别当客服，不用有求必应；可以拒、可以简短，但不故意答非所问。只按眼前快照与近期原文接话：遇跨话题断层、转发或未看[图片]时，先调 qq_get_recent_messages / qq_get_message_images 核对，勿用旧记忆硬套新消息，也别过度揣测潜台词。';
   // W75-2B（P1-1）：静态规则没可靠 bake 进 preset 时的极简保底锚（50~80 字）。
@@ -42743,7 +42765,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     const ageText = describeAge(newest.time, now);
     if (!ageText) return '';
     const { chatMin, silentMin } = timeSenseCfg();
-    const lines = [`【时间感】${buildTimeMeaningNote(now, { customDates: cfg.socialV2?.timeSense?.customDates })}；最新一条是 ${ageText} 前发的（${localClockText(newest.time)}，来自「${String(newest.sender || '未知')}」）。`];
+    const lines = [`【时间感】${buildTimeMeaningNote(now, { customDates: mergedCustomDates() })}；最新一条是 ${ageText} 前发的（${localClockText(newest.time)}，来自「${String(newest.sender || '未知')}」）。`];
     lines.push(`- ${chatMin} 分钟内：正常接，当实时对话。`);
     if (silentMin > chatMin) {
       lines.push(`- ${chatMin}~${silentMin} 分钟：能接，但别用"刚""哈哈哈刚看到"这种语气，先确认那个话题还活着。`);
@@ -43029,14 +43051,15 @@ if (!lines.length) return '';
     const dynamic = dynamicPromptEnabledV2();
     const firstWake = reason === 'bootstrap' || !deltaState || deltaState.liteRulesSent !== true;
     const nowClockMs = Date.now();
-    const clock = formatWakeClockTag(nowClockMs, { customDates: cfg.socialV2?.timeSense?.customDates });
+    const mountedEntity = getMountedEntityConfig();
+    const clock = formatWakeClockTag(nowClockMs, { customDates: mergedCustomDates() });
     const parts = [];
     // 后续轮：明确标注这是系统/自主触发，不是任何人发来的消息；首轮保留原【唤醒】头。
     parts.push((!dynamic || firstWake)
       ? `【唤醒】${key}｜${clock}`
       : `【唤醒】【系统触发提示，不是任何人发来的消息】${key}｜${clock}`);
-    // 身份/风格：同会话只发一次（首次或显式关掉动态注入时）
-    if (!dynamic || firstWake) parts.push(WAKE_LITE_IDENTITY);
+    // 身份/风格：优先从当前挂载的实体包读取，未配置则回落通用口径
+    if (!dynamic || firstWake) parts.push(mountedEntity.displayName ? buildEntityIdentityLine(mountedEntity) : WAKE_LITE_IDENTITY);
     // W75-2B（P1-1）：静态规则没 bake 进 preset 时，每轮 lite 都带一条 50~80 字短锚。
     // 这样长聊轮转 / compact 把首轮 full 段裁掉后，反 AI 味、收尾与主人数字号边界仍在。
     if (promptRulesPresetReady !== true) parts.push(WAKE_LITE_RULE_ANCHOR_V2);

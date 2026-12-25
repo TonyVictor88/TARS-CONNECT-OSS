@@ -1,0 +1,44 @@
+{
+  "contract": "v1",
+  "id": "entity",
+  "name": "实体",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "new",
+  "stage": "now",
+  "order": 7,
+  "icon": "layers",
+  "description": "可挂载实体包：人物卡、身份配置、记忆资产与人设一致性体检（更新器永远跳过槽位目录）",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/entity",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/entity/health-check",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/entity/config",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/entity/switch",
+      "readOnly": false
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}
