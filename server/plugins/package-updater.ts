@@ -204,18 +204,46 @@ export function createPluginUpdaterHandlers(deps: PluginUpdaterDeps = {}) {
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'tars-connect-plugin-updater' },
       signal: AbortSignal.timeout(10_000),
     });
-    if (!rResp.ok) throw new Error(`release_fetch_http_${rResp.status}`);
-    const release = (await rResp.json()) as ReleasePayload;
-    const assets = Array.isArray(release.assets) ? release.assets : [];
-    const manifestAsset = assets.find((a) => a.name === 'plugins-manifest.json');
-    const manifestUrl = manifestAsset?.browser_download_url
-      ? validateReleaseDownloadUrl(manifestAsset.browser_download_url)
-      : null;
-    if (!manifestUrl) throw new Error('plugins_manifest_missing');
-    const mResp = await fetchImpl(manifestUrl, { signal: AbortSignal.timeout(10_000) });
-    if (!mResp.ok) throw new Error(`manifest_fetch_http_${mResp.status}`);
-    const manifest = parseOfficialPluginsManifest(await mResp.json());
-    return { release, assets, manifest };
+    if (rResp.ok) {
+      const release = (await rResp.json()) as ReleasePayload;
+      const assets = Array.isArray(release.assets) ? release.assets : [];
+      const manifestAsset = assets.find((a) => a.name === 'plugins-manifest.json');
+      const manifestUrl = manifestAsset?.browser_download_url
+        ? validateReleaseDownloadUrl(manifestAsset.browser_download_url)
+        : null;
+      if (!manifestUrl) throw new Error('plugins_manifest_missing');
+      const mResp = await fetchImpl(manifestUrl, { signal: AbortSignal.timeout(10_000) });
+      if (!mResp.ok) throw new Error(`manifest_fetch_http_${mResp.status}`);
+      const manifest = parseOfficialPluginsManifest(await mResp.json());
+      return { release, assets, manifest };
+    }
+    // Fallback for unauthenticated GitHub REST API rate limits (403/429): use direct release redirect URL.
+    if (rResp.status === 403 || rResp.status === 429) {
+      const directManifestUrl = `https://github.com/${repo}/releases/latest/download/plugins-manifest.json`;
+      const mResp = await fetchImpl(directManifestUrl, {
+        redirect: 'follow',
+        headers: { 'User-Agent': 'tars-connect-plugin-updater' },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!mResp.ok) throw new Error(`release_fetch_http_${rResp.status}`);
+      const manifest = parseOfficialPluginsManifest(await mResp.json());
+      const tagMatch = /\/releases\/download\/([^/]+)\//i.exec(mResp.url || '');
+      const tag = tagMatch ? decodeURIComponent(tagMatch[1]) : (manifest.version ? `v${manifest.version}` : null);
+      const release: ReleasePayload = {
+        tag_name: tag ?? undefined,
+        html_url: tag
+          ? `https://github.com/${repo}/releases/tag/${encodeURIComponent(tag)}`
+          : `https://github.com/${repo}/releases/latest`,
+        assets: manifest.packages.map((p) => ({
+          name: p.file,
+          browser_download_url: tag
+            ? `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(p.file)}`
+            : `https://github.com/${repo}/releases/latest/download/${encodeURIComponent(p.file)}`,
+        })),
+      };
+      return { release, assets: release.assets ?? [], manifest };
+    }
+    throw new Error(`release_fetch_http_${rResp.status}`);
   }
 
   async function handleCheck(req: IncomingMessage, res: ServerResponse): Promise<void> {

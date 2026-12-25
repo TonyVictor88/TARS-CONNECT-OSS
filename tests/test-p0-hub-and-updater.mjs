@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { buildEntityHubSnapshot } from '../server/core/entity-bridge.ts';
 import { createHubStatusHandler } from '../server/routes/hub-status.ts';
 import {
+  createPluginUpdaterHandlers,
   parseOfficialPluginsManifest,
   planPluginUpdates,
   validateReleaseDownloadUrl,
@@ -142,4 +143,37 @@ test('VectorMemoryStore.health exposes real watermark fields for unbounded and b
   assert.equal(h2.maxEntries, 5);
   assert.equal(h2.fillPercent, 80);
   assert.equal(h2.shouldCompress, true);
+});
+
+test('plugin updater falls back to direct release download URL when GitHub API returns 403', async () => {
+  const bytes = Buffer.from('zip-bytes', 'utf8');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const calls = [];
+  const updater = createPluginUpdaterHandlers({
+    loadInstalled: () => [{ id: 'chat', version: '1.0.0', protected: false, updatePolicy: 'verified_zip' }],
+    fetchImpl: async (url) => {
+      calls.push(String(url));
+      if (String(url).includes('api.github.com')) {
+        return new Response('rate limited', { status: 403 });
+      }
+      return {
+        ok: true,
+        status: 200,
+        url: 'https://github.com/TonyVictor88/TARS-CONNECT-OSS/releases/download/v0.4.8/plugins-manifest.json',
+        json: async () => ({
+          schema: 'tars-plugin-packages-v1',
+          packages: [{ id: 'chat', name: 'Chat', version: '1.1.0', file: 'chat-v1.1.0.zip', sizeBytes: bytes.length, sha256 }],
+        }),
+      };
+    },
+  });
+
+  const res = mockRes();
+  await updater.handleCheck({ method: 'GET' }, res);
+  assert.equal(res.status, 200);
+  const data = res.json();
+  assert.equal(data.ok, true);
+  assert.equal(data.releaseTag, 'v0.4.8');
+  assert.equal(data.updatesAvailableCount, 1);
+  assert.ok(calls.some((u) => u.includes('/releases/latest/download/plugins-manifest.json')));
 });
