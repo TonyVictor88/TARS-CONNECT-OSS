@@ -36,6 +36,16 @@
       "method": "POST",
       "path": "/api/entity/switch",
       "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/entity/pending",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/entity/rollback",
+      "readOnly": false
     }
   ],
   "ui": {

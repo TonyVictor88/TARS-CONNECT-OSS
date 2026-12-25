@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Pure time-meaning module for Vivian's wake prompts:
+// Pure time-meaning module for wake prompts:
 // date, weekday, day phase, solar & Chinese lunar holidays (via built-in Intl,
 // zero hardcoded year tables), floating holidays, upcoming holiday cue,
 // and optional user-defined custom dates. Zero I/O, zero dependencies.
@@ -161,7 +161,13 @@ function holidayLabelsForDate(year, month, day, timeZone, customDates) {
       if (!item || typeof item !== 'object') continue;
       if (String(item.mmdd || '').trim() === mmdd) {
         const lbl = String(item.label || '').trim().slice(0, 24);
-        if (lbl) labels.push(lbl);
+        if (!lbl) continue;
+        const baseYear = Number(item.year);
+        if (Number.isInteger(baseYear) && baseYear >= 1900 && baseYear <= 2100 && year > baseYear) {
+          labels.push(`${lbl}（${year - baseYear} 周年）`);
+        } else {
+          labels.push(lbl);
+        }
       }
     }
   }

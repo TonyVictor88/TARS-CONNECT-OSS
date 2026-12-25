@@ -60,6 +60,7 @@ import { cropImage as studioCrop, zoomImage as studioZoom, editImage as studioEd
 // W139：自记忆（self memory）本地存储接线。存储实现由 self-memory-store.mjs 提供；
 // MCP 侧只做工具接线，权限闸由 qq-tool-restrict 与桥端负责，handler 内不另做权限判断。
 import { querySelfMemories, upsertSelfMemory, removeSelfMemory } from './self-memory-store.mjs';
+import { loadEntityPack, applyEntitySelfUpdate, getEntityDriftStatus } from './entity-pack.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -3082,6 +3083,69 @@ server.tool(
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
       return { content: [{ type: 'text', text: `自记忆删除失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_entity_read',
+  '读取当前挂载的实体包配置（displayName / nicknames / customDates / personaSummary / evolvingNotes）、自主补充策略与漂移状态。只读、不含密钥与本机绝对路径。',
+  {},
+  async () => {
+    try {
+      const repoRoot = path.resolve(ROOT, '..');
+      const pack = loadEntityPack(repoRoot);
+      const drift = getEntityDriftStatus(repoRoot, { slotId: pack.slotId });
+      return {
+        content: [{
+          type: 'text',
+          text: serializeModelData({
+            ok: true,
+            slotId: pack.slotId,
+            config: pack.config,
+            drift: {
+              baselineAt: drift.baselineAt,
+              currentScore: drift.currentScore,
+              level: drift.level,
+              editsSinceBaseline: drift.editsSinceBaseline,
+              pendingCount: drift.pendingCount,
+            },
+          }),
+        }],
+      };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `读取实体包失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_entity_self_update',
+  '受控补充或更新当前挂载实体包中的可变信息（仅限 personaSummary / addNicknames / addCustomDates / evolvingNotes）。displayName、ownerLabel、必回关键词与主人置顶纪念日（pinnedByOwner）已锁定不可改；越狱/出戏表述会被拦截，大幅变动或超预算会自动进入主人待审批队列。',
+  {
+    personaSummary: z.string().max(240).optional().describe('可选：更新后的一句话性格摘要'),
+    addNicknames: z.array(z.string().max(24)).max(10).optional().describe('可选：追加的昵称/别名'),
+    addCustomDates: z.array(z.object({
+      mmdd: z.string().regex(/^(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/).describe('月-日，格式 MM-DD'),
+      year: z.number().int().min(1900).max(2100).optional().describe('可选：起始年份，用于周年计算'),
+      label: z.string().min(1).max(24).describe('纪念日名称'),
+    })).max(10).optional().describe('可选：追加的非置顶纪念日'),
+    evolvingNotes: z.array(z.string().max(80)).max(8).optional().describe('可选：演进笔记（最多 8 条）'),
+    note: z.string().max(160).optional().describe('可选：本次补充的原因说明'),
+  },
+  async ({ personaSummary, addNicknames, addCustomDates, evolvingNotes, note }) => {
+    try {
+      const repoRoot = path.resolve(ROOT, '..');
+      const patch = {};
+      if (typeof personaSummary === 'string') patch.personaSummary = personaSummary;
+      if (Array.isArray(addNicknames)) patch.addNicknames = addNicknames;
+      if (Array.isArray(addCustomDates)) patch.addCustomDates = addCustomDates;
+      if (Array.isArray(evolvingNotes)) patch.evolvingNotes = evolvingNotes;
+      if (typeof note === 'string') patch.note = note;
+      const res = applyEntitySelfUpdate(repoRoot, patch);
+      return { content: [{ type: 'text', text: serializeModelData(res) }], isError: !res.ok };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `实体包补充失败：${error?.message ?? error}` }], isError: true };
     }
   }
 );

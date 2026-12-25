@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: MIT
 // entity · 可挂载实体包管理（零轮询、零硬编码人设、更新器永远跳过 user-data/saves/<slotId>/）。
-//   GET  /api/entity              当前挂载实体 + 所有槽位 + 只读资产计数
+//   GET  /api/entity              当前挂载实体 + 所有槽位 + 漂移状态 + 只读资产计数
 //   GET  /api/entity/health-check 按需运行只读人设一致性/防投毒体检（复用 self-memory 与 slang 审计）
-//   POST /api/entity/config       保存当前槽位 entity.json（经 write-gate 门链原子落盘）
+//   POST /api/entity/config       保存当前槽位 entity.json 并刷新基线（经 write-gate 门链原子落盘）
 //   POST /api/entity/switch       切换 active-save.json 挂载槽位（经 write-gate 门链原子落盘）
+//   POST /api/entity/pending      审批/驳回高漂移本体自改提案（approve|reject）
+//   POST /api/entity/rollback     回滚到主人基线或上次修改（baseline|previous）
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
 import {
+  getEntityDriftStatus,
   isValidSlotId,
   listEntitySlots,
   loadEntityPack,
+  resolvePendingEntityProposal,
+  rollbackEntityConfig,
   saveEntityConfigAtomic,
   setActiveSlotAtomic,
 } from '../../qq-bridge/src/entity-pack.mjs';
@@ -22,7 +27,7 @@ import { auditAndCleanSlangEntries } from '../../qq-bridge/src/slang-learner.js'
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
 export const pageMeta = {
-  sub: '可挂载实体包 · 人物卡 / 记忆 / 一致性体检',
+  sub: '可挂载实体包 · 人物卡 / 记忆 / 漂移闸与体检',
   icon: 'layers',
   stage: 'now',
   featureIds: [],
@@ -45,16 +50,19 @@ function readSlangEntriesSafe(filePath: string): unknown[] {
 export function buildEntitySnapshot(repoRoot = REPO_ROOT) {
   const active = loadEntityPack(repoRoot);
   const slots = listEntitySlots(repoRoot);
+  const drift = getEntityDriftStatus(repoRoot, { slotId: active.slotId });
   return {
     ok: true,
     active,
     slots,
+    drift,
     updateBoundary: '升级仅替换代码目录（server/、ui/、plugins/、qq-bridge/src/），user-data/saves/<slotId>/ 永不覆盖。',
   };
 }
 
 export function runEntityHealthCheck(repoRoot = REPO_ROOT) {
   const active = loadEntityPack(repoRoot);
+  const drift = getEntityDriftStatus(repoRoot, { slotId: active.slotId });
   const slotDir = path.join(repoRoot, 'user-data', 'saves', active.slotId);
   const selfMemSlot = path.join(slotDir, 'self-memory.json');
   const selfMemPath = fs.existsSync(selfMemSlot)
@@ -107,6 +115,14 @@ export function runEntityHealthCheck(repoRoot = REPO_ROOT) {
     checkedAt: Date.now(),
     slotId: active.slotId,
     readOnly: true,
+    drift: {
+      baselineAt: drift.baselineAt,
+      currentScore: drift.currentScore,
+      level: drift.level,
+      reasons: drift.reasons,
+      editsSinceBaseline: drift.editsSinceBaseline,
+      pendingCount: drift.pendingCount,
+    },
     selfMemory: {
       exists: fs.existsSync(selfMemPath),
       total: selfMemTotal,
@@ -177,5 +193,58 @@ export default {
         },
       });
     }, { readOnly: false, delegateTokenGate: true, timeoutMs: 5000 });
+
+    ctx.addRoute('POST', '/api/entity/pending', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'entity',
+        tokenFamily: 'entity',
+        badJsonError: 'bad_request',
+        handler: async ({ body }) => {
+          const slotId = typeof body.slotId === 'string' && body.slotId.trim()
+            ? body.slotId.trim()
+            : loadEntityPack(REPO_ROOT).slotId;
+          const proposalId = typeof body.proposalId === 'string' ? body.proposalId.trim() : '';
+          const decision = body.decision === 'approve' ? 'approve' : (body.decision === 'reject' ? 'reject' : '');
+          if (!isValidSlotId(slotId)) {
+            ctx.json(res, 400, { ok: false, error: 'invalid_slot_id' });
+            return;
+          }
+          if (!proposalId || !decision) {
+            ctx.json(res, 400, { ok: false, error: 'invalid_proposal_or_decision' });
+            return;
+          }
+          const result = resolvePendingEntityProposal(REPO_ROOT, slotId, proposalId, decision);
+          if (!result.ok) {
+            ctx.json(res, 404, result);
+            return;
+          }
+          ctx.json(res, 200, { ...result, snapshot: buildEntitySnapshot(REPO_ROOT) });
+        },
+      });
+    }, { readOnly: false, delegateTokenGate: true, timeoutMs: 8000 });
+
+    ctx.addRoute('POST', '/api/entity/rollback', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'entity',
+        tokenFamily: 'entity',
+        badJsonError: 'bad_request',
+        handler: async ({ body }) => {
+          const slotId = typeof body.slotId === 'string' && body.slotId.trim()
+            ? body.slotId.trim()
+            : loadEntityPack(REPO_ROOT).slotId;
+          const target = body.target === 'previous' ? 'previous' : 'baseline';
+          if (!isValidSlotId(slotId)) {
+            ctx.json(res, 400, { ok: false, error: 'invalid_slot_id' });
+            return;
+          }
+          const result = rollbackEntityConfig(REPO_ROOT, slotId, target);
+          if (!result.ok) {
+            ctx.json(res, 409, result);
+            return;
+          }
+          ctx.json(res, 200, { ...result, snapshot: buildEntitySnapshot(REPO_ROOT) });
+        },
+      });
+    }, { readOnly: false, delegateTokenGate: true, timeoutMs: 8000 });
   },
 };

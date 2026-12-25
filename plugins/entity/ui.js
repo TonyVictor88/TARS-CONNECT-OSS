@@ -4,10 +4,33 @@
 import { postWithWriteGate } from '../_shared/write-client.js';
 
 /**
- * entity · 可挂载实体包（人物卡 / 身份配置 / 记忆资产 / 一致性体检）
+ * entity · 可挂载实体包（人物卡 / 身份配置 / 演进权限 / 漂移闸与体检）
  * 原则：零轮询、零硬编码人设、零裸 #hex/rgba、零 innerHTML、零空 catch。
  * 更新器仅替换代码目录；user-data/saves/<slotId>/ 永不覆盖。
  */
+
+const DRIFT_LEVEL_LABEL = {
+  stable: '稳定',
+  mild: '轻度波动',
+  high: '高漂移',
+};
+
+const ACTOR_LABEL = {
+  owner: '主人',
+  entity: '本体',
+  system: '系统',
+};
+
+const VERDICT_LABEL = {
+  allow: '已放行',
+  pending_review: '待审批',
+  blocked: '已拦截',
+  owner_saved: '已存基线',
+  approved: '已批准',
+  rejected: '已驳回',
+  rollback_baseline: '回滚基线',
+  rollback_previous: '撤销上次',
+};
 
 function parseCsvList(raw) {
   return String(raw || '')
@@ -16,11 +39,26 @@ function parseCsvList(raw) {
     .filter(Boolean);
 }
 
+function parseLinesList(raw, maxItems = 8) {
+  return String(raw || '')
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, maxItems);
+}
+
+function pad2(n) {
+  return n < 10 ? '0' + n : String(n);
+}
+
 function formatCustomDates(list) {
   if (!Array.isArray(list) || list.length === 0) return '';
   return list
     .filter((item) => item && item.mmdd && item.label)
-    .map((item) => `${item.mmdd}:${item.label}`)
+    .map((item) => {
+      const prefix = Number.isInteger(Number(item.year)) ? `${item.year}-${item.mmdd}` : item.mmdd;
+      return `${prefix}:${item.label}`;
+    })
     .join('\n');
 }
 
@@ -29,9 +67,24 @@ function parseCustomDates(raw) {
   for (const line of String(raw || '').split('\n')) {
     const t = line.trim();
     if (!t) continue;
-    const m = t.match(/^(\d{2}-\d{2})\s*[:：=]\s*(.+)$/);
-    if (!m) continue;
-    out.push({ mmdd: m[1], label: m[2].trim().slice(0, 24) });
+    const full = t.match(/^(\d{4})-(\d{2}-\d{2})\s*[:：=]\s*(.+)$/);
+    if (full) {
+      out.push({
+        year: Number(full[1]),
+        mmdd: full[2],
+        label: full[3].trim().slice(0, 24),
+        pinnedByOwner: true,
+      });
+      continue;
+    }
+    const short = t.match(/^(\d{2}-\d{2})\s*[:：=]\s*(.+)$/);
+    if (short) {
+      out.push({
+        mmdd: short[1],
+        label: short[2].trim().slice(0, 24),
+        pinnedByOwner: true,
+      });
+    }
   }
   return out;
 }
@@ -39,8 +92,20 @@ function parseCustomDates(raw) {
 function formatDateTime(ts) {
   if (!ts || !Number.isFinite(Number(ts))) return '—';
   const d = new Date(Number(ts));
-  const p = (n) => (n < 10 ? '0' + n : String(n));
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function styleEntityBtn(btn, isAccent) {
+  btn.style.border = isAccent
+    ? '1px solid color-mix(in srgb, var(--led) 48%, transparent)'
+    : '1px solid var(--line-strong)';
+  btn.style.background = isAccent
+    ? 'color-mix(in srgb, var(--led) 10%, transparent)'
+    : 'color-mix(in srgb, var(--led) 4%, transparent)';
+  btn.style.color = isAccent ? 'var(--led-hi)' : 'var(--fg)';
+  btn.style.borderRadius = '3px';
+  btn.style.cursor = 'pointer';
+  return btn;
 }
 
 function makeBlock(ui, titleText) {
@@ -61,7 +126,7 @@ function makeBlock(ui, titleText) {
 function makeFieldRow(ui, labelText, controlEl, hintText) {
   const row = ui.el('div', 'entity-field');
   row.style.display = 'grid';
-  row.style.gridTemplateColumns = '130px 1fr';
+  row.style.gridTemplateColumns = '136px 1fr';
   row.style.gap = '10px';
   row.style.alignItems = 'start';
   const label = ui.el('label', 'entity-label', labelText);
@@ -141,10 +206,136 @@ function setStatusText(el, text, isErr) {
   el.style.color = isErr ? 'var(--err)' : 'var(--fg-2)';
 }
 
+function uiTextRow(ui, text, level) {
+  const row = ui.el('div', 'entity-health-row', text);
+  row.style.fontSize = '12px';
+  row.style.fontFamily = 'var(--font-mono)';
+  row.style.padding = '6px 10px';
+  const color = level === 'warn' ? 'var(--warn)' : (level === 'err' ? 'var(--err)' : 'var(--fg-2)');
+  const borderColor = level === 'warn' ? 'var(--warn)' : (level === 'err' ? 'var(--err)' : 'var(--led)');
+  row.style.borderLeft = `2px solid ${borderColor}`;
+  row.style.background = 'var(--bg)';
+  row.style.color = color;
+  return row;
+}
+
+function paintSelfEditToggle(st) {
+  const on = st.selfEditEnabled !== false;
+  st.selfEditBtn.textContent = on ? '本体自主补充：开（含漂移闸）' : '本体自主补充：关';
+  styleEntityBtn(st.selfEditBtn, on);
+  st.policyMetaEl.textContent = `漂移阈值 ${st.maxDriftScore} · 连续自改上限 ${st.maxAutoEdits} 次（锁死字段：显示名、主人称呼、必回词、主人置顶纪念日）`;
+}
+
+function renderDriftSection(st, drift) {
+  const d = drift || {};
+  const score = Number(d.currentScore || 0);
+  const level = d.level || 'stable';
+  const levelText = DRIFT_LEVEL_LABEL[level] || level;
+  const edits = Number(d.editsSinceBaseline || 0);
+  const pending = Array.isArray(d.pending) ? d.pending : [];
+  const audit = Array.isArray(d.recentAudit) ? d.recentAudit : [];
+  const baselineText = d.baselineAt ? `基线 ${formatDateTime(d.baselineAt)}` : '基线未建立';
+
+  st.driftSummaryEl.textContent = `漂移分 ${score}/100（${levelText}）· 距主人确认自改 ${edits} 次 · 待审批提案 ${pending.length} 条 · ${baselineText}`;
+  st.driftSummaryEl.style.color = level === 'high' ? 'var(--err)' : (level === 'mild' ? 'var(--warn)' : 'var(--led-hi)');
+
+  /* 待主人审批列表 */
+  st.pendingList.replaceChildren();
+  if (pending.length === 0) {
+    st.pendingHeader.hidden = true;
+  } else {
+    st.pendingHeader.hidden = false;
+    for (const prop of pending) {
+      const card = st.ui.el('div', 'entity-pending-card');
+      card.style.display = 'flex';
+      card.style.flexDirection = 'column';
+      card.style.gap = '6px';
+      card.style.padding = '8px 10px';
+      card.style.background = 'var(--bg)';
+      card.style.borderLeft = '2px solid var(--warn)';
+
+      const meta = [
+        prop.id,
+        formatDateTime(prop.createdAt),
+        `漂移 ${Number(prop.score || 0)}/100`,
+        (prop.changedFields || []).join('/'),
+        (prop.reasons || []).join('/'),
+      ].filter(Boolean).join(' · ');
+      const metaEl = st.ui.el('div', 'entity-pending-meta', meta);
+      metaEl.style.fontSize = '11.5px';
+      metaEl.style.fontFamily = 'var(--font-mono)';
+      metaEl.style.color = 'var(--warn)';
+      card.appendChild(metaEl);
+
+      if (prop.note) {
+        const noteEl = st.ui.el('div', 'entity-pending-note', `说明：${prop.note}`);
+        noteEl.style.fontSize = '12px';
+        noteEl.style.color = 'var(--fg-2)';
+        card.appendChild(noteEl);
+      }
+
+      const btns = st.ui.el('div', 'entity-pending-actions');
+      btns.style.display = 'flex';
+      btns.style.gap = '8px';
+      const approveBtn = styleEntityBtn(st.ui.el('button', 'tool-btn', '批准并更新基线'), true);
+      approveBtn.type = 'button';
+      const rejectBtn = styleEntityBtn(st.ui.el('button', 'tool-btn', '驳回'), false);
+      rejectBtn.type = 'button';
+
+      const handleDecision = async (decision, btnEl) => {
+        const res = await postWithWriteGate(st.ctx, {
+          pluginId: 'entity',
+          family: 'entity',
+          action: 'entity',
+          url: '/api/entity/pending',
+          body: { slotId: st.currentSlotId, proposalId: prop.id, decision },
+          buttonEl: btnEl,
+          lockKey: `entity:pending:${prop.id}`,
+          busyText: '处理中…',
+        });
+        if (!res.ok) {
+          setStatusText(st.driftStatusEl, res.error || '审批失败', true);
+          return;
+        }
+        if (res.data && res.data.snapshot) applySnapshot(st, res.data.snapshot);
+        setStatusText(st.driftStatusEl, decision === 'approve' ? `已批准提案 ${prop.id} 并更新主人基线` : `已驳回提案 ${prop.id}`, false);
+      };
+
+      approveBtn.addEventListener('click', () => { void handleDecision('approve', approveBtn); });
+      rejectBtn.addEventListener('click', () => { void handleDecision('reject', rejectBtn); });
+      btns.appendChild(approveBtn);
+      btns.appendChild(rejectBtn);
+      card.appendChild(btns);
+      st.pendingList.appendChild(card);
+    }
+  }
+
+  /* 近期实体变更审计（最多 5 条） */
+  st.auditList.replaceChildren();
+  const recent = audit.slice(0, 5);
+  if (recent.length === 0) {
+    st.auditList.appendChild(uiTextRow(st.ui, '暂无实体变更审计记录。', 'ok'));
+  } else {
+    for (const entry of recent) {
+      const line = [
+        formatDateTime(entry.at),
+        ACTOR_LABEL[entry.actor] || entry.actor || '系统',
+        VERDICT_LABEL[entry.verdict] || entry.verdict || '',
+        `漂移 ${Number(entry.score || 0)}`,
+        Array.isArray(entry.changedFields) && entry.changedFields.length ? entry.changedFields.join(',') : '',
+        entry.note || '',
+      ].filter(Boolean).join(' · ');
+      const lvl = entry.verdict === 'blocked' ? 'err' : (entry.verdict === 'pending_review' ? 'warn' : 'ok');
+      st.auditList.appendChild(uiTextRow(st.ui, line, lvl));
+    }
+  }
+}
+
 function applySnapshot(st, snap) {
   if (!st || !snap || !snap.ok || !snap.active) return;
   const active = snap.active;
   const cfg = active.config || {};
+  const pol = cfg.selfEditPolicy || {};
   const stats = active.stats || {};
   const slots = Array.isArray(snap.slots) ? snap.slots : [];
 
@@ -163,7 +354,13 @@ function applySnapshot(st, snap) {
   st.mustReplyInput.value = Array.isArray(cfg.mustReplyKeywords) ? cfg.mustReplyKeywords.join(', ') : '';
   st.ownerLabelInput.value = cfg.ownerLabel || '主人';
   st.summaryInput.value = cfg.personaSummary || '';
+  st.evolvingNotesInput.value = Array.isArray(cfg.evolvingNotes) ? cfg.evolvingNotes.join('\n') : '';
   st.customDatesInput.value = formatCustomDates(cfg.customDates);
+
+  st.selfEditEnabled = pol.enabled !== false;
+  st.maxDriftScore = Number.isFinite(Number(pol.maxDriftScore)) ? Number(pol.maxDriftScore) : 55;
+  st.maxAutoEdits = Number.isFinite(Number(pol.maxAutoEdits)) ? Number(pol.maxAutoEdits) : 5;
+  paintSelfEditToggle(st);
 
   st.slotPathEl.textContent = `槽位目录：${stats.relativePath || ('user-data/saves/' + st.currentSlotId)} · ${active.hasEntityFile ? 'entity.json 已创建' : '尚未保存 entity.json（当前使用通用默认值）'}`;
   st.boundaryEl.textContent = snap.updateBoundary || '升级仅替换代码目录，槽位目录永不覆盖。';
@@ -174,6 +371,8 @@ function applySnapshot(st, snap) {
   st.statSelfMem.v.textContent = String(stats.selfMemoryCount ?? 0);
   st.statSlang.v.textContent = String(stats.slangCount ?? 0);
   st.statSkills.v.textContent = String(stats.skillsCount ?? 0);
+
+  renderDriftSection(st, snap.drift);
 }
 
 function renderHealthResult(st, res) {
@@ -192,34 +391,25 @@ function renderHealthResult(st, res) {
     totalFlags > 0
   );
   if (totalFlags === 0) {
-    const okRow = uiTextRow(st.ui, '未检测到人设篡改、越狱注入或 AI 自认污染条目。', false);
-    st.healthList.appendChild(okRow);
+    st.healthList.appendChild(uiTextRow(st.ui, '未检测到人设篡改、越狱注入或 AI 自认污染条目。', 'ok'));
     return;
   }
   const pushItems = (kind, items) => {
     for (const item of items || []) {
-      const text = `[${kind}] ${item.term || item.id || 'entry'} · ${(item.reasons || []).join('/')} · ${item.text || ''}`;
-      st.healthList.appendChild(uiTextRow(st.ui, text, true));
+      const body = [
+        item.term || item.id || 'entry',
+        Array.isArray(item.reasons) ? item.reasons.join('/') : '',
+        item.text || '',
+      ].filter(Boolean).join(' · ');
+      st.healthList.appendChild(uiTextRow(st.ui, `[${kind}] ${body}`, 'warn'));
     }
   };
   pushItems('自我记忆', res.selfMemory && res.selfMemory.suspicious);
   pushItems('黑话库', res.slang && res.slang.suspicious);
 }
 
-function uiTextRow(ui, text, warn) {
-  const row = ui.el('div', 'entity-health-row', text);
-  row.style.fontSize = '12px';
-  row.style.fontFamily = 'var(--font-mono)';
-  row.style.padding = '6px 10px';
-  row.style.borderLeft = warn ? '2px solid var(--warn)' : '2px solid var(--led)';
-  row.style.background = 'var(--bg)';
-  row.style.color = warn ? 'var(--warn)' : 'var(--fg-2)';
-  return row;
-}
-
 async function fetchEntitySnapshot(ctx) {
-  const r = await ctx.api.get('/api/entity');
-  return r;
+  return ctx.api.get('/api/entity');
 }
 
 function buildEntityView(root, data, ui, ctx) {
@@ -233,6 +423,9 @@ function buildEntityView(root, data, ui, ctx) {
     ui,
     ctx,
     currentSlotId: 'default',
+    selfEditEnabled: true,
+    maxDriftScore: 55,
+    maxAutoEdits: 5,
   };
 
   /* 01 当前挂载实体 */
@@ -246,9 +439,9 @@ function buildEntityView(root, data, ui, ctx) {
   st.slotSelect.style.minWidth = '240px';
   st.slotSelect.style.padding = '6px 10px';
   st.slotSelect.style.fontSize = '12.5px';
-  const switchBtn = ui.el('button', 'tool-btn', '切换挂载槽位');
+  const switchBtn = styleEntityBtn(ui.el('button', 'tool-btn', '切换挂载槽位'), false);
   switchBtn.type = 'button';
-  const refreshBtn = ui.el('button', 'tool-btn', '刷新');
+  const refreshBtn = styleEntityBtn(ui.el('button', 'tool-btn', '刷新'), false);
   refreshBtn.type = 'button';
   slotRow.appendChild(st.slotSelect);
   slotRow.appendChild(switchBtn);
@@ -266,21 +459,38 @@ function buildEntityView(root, data, ui, ctx) {
   st.mustReplyInput = makeInput(ui, '逗号分隔，群聊提到这些词时必响应');
   st.ownerLabelInput = makeInput(ui, '默认：主人');
   st.summaryInput = makeTextarea(ui, '一句话核心性格摘要（用于门控与唤醒精简提示，可选）', 2);
-  st.customDatesInput = makeTextarea(ui, '每行一条 MM-DD:标签，例如 03-15:纪念日（自动注入时间意义感知）', 3);
+  st.evolvingNotesInput = makeTextarea(ui, '每行一条，记录角色近期自我认知与偏好变化（本体可补充，最多 8 条）', 3);
+  st.customDatesInput = makeTextarea(ui, '每行一条 YYYY-MM-DD:标签 或 MM-DD:标签，例如 2026-01-01:纪念日', 3);
 
   b1.appendChild(makeFieldRow(ui, '角色显示名', st.displayNameInput));
   b1.appendChild(makeFieldRow(ui, '昵称 / 别名', st.nicknamesInput, '门控判定与唤醒提示从这里动态读取，不写死在开源代码里。'));
   b1.appendChild(makeFieldRow(ui, '群聊必回关键词', st.mustReplyInput));
   b1.appendChild(makeFieldRow(ui, '主人称呼', st.ownerLabelInput));
   b1.appendChild(makeFieldRow(ui, '一句话人设摘要', st.summaryInput));
-  b1.appendChild(makeFieldRow(ui, '自定义纪念日', st.customDatesInput, '与内置公历 / 农历 / 浮动节日自动合并。'));
+  b1.appendChild(makeFieldRow(ui, '演进笔记（可变）', st.evolvingNotesInput, '受漂移闸保护：越狱/出戏内容自动拦截，大幅变动进待审批。'));
+  b1.appendChild(makeFieldRow(ui, '自定义纪念日', st.customDatesInput, '支持带起始年份自动算周年；主人保存的日期自动置顶保护，本体不可删除。'));
+
+  const policyRowWrap = ui.el('div', 'entity-policy-wrap');
+  policyRowWrap.style.display = 'flex';
+  policyRowWrap.style.flexWrap = 'wrap';
+  policyRowWrap.style.alignItems = 'center';
+  policyRowWrap.style.gap = '10px';
+  st.selfEditBtn = styleEntityBtn(ui.el('button', 'tool-btn', '本体自主补充：开（含漂移闸）'), true);
+  st.selfEditBtn.type = 'button';
+  st.policyMetaEl = ui.el('span', 'entity-policy-meta', '');
+  st.policyMetaEl.style.fontSize = '11.5px';
+  st.policyMetaEl.style.color = 'var(--text-faint)';
+  policyRowWrap.appendChild(st.selfEditBtn);
+  policyRowWrap.appendChild(st.policyMetaEl);
+  b1.appendChild(makeFieldRow(ui, '本体自主补充权限', policyRowWrap));
+  paintSelfEditToggle(st);
 
   const actionRow = ui.el('div', 'entity-actions');
   actionRow.style.display = 'flex';
   actionRow.style.flexWrap = 'wrap';
   actionRow.style.alignItems = 'center';
   actionRow.style.gap = '10px';
-  const saveBtn = ui.el('button', 'tool-btn', '保存实体配置');
+  const saveBtn = styleEntityBtn(ui.el('button', 'tool-btn', '保存实体配置并更新基线'), true);
   saveBtn.type = 'button';
   st.statusEl = ui.el('span', 'entity-status', '');
   st.statusEl.style.fontSize = '12px';
@@ -308,14 +518,65 @@ function buildEntityView(root, data, ui, ctx) {
   b2.appendChild(grid);
   root.appendChild(b2);
 
-  /* 03 人设一致性体检（按需触发，零轮询） */
-  const b3 = makeBlock(ui, '人设一致性体检（按需只读）');
+  /* 03 人设一致性与漂移监测 */
+  const b3 = makeBlock(ui, '人设一致性与漂移监测');
+  const driftBar = ui.el('div', 'entity-drift-bar');
+  driftBar.style.display = 'flex';
+  driftBar.style.flexWrap = 'wrap';
+  driftBar.style.alignItems = 'center';
+  driftBar.style.justifyContent = 'space-between';
+  driftBar.style.gap = '10px';
+  st.driftSummaryEl = ui.el('div', 'entity-drift-summary', '漂移分 0/100（稳定）');
+  st.driftSummaryEl.style.fontSize = '12.5px';
+  st.driftSummaryEl.style.fontFamily = 'var(--font-mono)';
+  st.driftSummaryEl.style.color = 'var(--led-hi)';
+
+  const rollbackWrap = ui.el('div', 'entity-rollback-btns');
+  rollbackWrap.style.display = 'flex';
+  rollbackWrap.style.flexWrap = 'wrap';
+  rollbackWrap.style.gap = '8px';
+  const rbBaseBtn = styleEntityBtn(ui.el('button', 'tool-btn', '恢复到主人基线'), false);
+  rbBaseBtn.type = 'button';
+  const rbPrevBtn = styleEntityBtn(ui.el('button', 'tool-btn', '撤销上次修改'), false);
+  rbPrevBtn.type = 'button';
+  rollbackWrap.appendChild(rbBaseBtn);
+  rollbackWrap.appendChild(rbPrevBtn);
+  driftBar.appendChild(st.driftSummaryEl);
+  driftBar.appendChild(rollbackWrap);
+  b3.appendChild(driftBar);
+
+  st.driftStatusEl = ui.el('div', 'entity-drift-status', '');
+  st.driftStatusEl.style.fontSize = '12px';
+  b3.appendChild(st.driftStatusEl);
+
+  st.pendingHeader = ui.el('div', 'entity-subhead', '待主人审批的高漂移修改');
+  st.pendingHeader.style.fontSize = '12px';
+  st.pendingHeader.style.color = 'var(--warn)';
+  st.pendingHeader.hidden = true;
+  st.pendingList = ui.el('div', 'entity-pending-list');
+  st.pendingList.style.display = 'flex';
+  st.pendingList.style.flexDirection = 'column';
+  st.pendingList.style.gap = '6px';
+  b3.appendChild(st.pendingHeader);
+  b3.appendChild(st.pendingList);
+
+  const auditHeader = ui.el('div', 'entity-subhead', '近期实体变更审计（最新 5 条）');
+  auditHeader.style.fontSize = '12px';
+  auditHeader.style.color = 'var(--fg-3)';
+  st.auditList = ui.el('div', 'entity-audit-list');
+  st.auditList.style.display = 'flex';
+  st.auditList.style.flexDirection = 'column';
+  st.auditList.style.gap = '4px';
+  b3.appendChild(auditHeader);
+  b3.appendChild(st.auditList);
+
   const healthBar = ui.el('div', 'entity-health-bar');
   healthBar.style.display = 'flex';
   healthBar.style.flexWrap = 'wrap';
   healthBar.style.alignItems = 'center';
   healthBar.style.gap = '10px';
-  const healthBtn = ui.el('button', 'tool-btn', '运行只读体检');
+  healthBar.style.marginTop = '4px';
+  const healthBtn = styleEntityBtn(ui.el('button', 'tool-btn', '运行只读体检'), false);
   healthBtn.type = 'button';
   st.healthStatus = ui.el('span', 'entity-health-status', '仅点击时扫描自我记忆与黑话库中的越狱/出戏污染，不自动修改任何条目。');
   st.healthStatus.style.fontSize = '12px';
@@ -339,6 +600,12 @@ function buildEntityView(root, data, ui, ctx) {
   root.appendChild(b4);
 
   /* 事件绑定 */
+  st.selfEditBtn.addEventListener('click', () => {
+    st.selfEditEnabled = !st.selfEditEnabled;
+    paintSelfEditToggle(st);
+    setStatusText(st.statusEl, '权限已变更，请点击「保存实体配置并更新基线」生效。', false);
+  });
+
   refreshBtn.addEventListener('click', async () => {
     setStatusText(st.statusEl, '刷新中…', false);
     try {
@@ -380,7 +647,13 @@ function buildEntityView(root, data, ui, ctx) {
         mustReplyKeywords: parseCsvList(st.mustReplyInput.value),
         ownerLabel: st.ownerLabelInput.value.trim() || '主人',
         personaSummary: st.summaryInput.value.trim(),
+        evolvingNotes: parseLinesList(st.evolvingNotesInput.value, 8),
         customDates: parseCustomDates(st.customDatesInput.value),
+        selfEditPolicy: {
+          enabled: st.selfEditEnabled !== false,
+          maxDriftScore: st.maxDriftScore,
+          maxAutoEdits: st.maxAutoEdits,
+        },
       },
     };
     const res = await postWithWriteGate(ctx, {
@@ -398,8 +671,30 @@ function buildEntityView(root, data, ui, ctx) {
       return;
     }
     if (res.data && res.data.snapshot) applySnapshot(st, res.data.snapshot);
-    setStatusText(st.statusEl, `已保存到 user-data/saves/${st.currentSlotId}/entity.json`, false);
+    setStatusText(st.statusEl, `已保存到 user-data/saves/${st.currentSlotId}/entity.json 并更新基线`, false);
   });
+
+  const handleRollback = async (target, btnEl) => {
+    const res = await postWithWriteGate(ctx, {
+      pluginId: 'entity',
+      family: 'entity',
+      action: 'entity',
+      url: '/api/entity/rollback',
+      body: { slotId: st.currentSlotId, target },
+      buttonEl: btnEl,
+      lockKey: `entity:rollback:${target}`,
+      busyText: '回滚中…',
+    });
+    if (!res.ok) {
+      setStatusText(st.driftStatusEl, res.error || '回滚失败', true);
+      return;
+    }
+    if (res.data && res.data.snapshot) applySnapshot(st, res.data.snapshot);
+    setStatusText(st.driftStatusEl, target === 'baseline' ? '已恢复到主人基线' : '已撤销上次修改', false);
+  };
+
+  rbBaseBtn.addEventListener('click', () => { void handleRollback('baseline', rbBaseBtn); });
+  rbPrevBtn.addEventListener('click', () => { void handleRollback('previous', rbPrevBtn); });
 
   healthBtn.addEventListener('click', async () => {
     healthBtn.disabled = true;
