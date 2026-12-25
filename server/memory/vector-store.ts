@@ -152,7 +152,22 @@ export class VectorMemoryStore {
   }
 
   public health() {
-    return { ...this.embedClient.getHealth(), count: this.records.size, persistent: false,
-      maxRecords: Number.isFinite(this.maxRecords) ? this.maxRecords : null };
+    const entries = this.records.size;
+    const bounded = Number.isFinite(this.maxRecords) && this.maxRecords > 0;
+    const maxEntries = bounded ? this.maxRecords : null;
+    const triggerPercent = 80;
+    const fillPercent = bounded ? Math.min(100, Math.round((entries / this.maxRecords) * 1000) / 10) : 0;
+    const shouldCompress = bounded ? fillPercent >= triggerPercent : false;
+    return {
+      ...this.embedClient.getHealth(),
+      count: entries,
+      entries,
+      persistent: false,
+      maxRecords: maxEntries,
+      maxEntries,
+      fillPercent,
+      triggerPercent,
+      shouldCompress,
+    };
   }
 }

@@ -48,19 +48,21 @@ node .\server\index.ts
 
 ---
 
-## 核心能力与 `v0.4.2` 亮点
+## 核心能力与 `v0.4.8` 亮点
 
 1. **`.tars-save` 四层存档 + 动态记忆强化**：
    - 多槽位隔离、`owner_private` 底层物理硬过滤、待审检疫审批与 SHA-256 完整性校验 S/L 回滚；
-   - Lite 回复成功后自动累加 `citeCount` / `lastCitedAt`（`computeDynamicMemoryFactor()`），提供 `POST /api/saves/cite` 与两阶段 `POST /api/saves/idle-compact`（先快照固化、后压缩）。
-2. **10 用例独立裁判 Eval 门禁**：
+   - Lite 回复成功后自动累加 `citeCount` / `lastCitedAt`（`computeDynamicMemoryFactor()`），提供 `POST /api/saves/cite` 与两阶段 `POST /api/saves/idle-compact`（先快照固化、后压缩）；`/api/memory/health` 暴露真实容量水位（`fillPercent` / `triggerPercent` / `shouldCompress`）。
+2. **`Entity-First` 信息中枢与上游组件治理**：
+   - `server/core/entity-bridge.ts` 作为薄规则中枢（Hub），`qq-bridge` 保持 QQ 协议适配器（Adapter）定位，通过 `GET /api/hub/status` 实时暴露授权、发现、适配器与路由分流读数；
+   - `manifest.json` 支持可选 `upstream` 与 `updatePolicy`（`manual` / `verified_zip` / `external_managed`），插件市场支持官方 `plugins-manifest.json` SHA-256 核验与受控 ZIP 更新（严禁盲跑 `git pull && pip install -U`）。
+3. **10 用例独立裁判 Eval 门禁**：
    - 内置 `eval/chat-eval-suite-v1.json` 与 `scripts/run-chat-eval.mjs`，强制独立裁判（拦截 `/v1` 与 `/v1/chat/completions` 等价端点自评），缺分或基线口径不一致统一返回 `inconclusive`（退出码 `2`）。
-3. **长上下文 KV 缓存友好 & 换脑不失忆**：
+4. **长上下文 KV 缓存友好 & 换脑不失忆**：
    - `IBrainRuntime` Tier 1–3 分级契约 + 静态 System Prompt + `user` 尾段增量注入（`assembleUserWithDelta`），降低本地模型重复预填充开销。
-4. **安全与可观测治理**：
-   - 四道写门 + 默认全关的动作闸模板 + 600ms 急停与键鼠看门狗；
-   - `decideProposal()` 先写盘成功再提交内存与豁免（误报豁免集合当前仅驻留运行期内存），异决返回 HTTP `409`；
-   - 前端零构建、零 `innerHTML`、严格遵循 `W38` 色板与 `W214` 卫生扫描，以及 `doctor` 插件能力查重门禁。
+5. **低门槛体检修复、主动陪伴与安全治理**：
+   - 「引导与设置」提供纯离线可视化体检与修复卡片（绝不自动探测端口或误触计费），态势感知支持 4 档热度与双卡 GPU 精细探测；
+   - 四道写门 + 默认全关的动作闸模板 + 600ms 急停与键鼠看门狗；前端零构建、零 `innerHTML`、严格遵循 `W38` 色板与 `W214` 卫生扫描。
 
 ---
 

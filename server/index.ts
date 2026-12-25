@@ -43,6 +43,8 @@ import { createUpdaterApiHandler } from './routes/updater-api.ts';
 import { createDoctorApiHandler } from './routes/doctor-api.ts';
 import { createActivityPolicyHandler } from './routes/activity-policy-api.ts';
 import { createChannelGroupsHandler } from './routes/channel-groups.ts';
+import { createHubStatusHandler } from './routes/hub-status.ts';
+import { createPluginUpdaterHandlers } from './plugins/package-updater.ts';
 import { probeAwareness } from './data/local/low-power.ts';
 import { readBrainRouteState } from './data/local/brain-route.ts';
 import { queryGpuMem } from './data/local/gpu-picker.ts';
@@ -55,6 +57,8 @@ const handleSavesApi = createSavesApiHandler();
 const handleOnboardingApi = createOnboardingApiHandler();
 const handleUpdaterApi = createUpdaterApiHandler();
 const handleDoctorApi = createDoctorApiHandler();
+const handleHubStatus = createHubStatusHandler();
+const pluginUpdater = createPluginUpdaterHandlers();
 
 function createGpuProbeCache(ttlMs = 3000) {
   let cachedAt = 0;
@@ -897,6 +901,24 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
 
     if (pathname.startsWith('/api/updater/')) {
       if (await handleUpdaterApi(req, res, pathname)) return;
+    }
+
+    if (pathname === '/api/hub/status') {
+      if (await handleHubStatus(req, res, pathname)) return;
+    }
+
+    if (pathname === '/api/plugins/updates/check') {
+      await pluginUpdater.handleCheck(req, res);
+      return;
+    }
+
+    if (pathname === '/api/plugins/updates/apply') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
+        return;
+      }
+      await pluginUpdater.handleApply(req, res, features);
+      return;
     }
 
     if (pathname.startsWith('/api/doctor/')) {

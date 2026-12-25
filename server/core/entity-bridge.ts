@@ -414,3 +414,69 @@ export function routeEventFastPath(input: {
   }
   return { lane: 'domain_single_hop', llmCalls: 1, reason: 'authorized_single_domain' };
 }
+
+export interface HubAdapterSnapshot {
+  readonly id: string;
+  readonly label: string;
+  readonly role: 'runtime' | 'adapter' | 'brain' | 'actuator' | 'console';
+  readonly state: 'ok' | 'degraded' | 'down' | 'unknown';
+  readonly endpoint?: string;
+}
+
+export interface EntityHubRoutingCounts {
+  readonly zeroHop: number;
+  readonly singleDomain: number;
+  readonly superAgentPlan: number;
+  readonly denied: number;
+}
+
+export interface EntityHubStatusSnapshot {
+  readonly schema: 'tars-entity-hub-v1';
+  readonly coreModule: 'server/core/entity-bridge.ts';
+  readonly at: string;
+  readonly policyRev: number;
+  readonly killSwitchActive: boolean;
+  readonly pendingDiscoveries: number;
+  readonly activeGrants: number;
+  readonly activeAdapters: number;
+  readonly routingCounts: EntityHubRoutingCounts;
+  readonly adapters: readonly HubAdapterSnapshot[];
+}
+
+/**
+ * Build a read-only Entity-First Hub snapshot from explicit inputs (zero global singletons).
+ * Keeps adapters decoupled from hub policy/grant state.
+ */
+export function buildEntityHubSnapshot(input: {
+  at?: string;
+  policyRev: number;
+  killSwitchActive: boolean;
+  pendingDiscoveries: number;
+  activeGrants: number;
+  routingCounts?: Partial<EntityHubRoutingCounts>;
+  adapters: readonly HubAdapterSnapshot[];
+}): EntityHubStatusSnapshot {
+  const safeCount = (n: unknown): number => {
+    const v = Number(n);
+    return Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0;
+  };
+  const rc = input.routingCounts ?? {};
+  const activeAdapters = input.adapters.filter((a) => a.state === 'ok').length;
+  return {
+    schema: 'tars-entity-hub-v1',
+    coreModule: 'server/core/entity-bridge.ts',
+    at: input.at ?? new Date().toISOString(),
+    policyRev: safeCount(input.policyRev),
+    killSwitchActive: input.killSwitchActive === true,
+    pendingDiscoveries: safeCount(input.pendingDiscoveries),
+    activeGrants: safeCount(input.activeGrants),
+    activeAdapters,
+    routingCounts: {
+      zeroHop: safeCount(rc.zeroHop),
+      singleDomain: safeCount(rc.singleDomain),
+      superAgentPlan: safeCount(rc.superAgentPlan),
+      denied: safeCount(rc.denied),
+    },
+    adapters: input.adapters.map((a) => ({ ...a })),
+  };
+}

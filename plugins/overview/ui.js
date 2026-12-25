@@ -664,11 +664,28 @@ function updatePrecisionDeck(ui, state, summary, services, plSum) {
   }
 }
 
-function resolveChainNodes(services) {
+function formatHubDetail(hub) {
+  if (!hub || hub.ok === false) return 'server/core/entity-bridge.ts · 薄规则核（仅身份键/准入/路由，不承载协议细节）';
+  const rc = hub.routingCounts || {};
+  const parts = [
+    'server/core/entity-bridge.ts',
+    '策略 rev ' + (hub.policyRev != null ? hub.policyRev : 1),
+    '待审发现 ' + (hub.pendingDiscoveries || 0),
+    '有效授权 ' + (hub.activeGrants || 0),
+    '活跃节点 ' + (hub.activeAdapters || 0),
+    '分流(0跳/1跳/规划/拒) ' + (rc.zeroHop || 0) + '/' + (rc.singleDomain || 0) + '/' + (rc.superAgentPlan || 0) + '/' + (rc.denied || 0),
+    hub.killSwitchActive ? '急停激活' : '急停未触发',
+  ];
+  return parts.join(' · ');
+}
+
+function resolveChainNodes(services, hubStatus) {
   return CHAIN_DEFS.map((def, idx) => {
     if (def.synthetic) {
       const tarsSvc = services.find((s) => s && s.id === 'tars') || null;
-      const hubState = tarsSvc ? (tarsSvc.state || 'ok') : 'ok';
+      const hubState = hubStatus && hubStatus.killSwitchActive
+        ? 'degraded'
+        : (tarsSvc ? (tarsSvc.state || 'ok') : 'ok');
       return {
         key: def.id,
         step: '0' + (idx + 1),
@@ -681,7 +698,7 @@ function resolveChainNodes(services) {
           host: (tarsSvc && tarsSvc.host) || '127.0.0.1',
           port: (tarsSvc && tarsSvc.port) || 3210,
           latencyMs: tarsSvc ? tarsSvc.latencyMs : null,
-          detail: 'server/core/entity-bridge.ts · 薄规则核（仅身份键/准入/路由，不承载协议细节）',
+          detail: formatHubDetail(hubStatus),
         },
         state: hubState,
       };
@@ -701,7 +718,7 @@ function resolveChainNodes(services) {
 function renderChainTopology(ui, state, services) {
   const host = state.chainBox;
   if (!host) return;
-  const nodes = resolveChainNodes(services);
+  const nodes = resolveChainNodes(services, state.hubStatus);
   if (!state.selectedChainKey || !nodes.some((n) => n.key === state.selectedChainKey)) {
     const broken = nodes.find((n) => n.state === 'down' || n.state === 'degraded');
     state.selectedChainKey = (broken || nodes.find((n) => n.key === 'entity-hub') || nodes[0]).key;
@@ -1064,7 +1081,7 @@ export default {
   async render(ctx) {
     const ui = ctx.ui;
     const root = ui.el('div', 'blocks');
-    const state = { kpiBox: null, svcBox: null, dshBox: null, meterBox: null, featBox: null, meters: { plugin: null, health: null }, lastSig: '', svcRows: new Map(), botBody: null, botRows: new Map(), botUnread: new Map(), botHead: null, botSummary: null, botUnreadBox: null, botLastSig: '', botLive: null, vivianStatus: null, botExpanded: botExpandedStored(), root, banner: null, pulser: null, detachBulk: null, diagLog: [], diagCount: 0 };
+    const state = { kpiBox: null, svcBox: null, dshBox: null, meterBox: null, featBox: null, meters: { plugin: null, health: null }, lastSig: '', svcRows: new Map(), botBody: null, botRows: new Map(), botUnread: new Map(), botHead: null, botSummary: null, botUnreadBox: null, botLastSig: '', botLive: null, vivianStatus: null, botExpanded: botExpandedStored(), root, banner: null, pulser: null, detachBulk: null, diagLog: [], diagCount: 0, hubStatus: null };
     root.__overviewState = state;
 
     /* O-2：横幅挂根节点最顶部；O-4：收敛脉冲器；O-3：批量重启二次确认捕获委托。
@@ -1175,6 +1192,19 @@ export default {
     state.chainBox = ui.el('div');
     chainBlock.body.appendChild(state.chainBox);
     renderChainTopology(ui, state, services);
+    void (async () => {
+      try {
+        const hs = await ctx.api.get('/api/hub/status');
+        if (hs && hs.ok !== false) {
+          state.hubStatus = hs;
+          if (state.chainBox && state.chainBox.isConnected) {
+            renderChainTopology(ui, state, state.lastServices || services);
+          }
+        }
+      } catch (err) {
+        noteDegrade(state, 'hub-status', err);
+      }
+    })();
 
     /* 块 1b：机器人块（只读；独立拉 /api/system/bot；vivian 行复用上面 /api/overview 的 services，不再打 /api/vivian/status）。
        探测失败 / 异常先挂横幅（不改原有降级渲染逻辑）；正常返回清横幅。 */
@@ -1292,6 +1322,12 @@ export default {
     if (st.upstreamText && st.upstreamText.isConnected) {
       st.upstreamText.textContent = formatUpstreamSummary(pl);
     }
+    try {
+      const hs = await ctx.api.get('/api/hub/status');
+      if (hs && hs.ok !== false) st.hubStatus = hs;
+    } catch (err) {
+      noteDegrade(st, 'hub-status', err);
+    }
     renderChainTopology(ctx.ui, st, services);
 
     /* 探测明细按 id 就地 upsert：行与单元格引用复用，延迟/时间/状态只改文本，节点身份不变；
@@ -1309,7 +1345,7 @@ export default {
 };
 
 /* 可测纯函数导出：不破坏上面的 export default。 */
-export const __pure = { ovWriteViaGate, isCoreService, translateProbeError, summarizeUpstreamPlugins, formatUpstreamSummary };
+export const __pure = { ovWriteViaGate, isCoreService, translateProbeError, summarizeUpstreamPlugins, formatUpstreamSummary, formatHubDetail };
 
 function sigOf(summary, services, plSum) {
   const plPart = plSum ? (plSum.enabled || 0) + '/' + (plSum.total || 0) : 'na';

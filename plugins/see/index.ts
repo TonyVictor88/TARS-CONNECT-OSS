@@ -13,8 +13,8 @@
 // 本插件的陪看对话（/api/direct-chat）与日记水位（/api/socialV2/diary-status）当前仍走 qq-bridge
 // 旧路径，仅为兼容保留；接入 memory 需改造数据层 server/data/local/see.ts 并补齐水位/会话语义，
 // 超出本插件写入域，不在插件层伪造对应字段。
-// 待办（server 侧 blocker，见 W122-G1/G2）：日记水位真源待迁 /api/memory/*；该 memory API
-// 目前尚无 fillPercent / triggerPercent / shouldCompress 等水位字段，迁移完成前不得在插件层伪造。
+// 水位说明（W122-B）：/api/memory/health 现已透出 fillPercent / triggerPercent / shouldCompress / entries / maxEntries 容量水位字段；
+// 本插件的陪看对话（/api/direct-chat）与上下文日记水位（/api/socialV2/diary-status）仍兼容读取旧桥路径。
 // 陪看对话不可用必须显式 available:false，不许用 ok:true + messages:[] 静默假绿。
 import {
   seeShots,

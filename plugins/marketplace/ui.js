@@ -183,12 +183,14 @@ function buildMarketplace(ctx) {
   installInput.style.display = 'none';
 
   const installBtn = makeActionBtn('安装插件 ZIP', 'is-active', () => { installInput.click(); });
+  const checkUpdatesBtn = makeActionBtn('检查官方更新', '', () => { void checkOfficialUpdates(ctx, checkUpdatesBtn); });
   const rescanBtn = makeActionBtn('重新扫描', '', () => { void rescanPlugins(ctx, rescanBtn); });
   const refreshBtn = makeActionBtn('刷新列表', '', () => { void load(ctx); });
   const manageBtn = makeActionBtn('旧清单页', '', () => { openHash('#plugins'); });
 
   topRow.appendChild(search);
   topRow.appendChild(installBtn);
+  topRow.appendChild(checkUpdatesBtn);
   topRow.appendChild(rescanBtn);
   topRow.appendChild(refreshBtn);
   topRow.appendChild(manageBtn);
@@ -228,6 +230,60 @@ function buildMarketplace(ctx) {
   let selectedState = 'all';
   let allCategories = [];
   let fullItems = [];
+  let officialUpdates = new Map();
+
+  const checkOfficialUpdates = async (activeCtx, btnEl) => {
+    const c = activeCtx || ctx;
+    if (!c || !c.api || typeof c.api.get !== 'function') {
+      note.textContent = '接口通道未就绪';
+      return;
+    }
+    const prev = btnEl ? btnEl.textContent : '';
+    if (btnEl) btnEl.textContent = '检查中…';
+    note.textContent = '正在读取官方 Release plugins-manifest.json 并比对版本与 SHA-256…';
+    try {
+      const data = await c.api.get('/api/plugins/updates/check');
+      if (!data || data.ok === false) {
+        note.textContent = '检查官方更新失败：' + ((data && data.error) || 'network_error');
+        return;
+      }
+      officialUpdates = new Map();
+      (Array.isArray(data.items) ? data.items : []).forEach((it) => {
+        if (it && it.id) officialUpdates.set(it.id, it);
+      });
+      const avail = data.updatesAvailableCount || 0;
+      note.textContent = `已核对 ${data.releaseTag || '最新'} 官方清单（${data.totalPackages || 0} 包）：${avail} 项有新版或可装。仅支持 SHA-256 核验的受控 ZIP 更新。`;
+      renderSections();
+    } catch (err) {
+      note.textContent = '检查官方更新失败：' + (err && err.message ? err.message : String(err));
+    } finally {
+      if (btnEl && prev) btnEl.textContent = prev;
+    }
+  };
+
+  const applyVerifiedUpdate = async (pkgInfo, btnEl) => {
+    note.textContent = `正在下载并校验 ${pkgInfo.file} (sha256:${String(pkgInfo.sha256 || '').slice(0, 12)}…)`;
+    const res = await postWithWriteGate(ctx, {
+      pluginId: 'plugins',
+      family: 'import',
+      action: 'apply',
+      url: '/api/plugins/updates/apply',
+      body: {
+        pluginId: pkgInfo.id,
+        confirmVerifiedZip: pkgInfo.updatePolicy === 'manual',
+      },
+      buttonEl: btnEl,
+      lockKey: 'market-update-' + pkgInfo.id,
+      busyText: '校验更新中…',
+    });
+    if (res && res.ok) {
+      const sha = res.data && res.data.sha256 ? String(res.data.sha256).slice(0, 12) : '';
+      note.textContent = `受控更新完成：${pkgInfo.id} v${pkgInfo.latestVersion}${sha ? ' · sha256:' + sha : ''}（已自动备份旧版本）。`;
+      await load(ctx);
+    } else {
+      note.textContent = '受控更新失败：' + ((res && res.error) || 'unknown');
+    }
+  };
 
   const rescanPlugins = async (activeCtx, btnEl) => {
     note.textContent = '正在重新扫描本地插件目录…';
@@ -505,6 +561,15 @@ function buildMarketplace(ctx) {
       }
       if (policy === 'verified_zip') {
         foot.appendChild(makeActionBtn('受控ZIP更新', '', () => { installInput.click(); }));
+      }
+      const offUp = officialUpdates.get(item.id);
+      if (offUp && offUp.updateAvailable && !offUp.protected && offUp.updatePolicy !== 'external_managed') {
+        const applyBtn = makeActionBtn(
+          '校验更新 v' + offUp.latestVersion,
+          '',
+          () => { void applyVerifiedUpdate(offUp, applyBtn); },
+        );
+        foot.appendChild(applyBtn);
       }
       if (!isProtected) {
         foot.appendChild(makeActionBtn('卸载指引', '', () => {
