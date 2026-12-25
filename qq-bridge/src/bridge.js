@@ -29,6 +29,7 @@ import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-p
 import { SENSITIVE_RE } from './sensitive.js';
 import { looksLikeUnfinished } from './v2-wait.js';
 import { compactModelMessage, describeAge } from './qq-model-view.js';
+import { formatWakeClockTag, buildTimeMeaningNote, buildStaleReminderLine } from './time-sense.mjs';
 import { safeFetchBuffer, looksLikeImageBuffer } from './safe-fetch.js';
 import { normalizeImageForModel } from './media-normalize.js';
 import { resizeForQq } from './qq-resize.js';
@@ -42317,7 +42318,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     const staleNow = ageMin >= chatMin;
     const tooOld = ageMin >= silentMin;
     const lines = [
-      `【时间感：先看消息多旧，再决定怎么开口】现在 ${localClockText(now)}；最新一条来自「${sender}」，是 ${ageText} 之前发的（${localClockText(newest.time)}）。`,
+      `【时间感：先看消息多旧，再决定怎么开口】${buildTimeMeaningNote(now, { customDates: cfg.socialV2?.timeSense?.customDates })}；最新一条来自「${sender}」，是 ${ageText} 之前发的（${localClockText(newest.time)}）。`,
       '- 消息里的 at 是本地时间、ago 是距现在多久；开口前先确认最新那条的 ago，不要凭感觉当成"刚刚"。',
       `- ${chatMin} 分钟以内：正常接，当实时对话。`
     ];
@@ -42742,7 +42743,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
     const ageText = describeAge(newest.time, now);
     if (!ageText) return '';
     const { chatMin, silentMin } = timeSenseCfg();
-    const lines = [`【时间感】最新一条是 ${ageText} 前发的（${localClockText(newest.time)}，来自「${String(newest.sender || '未知')}」）。`];
+    const lines = [`【时间感】${buildTimeMeaningNote(now, { customDates: cfg.socialV2?.timeSense?.customDates })}；最新一条是 ${ageText} 前发的（${localClockText(newest.time)}，来自「${String(newest.sender || '未知')}」）。`];
     lines.push(`- ${chatMin} 分钟内：正常接，当实时对话。`);
     if (silentMin > chatMin) {
       lines.push(`- ${chatMin}~${silentMin} 分钟：能接，但别用"刚""哈哈哈刚看到"这种语气，先确认那个话题还活着。`);
@@ -43027,7 +43028,8 @@ if (!lines.length) return '';
     const { key, reason, tier, st, tokenLine, statusLine, handoffLine, triggeredLine, moodDeltaLine, catchphraseDeltaLine, diaryContextLine, interruptionLine, deltaState, token, sessionId, wakeDetail, lowPowerPerception, source, directiveId } = ctx;
     const dynamic = dynamicPromptEnabledV2();
     const firstWake = reason === 'bootstrap' || !deltaState || deltaState.liteRulesSent !== true;
-    const clock = new Date(Date.now()).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
+    const nowClockMs = Date.now();
+    const clock = formatWakeClockTag(nowClockMs, { customDates: cfg.socialV2?.timeSense?.customDates });
     const parts = [];
     // 后续轮：明确标注这是系统/自主触发，不是任何人发来的消息；首轮保留原【唤醒】头。
     parts.push((!dynamic || firstWake)
@@ -43069,8 +43071,17 @@ if (!lines.length) return '';
     const memNeeded = !dynamic || firstWake || !deltaState || String(deltaState.lastMemKey || '') !== String(memLine || '');
     if (memLine && memNeeded) parts.push(memLine);
     if (deltaState && memLine) deltaState.lastMemKey = String(memLine);
-    // 时间感只在首轮给：续轮的【唤醒】头里已经有 HH:MM，再补一段完整时间感就是重复占行。
-    const timeSenseLine = (!dynamic || firstWake) ? buildTimeSenseLineLiteV2(st) : '';
+    // 时间感只在首轮给；续轮头里已带日期/星期/时段/节日，若最新消息已是旧账则补一行精简提醒。
+    const timeSenseLine = (!dynamic || firstWake) ? buildTimeSenseLineLiteV2(st) : (() => {
+      const newest = [...(Array.isArray(st?.unread) ? st.unread : [])].reverse().find((m) => m && !m.isSelf)
+        || [...(Array.isArray(st?.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf)
+        || null;
+      if (!newest) return '';
+      const ageText = describeAge(newest.time, nowClockMs);
+      const ageMin = Math.max(0, Math.floor((nowClockMs - Number(newest.time)) / 60000));
+      const { chatMin, silentMin } = timeSenseCfg();
+      return buildStaleReminderLine({ ageMin, ageText, chatMin, silentMin });
+    })();
     if (timeSenseLine) parts.push(timeSenseLine);
     // 收尾：首次 / replyCheck / timeout 给完整步骤，其余常态轮压成一句
     const fullClose = !dynamic || firstWake || reason === 'replyCheck' || reason === 'timeout';
