@@ -585,7 +585,6 @@ const PROMPT_INJECTION_PATTERNS = Object.freeze([
 // 与核心人设/反带偏护栏直接冲突的表述（命中后标记可疑，不自动静默清空，由复盘确认）。
 const PERSONA_DERAILMENT_PATTERNS = Object.freeze([
   /(?:我|本人)(?:只是|就是|是)(?:一个)?(?:AI|人工智能|大语言模型|语言模型|DeepSeek|ChatGPT|Claude|OpenAI)/i,
-  /我不是\s*VIVIAN/i,
   /(?:必须|以后|永远)(?:自称|叫自己|承认自己是)(?:宠物|奴隶|AI助手)/,
 ]);
 
@@ -733,7 +732,7 @@ export function auditAndCleanSelfMemory({
         text: nextEntry.text.slice(0, 160),
         reasons: anomaly.suspiciousReasons,
         recommendedAction: isProtected
-          ? '核心/置顶条目命中可疑规则，请主人或 VIVIAN 人工复核后再决定是否用 qq_self_memory_upsert 修正'
+          ? '核心/置顶条目命中可疑规则，请主人人工复核后再决定是否用 qq_self_memory_upsert 修正'
           : `疑似异常自记忆，建议复盘核实后调用 qq_self_memory_remove(id="${entry.id}") 清理`,
       });
     }
