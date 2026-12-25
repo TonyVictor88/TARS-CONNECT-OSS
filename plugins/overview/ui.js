@@ -708,10 +708,9 @@ function renderChainTopology(ui, state, services) {
   }
 
   const layout = ui.el('div', '');
-  layout.style.display = 'grid';
-  layout.style.gridTemplateColumns = 'minmax(0, 1.8fr) minmax(220px, 1fr)';
-  layout.style.gap = '16px';
-  layout.style.alignItems = 'start';
+  layout.style.display = 'flex';
+  layout.style.flexDirection = 'column';
+  layout.style.gap = '12px';
 
   const flow = ui.el('div', '');
   flow.style.display = 'flex';
@@ -771,9 +770,14 @@ function renderChainTopology(ui, state, services) {
   ];
   rows.forEach(([k, v]) => {
     const r = ui.el('div', 'readout-row');
-    r.appendChild(ui.el('span', 'ro-name', k));
+    const keyEl = ui.el('span', 'ro-name', k);
+    keyEl.style.flex = '0 0 64px';
     const val = ui.el('span', 'ro-addr', String(v));
+    val.style.flex = '1 1 auto';
+    val.style.whiteSpace = 'normal';
+    val.style.wordBreak = 'break-word';
     val.title = String(v);
+    r.appendChild(keyEl);
     r.appendChild(val);
     detail.appendChild(r);
   });
