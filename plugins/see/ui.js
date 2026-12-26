@@ -3419,6 +3419,22 @@ function buildLiveHudDock(ui, ctx, state) {
     void saveHudPatch({ followMode: followSelect.value });
   });
 
+  const cuaSelect = ui.el('select');
+  cuaSelect.style.cssText = 'padding:3px 6px;border:1px solid var(--line-strong);background:var(--bg);color:var(--fg);font-family:var(--font-mono);font-size:11.5px;';
+  for (const [val, lbl] of [
+    ['builtin-som', '内置 SoM+UIA'],
+    ['omniparser-http', 'OmniParser V2'],
+    ['ufo-sidecar', 'Microsoft UFO'],
+    ['ui-tars-http', 'UI-TARS 定位'],
+  ]) {
+    const opt = ui.el('option', null, lbl);
+    opt.value = val;
+    cuaSelect.append(opt);
+  }
+  cuaSelect.addEventListener('change', () => {
+    void saveHudPatch({ cuaBackend: cuaSelect.value });
+  });
+
   const renderMeta = () => {
     const c = hudState.config;
     if (c) {
@@ -3441,6 +3457,9 @@ function buildLiveHudDock(ui, ctx, state) {
       virtualCursorCtl.cb.checked = c.virtualCursorEnabled !== false;
       if (c.followMode && Array.from(followSelect.options).some((o) => o.value === c.followMode)) {
         followSelect.value = c.followMode;
+      }
+      if (c.cuaBackend && Array.from(cuaSelect.options).some((o) => o.value === c.cuaBackend)) {
+        cuaSelect.value = c.cuaBackend;
       }
       if (c.ttsVoice && Array.from(voiceSelect.options).some((o) => o.value === c.ttsVoice)) {
         voiceSelect.value = c.ttsVoice;
@@ -3754,8 +3773,12 @@ function buildLiveHudDock(ui, ctx, state) {
   followWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-family:var(--font-mono);color:var(--fg-2);';
   followWrap.append(ui.el('span', null, '字幕位置'), followSelect);
   followWrap.setAttribute('data-tars-tip', '桌面浮窗停靠模式：固定底栏 / 跟随 AI 虚拟鼠标 / 跟随本机鼠标（自动防边缘裁剪）');
+  const cuaWrap = ui.el('span');
+  cuaWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-family:var(--font-mono);color:var(--fg-2);';
+  cuaWrap.append(ui.el('span', null, '操控引擎'), cuaSelect);
+  cuaWrap.setAttribute('data-tars-tip', '可热切成熟开源后端：内置 SoM+UIA / OmniParser V2 (:8000) / Microsoft UFO (:8008) / UI-TARS (:8010)；离线时自动回退内置引擎');
   overlayAudioCtl.lbl.setAttribute('data-tars-tip', '开启后桌面浮窗运行时由浮窗独占发声，避免与网页双响回声');
-  optsRow.append(voiceWrap, followWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
+  optsRow.append(voiceWrap, followWrap, cuaWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
 
   /* --- 音频设备选择（收纳进设置抽屉） --- */
   const devPanel = ui.el('div');

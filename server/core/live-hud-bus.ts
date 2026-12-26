@@ -12,6 +12,11 @@ import {
   type EarlyTurnDecision,
   type SpeechChunk,
 } from './duplex-voice.ts';
+import {
+  CUA_BACKENDS,
+  VALID_CUA_BACKENDS,
+  type CuaBackendId,
+} from './cua-backend.ts';
 
 export type LiveHudMode = 'companion' | 'control' | 'passive';
 export type LiveHudAsrBackend =
@@ -48,6 +53,8 @@ export interface LiveHudConfig {
   readonly loopbackListening: boolean;
   readonly fastBrainEndpoint: string;
   readonly fastBrainModel: string;
+  readonly cuaBackend: CuaBackendId;
+  readonly cuaEndpoint: string;
   readonly attachWatchContext: boolean;
   readonly echoDucking: boolean;
   readonly bargeInMs: number;
@@ -367,6 +374,8 @@ export const DEFAULT_LIVE_HUD_CONFIG: LiveHudConfig = {
   loopbackListening: false,
   fastBrainEndpoint: 'http://127.0.0.1:8080/v1',
   fastBrainModel: 'LMC CHAT NO-THINK',
+  cuaBackend: 'builtin-som',
+  cuaEndpoint: '',
   attachWatchContext: true,
   echoDucking: true,
   bargeInMs: 600,
@@ -512,6 +521,23 @@ export function sanitizeLiveHudConfig(
     'fastBrainModel' in input && input.fastBrainModel !== undefined
       ? String(input.fastBrainModel || '').trim().slice(0, 80)
       : base.fastBrainModel;
+  let cuaBackend: CuaBackendId = base.cuaBackend;
+  if ('cuaBackend' in input && input.cuaBackend !== undefined) {
+    const cb = String(input.cuaBackend).trim() as CuaBackendId;
+    if (!VALID_CUA_BACKENDS.has(cb)) return { ok: false, error: 'invalid_cua_backend', field: 'cuaBackend' };
+    cuaBackend = cb;
+  }
+  let cuaEndpoint = base.cuaEndpoint;
+  if ('cuaEndpoint' in input && input.cuaEndpoint !== undefined) {
+    const rawCua = String(input.cuaEndpoint || '').trim();
+    if (!rawCua) {
+      cuaEndpoint = '';
+    } else {
+      const checked = normalizeLoopbackEndpoint(rawCua, base.cuaEndpoint || 'http://127.0.0.1:8000');
+      if (!checked.ok) return { ok: false, error: checked.error || 'bad_cua_endpoint', field: 'cuaEndpoint' };
+      cuaEndpoint = checked.value;
+    }
+  }
   const attachWatchContext =
     'attachWatchContext' in input && input.attachWatchContext !== undefined
       ? Boolean(input.attachWatchContext)
@@ -557,6 +583,8 @@ export function sanitizeLiveHudConfig(
       loopbackListening,
       fastBrainEndpoint,
       fastBrainModel,
+      cuaBackend,
+      cuaEndpoint,
       attachWatchContext,
       echoDucking,
       bargeInMs,
@@ -1070,6 +1098,7 @@ export function createLiveHudBus(
       agentStatusLabel,
       subscribers: listeners.size,
       lastRecapSubtitleId,
+      cuaBackends: CUA_BACKENDS,
       ecosystem: UPSTREAM_ECOSYSTEM,
     };
   }

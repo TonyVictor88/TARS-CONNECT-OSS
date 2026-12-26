@@ -14,6 +14,7 @@ import {
   pickDynamicModels,
   resolveMonitorIntent,
 } from './core/live-hud-bus.ts';
+import { mergeExternalMarks, parseUiTarsPoint } from './core/cua-backend.ts';
 import { mapLocalToVirtualScreen } from './data/local/desktop-act-ops.ts';
 
 test('pickDynamicModels selects resident vision and thinking aliases without hardcoding', () => {
@@ -105,4 +106,37 @@ test('hydrateSubtitles restores history and preserves monotonic ID sequence', ()
 test('isLikelySelfEcho catches speaker bleed without dropping distinct commands', () => {
   assert.equal(isLikelySelfEcho('好的我帮你点播放', ['好的，我帮你点播放一下']), true);
   assert.equal(isLikelySelfEcho('切到下一集', ['好的，我帮你点播放一下']), false);
+});
+
+test('parseUiTarsPoint parses 0-1000 and 0-1 grounding strings accurately', () => {
+  assert.deepEqual(parseUiTarsPoint("click(start_box='(412,680)')"), { x: 0.412, y: 0.68 });
+  assert.deepEqual(parseUiTarsPoint("click(point='<point>250 500</point>')"), { x: 0.25, y: 0.5 });
+  assert.deepEqual(parseUiTarsPoint('(0.35, 0.72)'), { x: 0.35, y: 0.72 });
+  assert.equal(parseUiTarsPoint('no coordinates here'), null);
+});
+
+test('mergeExternalMarks appends non-overlapping OmniParser icons with negative-X VS mapping', () => {
+  const uia = [
+    {
+      id: 1, name: '最小化', type: 'Button', isPassword: false,
+      x: 0.85, y: 0.01, w: 0.02, h: 0.02, cx: 0.86, cy: 0.02,
+      vsX: 0.43, vsY: 0.01, px: -358, py: 28,
+    },
+  ];
+  const ext = [
+    // Duplicate near UIA #1 -> should be skipped
+    { bbox: [0.852, 0.012, 0.87, 0.03], content: 'min', type: 'icon', interactivity: true },
+    // Unique Play button icon inside video canvas -> should be added as #2
+    { bbox: [0.40, 0.60, 0.44, 0.66], content: 'play', type: 'icon', interactivity: true },
+  ];
+  const merged = mergeExternalMarks(
+    uia, ext,
+    { left: -2560, top: 0, width: 2560, height: 1440 },
+    { left: -2560, top: 0, width: 5120, height: 2520 },
+  );
+  assert.equal(merged.length, 2);
+  assert.equal(merged[1].id, 2);
+  assert.equal(merged[1].type, 'Omni:icon');
+  assert.equal(merged[1].name, 'play');
+  assert.ok(merged[1].px < 0);
 });

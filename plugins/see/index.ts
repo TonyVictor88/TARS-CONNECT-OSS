@@ -41,6 +41,12 @@ import {
   type HudTraceEntry,
   type SubtitleItem,
 } from '../../server/core/live-hud-bus.ts';
+import {
+  CUA_BACKENDS,
+  mergeExternalMarks,
+  parseUiTarsPoint,
+  type ExternalParsedElement,
+} from '../../server/core/cua-backend.ts';
 import { loadPersistedTtsEngine } from '../../server/core/tts-providers.ts';
 import {
   getLiveHudOverlayStatus,
@@ -1466,6 +1472,28 @@ export default {
       });
     }, { readOnly: true, timeoutMs: 4000 });
 
+    ctx.addRoute('GET', '/api/see/hud/cua-backends', async (_req, res) => {
+      const cfg = hudBus.getConfig();
+      const probed = await Promise.all(CUA_BACKENDS.map(async (b) => {
+        if (b.id === 'builtin-som') {
+          return { ...b, endpoint: null, reachable: true, detail: 'ready (warm PMv2 daemon)' };
+        }
+        const ep = (cfg.cuaBackend === b.id && cfg.cuaEndpoint ? cfg.cuaEndpoint : (b.defaultEndpoint || '')).replace(/\/+$/, '');
+        if (!ep) return { ...b, endpoint: null, reachable: false, detail: 'unconfigured' };
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 1200);
+        try {
+          const r = await fetch(`${ep}${b.healthPath || '/health'}`, { method: 'GET', signal: ctl.signal });
+          clearTimeout(timer);
+          return { ...b, endpoint: ep, reachable: r.ok, detail: r.ok ? `ok (${r.status})` : `http_${r.status}` };
+        } catch {
+          clearTimeout(timer);
+          return { ...b, endpoint: ep, reachable: false, detail: 'offline' };
+        }
+      }));
+      ctx.json(res, 200, { ok: true, active: cfg.cuaBackend, endpoint: cfg.cuaEndpoint, items: probed });
+    }, { readOnly: true, timeoutMs: 5000 });
+
     ctx.addRoute('GET', '/api/see/hud/state', async (_req, res) => {
       const snap = hudBus.getSnapshot();
       const effectiveTts = resolveEffectiveTts(snap.config);
@@ -2063,6 +2091,31 @@ export default {
                   if (Array.isArray(obs.screens) && obs.screens.length > 0) {
                     lastObservedScreens = [...obs.screens];
                   }
+                  // Optional external OmniParser V2 mark augmentation (detects non-UIA video player / icon buttons)
+                  if (cfg.cuaBackend === 'omniparser-http' && obs.imageBase64) {
+                    const opEp = (cfg.cuaEndpoint || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+                    const opCtl = new AbortController();
+                    const opTimer = setTimeout(() => opCtl.abort(), 4500);
+                    try {
+                      const opResp = await fetch(`${opEp}/parse/`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ base64_image: obs.imageBase64 }),
+                        signal: opCtl.signal,
+                      });
+                      if (opResp.ok) {
+                        const opJson = (await opResp.json().catch(() => ({}))) as { parsed_content_list?: ExternalParsedElement[] };
+                        if (Array.isArray(opJson.parsed_content_list) && opJson.parsed_content_list.length > 0) {
+                          const merged = mergeExternalMarks(obs.marks || [], opJson.parsed_content_list, obs.rect, obs.vs, 60);
+                          obs = { ...obs, marks: merged, markCount: merged.length };
+                        }
+                      }
+                    } catch {
+                      /* fallback cleanly to built-in UIA marks */
+                    } finally {
+                      clearTimeout(opTimer);
+                    }
+                  }
                   if (obs.imageBase64) hasScreenFrame = true;
                   const winShort = String(obs.window?.title || '').slice(0, 32);
                   console.log(`[see:observe] step=${step} scope=${obs.scope} marks=${obs.markCount ?? 0} win="${winShort}"`);
@@ -2234,18 +2287,57 @@ export default {
               const mapped = mapLocalToVirtualScreen(nx, ny, capRect, capVs);
               if (act.kind === 'click' || act.kind === 'dclick' || act.kind === 'rclick') {
                 if (cfg.mode === 'control') {
+                  // Optional UI-TARS specialist grounding refinement on raw pixel clicks
+                  let targetNx = nx;
+                  let targetNy = ny;
+                  if (cfg.cuaBackend === 'ui-tars-http' && obs?.imageBase64 && (act.kind === 'click' || act.kind === 'dclick')) {
+                    const utEp = (cfg.cuaEndpoint || 'http://127.0.0.1:8010/v1').replace(/\/+$/, '');
+                    const utCtl = new AbortController();
+                    const utTimer = setTimeout(() => utCtl.abort(), 6000);
+                    try {
+                      const utResp = await fetch(`${utEp}/chat/completions`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          messages: [{
+                            role: 'user',
+                            content: [
+                              { type: 'text', text: `请输出要点击的目标「${label}」的精确坐标，格式：click(start_box='(x,y)')，范围 0-1000。` },
+                              { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${obs.imageBase64}` } },
+                            ],
+                          }],
+                          max_tokens: 64,
+                          temperature: 0,
+                        }),
+                        signal: utCtl.signal,
+                      });
+                      if (utResp.ok) {
+                        const utJson = (await utResp.json().catch(() => ({}))) as { choices?: Array<{ message?: { content?: string } }> };
+                        const pt = parseUiTarsPoint(String(utJson?.choices?.[0]?.message?.content || ''));
+                        if (pt) {
+                          targetNx = pt.x;
+                          targetNy = pt.y;
+                        }
+                      }
+                    } catch {
+                      /* fallback cleanly to 35B coordinates */
+                    } finally {
+                      clearTimeout(utTimer);
+                    }
+                  }
+                  const finalMapped = mapLocalToVirtualScreen(targetNx, targetNy, capRect, capVs);
                   const rKind = act.kind === 'dclick' ? 'double_click' : 'click';
                   hudBus.setStatus('acting', label);
-                  hudBus.setReticle({ kind: rKind, x: mapped.vsX, y: mapped.vsY, label });
+                  hudBus.setReticle({ kind: rKind, x: finalMapped.vsX, y: finalMapped.vsY, label });
                   await new Promise((r) => setTimeout(r, 85));
-                  const dr = await performDesktopClick(act.kind, mapped.vsX, mapped.vsY, { verify: true, screenRect: capRect });
+                  const dr = await performDesktopClick(act.kind, finalMapped.vsX, finalMapped.vsY, { verify: true, screenRect: capRect });
                   stepOk = Boolean(dr.ok);
                   stepChanged = dr.changed;
                   stepDiff = Number(dr.diffRatio ?? 0);
-                  stepSummary = `${act.kind} (${nx.toFixed(2)},${ny.toFixed(2)})「${label}」`;
-                  executedAction = { kind: act.kind, localX: nx, localY: ny, x: mapped.vsX, y: mapped.vsY, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
-                  recordAction({ kind: act.kind, label, localX: nx, localY: ny, vsX: mapped.vsX, vsY: mapped.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
-                  console.log(`[see:action] step=${step} ${act.kind} local=(${nx.toFixed(3)},${ny.toFixed(3)}) vs=(${mapped.vsX.toFixed(3)},${mapped.vsY.toFixed(3)}) ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
+                  stepSummary = `${act.kind} (${targetNx.toFixed(2)},${targetNy.toFixed(2)})「${label}」`;
+                  executedAction = { kind: act.kind, localX: targetNx, localY: targetNy, x: finalMapped.vsX, y: finalMapped.vsY, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
+                  recordAction({ kind: act.kind, label, localX: targetNx, localY: targetNy, vsX: finalMapped.vsX, vsY: finalMapped.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
+                  console.log(`[see:action] step=${step} ${act.kind} local=(${targetNx.toFixed(3)},${targetNy.toFixed(3)}) vs=(${finalMapped.vsX.toFixed(3)},${finalMapped.vsY.toFixed(3)}) ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
                 } else {
                   hudBus.setReticle({ kind: 'circle', x: mapped.vsX, y: mapped.vsY, w: 0.08, label });
                   executedAction = { kind: 'circle_fallback', x: mapped.vsX, y: mapped.vsY, ok: true, reason: 'companion_mode' };
