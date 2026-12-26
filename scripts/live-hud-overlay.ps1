@@ -128,6 +128,9 @@ $state = [hashtable]::Synchronized(@{
   CursorSeq = 0
   AgentStatus = 'idle'
   AgentStatusLabel = ''
+  LastActivityUtc = [DateTime]::UtcNow
+  Collapsed = $false
+  CollapseDirty = $false
   StatusFlash = ''
   StatusFlashUntil = [DateTime]::MinValue
   SpeechQueue = [System.Collections.Queue]::Synchronized((New-Object System.Collections.Queue))
@@ -170,7 +173,7 @@ $hudXaml = @"
         </Grid.ColumnDefinitions>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Grid.Column="0">
           <Ellipse x:Name="LedDot" Width="7" Height="7" Fill="#3fb950" Margin="0,0,6,0" VerticalAlignment="Center"/>
-          <TextBlock Text="TARS LIVE HUD" FontFamily="Consolas" FontSize="11" FontWeight="SemiBold" Foreground="#58c4dc" VerticalAlignment="Center"/>
+          <TextBlock x:Name="TitleText" Text="TARS LIVE HUD" FontFamily="Consolas" FontSize="11" FontWeight="SemiBold" Foreground="#58c4dc" VerticalAlignment="Center"/>
           <Border x:Name="ModePill" Margin="8,0,0,0" Padding="5,1,5,1" CornerRadius="3" BorderBrush="#4058c4dc" BorderThickness="1" Background="#1A58c4dc">
             <TextBlock x:Name="ModeText" Text="伴随只读" FontFamily="Microsoft YaHei UI" FontSize="10" Foreground="#b8dce8"/>
           </Border>
@@ -180,6 +183,7 @@ $hudXaml = @"
         </StackPanel>
         <TextBlock x:Name="StatusText" Grid.Column="1" Text="" FontFamily="Consolas" FontSize="10" Foreground="#e3b341" Margin="8,0,8,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         <StackPanel Orientation="Horizontal" Grid.Column="2" VerticalAlignment="Center">
+          <Button x:Name="BtnExpand" Content="展开" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="10" Padding="6,2,6,2" Margin="0,0,4,0" Background="#1858c4dc" Foreground="#b9ecfa" BorderBrush="#4458c4dc" BorderThickness="1" Cursor="Hand"/>
           <Button x:Name="BtnLock" Content="穿透" FontFamily="Microsoft YaHei UI" FontSize="10" Padding="6,2,6,2" Margin="0,0,4,0" Background="#18ffffff" Foreground="#cfe4f0" BorderBrush="#35ffffff" BorderThickness="1" Cursor="Hand"/>
           <Button x:Name="BtnInterrupt" Content="打断" FontFamily="Microsoft YaHei UI" FontSize="10" Padding="6,2,6,2" Margin="0,0,4,0" Background="#22f85149" Foreground="#ff9a95" BorderBrush="#55f85149" BorderThickness="1" Cursor="Hand"/>
           <Button x:Name="BtnInput" Content="输入" FontFamily="Microsoft YaHei UI" FontSize="10" Padding="6,2,6,2" Margin="0,0,4,0" Background="#1858c4dc" Foreground="#b9ecfa" BorderBrush="#4458c4dc" BorderThickness="1" Cursor="Hand"/>
@@ -187,7 +191,7 @@ $hudXaml = @"
         </StackPanel>
       </Grid>
 
-      <Border BorderBrush="#1FFFFFFF" BorderThickness="0,1,0,0" Padding="0,5,0,2">
+      <Border x:Name="SubSection" BorderBrush="#1FFFFFFF" BorderThickness="0,1,0,0" Padding="0,5,0,2">
         <StackPanel x:Name="SubBox" MinHeight="44"/>
       </Border>
 
@@ -219,7 +223,8 @@ $hudXaml = @"
                 Cursor="Hand"/>
       </Grid>
 
-      <TextBlock Text="Alt+Shift+H 显隐 · Alt+Shift+L 穿透 · Alt+Shift+X 打断 · Alt+Shift+Space 输入"
+      <TextBlock x:Name="HotkeyHint"
+                 Text="Alt+Shift+H 显隐 · Alt+Shift+L 穿透 · Alt+Shift+X 打断 · Alt+Shift+Space 输入"
                  FontFamily="Consolas"
                  FontSize="9.5"
                  Foreground="#6d8696"
@@ -254,15 +259,20 @@ $hudReader = New-Object System.Xml.XmlNodeReader ([xml]$hudXaml)
 $hudWin = [Windows.Markup.XamlReader]::Load($hudReader)
 $rootCard = $hudWin.FindName('RootCard')
 $headerBar = $hudWin.FindName('HeaderBar')
+$titleText = $hudWin.FindName('TitleText')
+$lockPill = $hudWin.FindName('LockPill')
 $ledDot = $hudWin.FindName('LedDot')
 $modeText = $hudWin.FindName('ModeText')
 $lockText = $hudWin.FindName('LockText')
 $statusText = $hudWin.FindName('StatusText')
+$btnExpand = $hudWin.FindName('BtnExpand')
 $btnLock = $hudWin.FindName('BtnLock')
 $btnInterrupt = $hudWin.FindName('BtnInterrupt')
 $btnInput = $hudWin.FindName('BtnInput')
 $btnClose = $hudWin.FindName('BtnClose')
+$subSection = $hudWin.FindName('SubSection')
 $subBox = $hudWin.FindName('SubBox')
+$hotkeyHint = $hudWin.FindName('HotkeyHint')
 $inputRow = $hudWin.FindName('InputRow')
 $inputBox = $hudWin.FindName('InputBox')
 $btnSend = $hudWin.FindName('BtnSend')
@@ -414,6 +424,46 @@ function Invoke-BgAction($method, $path, $payloadObj, $pluginId, $family, $actio
   [void]$ps.BeginInvoke()
 }
 
+function Set-HudCollapsed([bool]$collapse) {
+  $cur = [bool]$state.Collapsed
+  if ($cur -eq $collapse -and -not $state.CollapseDirty) { return }
+  $state.Collapsed = $collapse
+  $state.CollapseDirty = $false
+  $prevCenterX = $hudWin.Left + ($hudWin.Width / 2.0)
+  $prevBottomY = $hudWin.Top + $(if ($hudWin.ActualHeight -gt 0) { $hudWin.ActualHeight } else { 120.0 })
+  if ($collapse) {
+    $subSection.Visibility = [System.Windows.Visibility]::Collapsed
+    $inputRow.Visibility = [System.Windows.Visibility]::Collapsed
+    $state.InputOpen = $false
+    $hotkeyHint.Visibility = [System.Windows.Visibility]::Collapsed
+    $lockPill.Visibility = [System.Windows.Visibility]::Collapsed
+    $btnLock.Visibility = [System.Windows.Visibility]::Collapsed
+    $btnInterrupt.Visibility = [System.Windows.Visibility]::Collapsed
+    $btnInput.Visibility = [System.Windows.Visibility]::Collapsed
+    $btnExpand.Visibility = [System.Windows.Visibility]::Visible
+    $titleText.Text = 'TARS'
+    $headerBar.Margin = New-Object System.Windows.Thickness(0, 0, 0, 0)
+    $rootCard.Padding = New-Object System.Windows.Thickness(8, 5, 8, 5)
+    $hudWin.Width = 248
+  } else {
+    $subSection.Visibility = [System.Windows.Visibility]::Visible
+    $hotkeyHint.Visibility = [System.Windows.Visibility]::Visible
+    $lockPill.Visibility = [System.Windows.Visibility]::Visible
+    $btnLock.Visibility = [System.Windows.Visibility]::Visible
+    $btnInterrupt.Visibility = [System.Windows.Visibility]::Visible
+    $btnInput.Visibility = [System.Windows.Visibility]::Visible
+    $btnExpand.Visibility = [System.Windows.Visibility]::Collapsed
+    $titleText.Text = 'TARS LIVE HUD'
+    $headerBar.Margin = New-Object System.Windows.Thickness(0, 0, 0, 6)
+    $rootCard.Padding = New-Object System.Windows.Thickness(10, 8, 10, 7)
+    $hudWin.Width = 560
+  }
+  $hudWin.UpdateLayout()
+  $newH = if ($hudWin.ActualHeight -gt 0) { $hudWin.ActualHeight } else { 44.0 }
+  $hudWin.Left = $prevCenterX - ($hudWin.Width / 2.0)
+  $hudWin.Top = $prevBottomY - $newH
+}
+
 function Set-Flash([string]$msg) {
   $state.StatusFlash = $msg
   $state.StatusFlashUntil = [DateTime]::UtcNow.AddSeconds(2.6)
@@ -462,9 +512,15 @@ $headerBar.Add_MouseLeftButtonDown({
     try { $hudWin.DragMove() } catch { }
   }
 })
+$btnExpand.Add_Click({
+  $state.LastActivityUtc = [DateTime]::UtcNow
+  Set-HudCollapsed $false
+})
 $btnLock.Add_Click({ Toggle-ClickThrough $true })
 $btnInterrupt.Add_Click({ Trigger-Interrupt })
 $btnInput.Add_Click({
+  $state.LastActivityUtc = [DateTime]::UtcNow
+  if ($state.Collapsed) { Set-HudCollapsed $false }
   $state.InputOpen = -not $state.InputOpen
   $inputRow.Visibility = if ($state.InputOpen) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
   if ($state.InputOpen) {
@@ -572,6 +628,9 @@ $ssePs.Runspace = $sseRunspace
                     text = [string]$payload.item.text
                   })
                   while ($shared.Subtitles.Count -gt 40) { $shared.Subtitles.RemoveAt(0) }
+                  $shared.LastActivityUtc = [DateTime]::UtcNow
+                  $shared.Collapsed = $false
+                  $shared.CollapseDirty = $true
                   $shared.Dirty = $true
                 }
               }
@@ -602,12 +661,18 @@ $ssePs.Runspace = $sseRunspace
               'status' {
                 $shared.AgentStatus = if ($payload.status) { [string]$payload.status } else { 'idle' }
                 $shared.AgentStatusLabel = if ($payload.label) { [string]$payload.label } else { '' }
+                if ($shared.AgentStatus -ne 'idle') {
+                  $shared.LastActivityUtc = [DateTime]::UtcNow
+                  $shared.Collapsed = $false
+                  $shared.CollapseDirty = $true
+                }
                 $shared.ConfigDirty = $true
               }
               'reticle' {
                 $shared.PendingReticle = $payload.reticle
                 $shared.ReticleHideAt = [DateTime]::UtcNow.AddMilliseconds(2200)
                 $shared.CursorSeq = [int]$shared.CursorSeq + 1
+                $shared.LastActivityUtc = [DateTime]::UtcNow
                 $shared.ReticleDirty = $true
               }
               'interrupt' {
@@ -750,6 +815,8 @@ $hudWin.Add_SourceInitialized({
         9004 {
           $hudWin.Visibility = [System.Windows.Visibility]::Visible
           if ($state.ClickThrough) { Toggle-ClickThrough $true }
+          $state.LastActivityUtc = [DateTime]::UtcNow
+          Set-HudCollapsed $false
           $state.InputOpen = $true
           $inputRow.Visibility = [System.Windows.Visibility]::Visible
           $hudWin.Activate() | Out-Null
@@ -784,6 +851,18 @@ $uiTimer.Add_Tick({
     return
   }
   $nowUtc = [DateTime]::UtcNow
+
+  # Auto-collapse to compact pill after 12s idle; auto-expand on any conversation/activity
+  if ($state.CollapseDirty) {
+    Set-HudCollapsed ([bool]$state.Collapsed)
+  }
+  $idleSec = ($nowUtc - $state.LastActivityUtc).TotalSeconds
+  if ($agentBusy -or $isSpeakingNow -or $state.InputOpen) {
+    $state.LastActivityUtc = $nowUtc
+    if ($state.Collapsed) { Set-HudCollapsed $false }
+  } elseif (-not $state.Collapsed -and -not $hudWin.IsMouseOver -and $idleSec -ge 12.0) {
+    Set-HudCollapsed $true
+  }
 
   # Sync click-through & config chrome
   if ($state.ConfigDirty -or ($lastAppliedClickThrough -ne [bool]$state.ClickThrough)) {
