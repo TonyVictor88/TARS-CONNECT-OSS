@@ -723,7 +723,7 @@ export async function dispatchTarsCli(
 
   if (cmd === 'kb') {
     const sub = String(rest[0] || 'check').trim().toLowerCase();
-    const kbMod = await import('../qq-bridge/src/knowledge-inspector.mjs');
+    const kbMod = await import('./core/knowledge-inspector.mjs');
     const rootDir = ctx.rootDir ?? resolveDefaultRoot();
     const slotIdx = rest.indexOf('--slot');
     const slotId = slotIdx >= 0 && slotIdx + 1 < rest.length ? String(rest[slotIdx + 1]).trim() : '';

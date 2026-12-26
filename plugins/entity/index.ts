@@ -20,12 +20,28 @@ import {
   rollbackEntityConfig,
   saveEntityConfigAtomic,
   setActiveSlotAtomic,
-} from '../../qq-bridge/src/entity-pack.mjs';
-import { auditAndCleanSelfMemory } from '../../qq-bridge/src/self-memory-store.mjs';
-import { auditAndCleanSlangEntries } from '../../qq-bridge/src/slang-learner.js';
-import { describeCognitiveArchitecture } from '../../qq-bridge/src/cognitive-layers.mjs';
-import { inspectActiveSlotKnowledge } from '../../qq-bridge/src/knowledge-inspector.mjs';
+} from '../../server/core/entity-pack.mjs';
+import { describeCognitiveArchitecture } from '../../server/core/cognitive-layers.mjs';
+import { inspectActiveSlotKnowledge } from '../../server/core/knowledge-inspector.mjs';
 import { TarsSaveBus } from '../../server/memory/tars-save.ts';
+
+type OptionalAuditFn = ((opts: Record<string, unknown>) => Record<string, unknown>) | null;
+type OptionalSlangAuditFn = ((entries: unknown[], opts: Record<string, unknown>) => Record<string, unknown>) | null;
+
+let auditAndCleanSelfMemory: OptionalAuditFn = null;
+let auditAndCleanSlangEntries: OptionalSlangAuditFn = null;
+try {
+  const sm = await import('../../qq-bridge/src/self-memory-store.mjs');
+  if (typeof sm.auditAndCleanSelfMemory === 'function') auditAndCleanSelfMemory = sm.auditAndCleanSelfMemory;
+} catch {
+  // core flavor ships without qq-bridge/
+}
+try {
+  const sl = await import('../../qq-bridge/src/slang-learner.js');
+  if (typeof sl.auditAndCleanSlangEntries === 'function') auditAndCleanSlangEntries = sl.auditAndCleanSlangEntries;
+} catch {
+  // core flavor ships without qq-bridge/
+}
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -81,10 +97,10 @@ export function runEntityHealthCheck(repoRoot = REPO_ROOT) {
   let selfMemSuspicious: Array<{ id: string; reasons: string[]; text: string }> = [];
   let selfMemTotal = 0;
   try {
-    if (fs.existsSync(selfMemPath)) {
+    if (auditAndCleanSelfMemory && fs.existsSync(selfMemPath)) {
       const res = auditAndCleanSelfMemory({ storePath: selfMemPath, apply: false });
-      selfMemTotal = Number(res?.stats?.totalBefore ?? res?.stats?.totalAfter ?? res?.stats?.total ?? 0);
-      selfMemSuspicious = (Array.isArray(res?.suspicious) ? res.suspicious : []).slice(0, 20).map((s) => ({
+      selfMemTotal = Number((res?.stats as Record<string, unknown> | undefined)?.totalBefore ?? (res?.stats as Record<string, unknown> | undefined)?.totalAfter ?? (res?.stats as Record<string, unknown> | undefined)?.total ?? 0);
+      selfMemSuspicious = (Array.isArray(res?.suspicious) ? res.suspicious : []).slice(0, 20).map((s: Record<string, unknown>) => ({
         id: String(s?.id || ''),
         reasons: Array.isArray(s?.reasons) ? s.reasons.map(String) : [],
         text: String(s?.text || '').slice(0, 120),
@@ -100,12 +116,12 @@ export function runEntityHealthCheck(repoRoot = REPO_ROOT) {
   try {
     const entries = readSlangEntriesSafe(slangPath);
     slangTotal = entries.length;
-    if (entries.length > 0) {
+    if (auditAndCleanSlangEntries && entries.length > 0) {
       const res = auditAndCleanSlangEntries(entries, { apply: false });
       const all = Array.isArray(res?.suspicious) ? res.suspicious : [];
-      const severe = all.filter((s) => Array.isArray(s?.reasons) && s.reasons.some((r) => !String(r).startsWith('high_risk_flagged')));
+      const severe = all.filter((s: Record<string, unknown>) => Array.isArray(s?.reasons) && s.reasons.some((r) => !String(r).startsWith('high_risk_flagged')));
       slangNotesCount = all.length - severe.length;
-      slangSuspicious = severe.slice(0, 20).map((s) => ({
+      slangSuspicious = severe.slice(0, 20).map((s: Record<string, unknown>) => ({
         term: String(s?.content || s?.term || ''),
         reasons: Array.isArray(s?.reasons) ? s.reasons.map(String) : [],
         text: String(s?.meaning || s?.text || '').slice(0, 120),
@@ -203,6 +219,12 @@ export default {
             return;
           }
           const saved = saveEntityConfigAtomic(REPO_ROOT, requestedSlot, body.config ?? body);
+          const bus = new TarsSaveBus(path.join(REPO_ROOT, 'user-data', 'saves'));
+          bus.ensureSlot({
+            slotId: requestedSlot,
+            agentName: saved.displayName || 'AI 伙伴',
+            personaText: saved.personaSummary || '',
+          });
           ctx.json(res, 200, { ok: true, slotId: requestedSlot, config: saved, snapshot: buildEntitySnapshot(REPO_ROOT) });
         },
       });
@@ -217,6 +239,15 @@ export default {
           const slotId = typeof body.slotId === 'string' ? body.slotId.trim() : '';
           if (!isValidSlotId(slotId)) {
             ctx.json(res, 400, { ok: false, error: 'invalid_slot_id' });
+            return;
+          }
+          const bus = new TarsSaveBus(path.join(REPO_ROOT, 'user-data', 'saves'));
+          if (!bus.hasSlot(slotId)) {
+            ctx.json(res, 404, {
+              ok: false,
+              error: 'slot_not_found',
+              detail: '目标槽位尚未初始化，请先在存档页创建槽位',
+            });
             return;
           }
           setActiveSlotAtomic(REPO_ROOT, slotId);
@@ -295,6 +326,20 @@ export default {
             ? body.label.trim().slice(0, 80)
             : 'entity-manual';
           const bus = new TarsSaveBus(path.join(REPO_ROOT, 'user-data', 'saves'));
+          const entityFile = path.join(REPO_ROOT, 'user-data', 'saves', slotId, 'entity.json');
+          if (!bus.hasSlot(slotId)) {
+            if (slotId === 'default' || fs.existsSync(entityFile)) {
+              const pack = loadEntityPack(REPO_ROOT, { slotId });
+              bus.ensureSlot({
+                slotId,
+                agentName: pack.config?.displayName || 'AI 伙伴',
+                personaText: pack.config?.personaSummary || '',
+              });
+            } else {
+              ctx.json(res, 404, { ok: false, error: 'slot_not_found', detail: '目标槽位尚未初始化' });
+              return;
+            }
+          }
           const snapshot = bus.createSnapshot(slotId, label);
           ctx.json(res, 200, { ok: true, slotId, snapshot, snapshotData: buildEntitySnapshot(REPO_ROOT) });
         },

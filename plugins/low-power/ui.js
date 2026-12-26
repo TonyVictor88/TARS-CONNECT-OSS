@@ -3379,10 +3379,13 @@ export default {
         ? (space === 'cloud' ? pol.cloudDefault : pol.localDefault)
         : (ov ? ov.level : (space === 'cloud' ? pol.cloudDefault : pol.localDefault));
       const nowMs = Date.now();
+      const inheritedGlobalBoost = (space === 'local' && scope !== 'global' && !ov && pol.localBoost && pol.localBoost.expiresAt > nowMs)
+        ? pol.localBoost
+        : null;
       const activeBoost = space === 'local'
         ? (scope === 'global'
             ? (pol.localBoost && pol.localBoost.expiresAt > nowMs ? pol.localBoost : null)
-            : (ov && ov.boost && ov.boost.expiresAt > nowMs ? ov.boost : null))
+            : (ov && ov.boost && ov.boost.expiresAt > nowMs ? ov.boost : inheritedGlobalBoost))
         : null;
       const shownLvl = previewLevel || (activeBoost ? activeBoost.level : baseLvl) || 'normal';
 
@@ -3425,14 +3428,18 @@ export default {
 
       const spec = eff.spec || {};
       const boostNote = activeBoost
-        ? ' · 临时近实时至 ' + fmtClock(activeBoost.expiresAt) + '（到期恢复 ' + text(baseLvl, 16) + '）'
+        ? ' · 临时近实时至 ' + fmtClock(activeBoost.expiresAt) + '（到期恢复 ' + text(baseLvl, 16) + (inheritedGlobalBoost ? ' · 继承自全局' : '') + '）'
+        : '';
+      const migNote = policyState.legacyRealtimeMigrated && policyState.migrationNotice
+        ? ' · ' + text(policyState.migrationNotice, 120)
         : '';
       heatReadout.textContent = '环境 ' + text(rt.profile || 'unverified', 24)
         + ' · 最短间隔 ' + String(spec.coolMin || 0) + ' 分钟'
         + ' · 每小时最多 ' + String(spec.hourCap || 0) + ' 条'
         + ' · 24h 最多 ' + String(spec.dayCap || 0) + ' 条'
         + (eff.paidCallsAllowed ? ' · 云端已授权' : ' · 主动付费 calls=0')
-        + boostNote;
+        + boostNote
+        + migNote;
       const gpuTag = rt.targetGpuIndex != null ? ('GPU' + String(rt.targetGpuIndex)) : '全卡';
       evidenceSummary.textContent = '真源：DSH(:3220) 唯一醒睡真源 · 策略版本 r' + String(pol.revision || 1)
         + '（' + receiptHint + '）'

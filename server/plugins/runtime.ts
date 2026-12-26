@@ -944,6 +944,33 @@ export function createRuntime(input: { record: PluginRecord; features: FeatureGe
 /* 运行时注册表（挂/摘立即影响统一 matcher）                              */
 /* ------------------------------------------------------------------ */
 
+type RegisterBrainsFn = (registry: {
+  register(factory: Record<string, unknown>): () => void;
+  unregister(id: string): boolean;
+  list(): unknown[];
+  get(id: string): unknown;
+}) => unknown;
+
+type BrainRegistryHost = {
+  createPluginScopedView(pluginId: string): {
+    register(factory: Record<string, unknown>): () => void;
+    unregister(id: string): boolean;
+    list(): unknown[];
+    get(id: string): unknown;
+  };
+  unregisterByPlugin(pluginId: string): number;
+};
+
+let activeBrainRegistry: BrainRegistryHost | null = null;
+
+export function setBrainRegistry(registry: BrainRegistryHost | null): void {
+  activeBrainRegistry = registry;
+}
+
+export function getBrainRegistry(): BrainRegistryHost | null {
+  return activeBrainRegistry;
+}
+
 type Entry = {
   record: PluginRecord;
   rt: InternalRuntime;
@@ -952,6 +979,8 @@ type Entry = {
   meta: unknown;
   /** 插件模块命名空间上的 `service` 原始值（§12 插件化）；未 import / 未导出为 null。 */
   service: unknown;
+  /** 可选大脑注册钩子（不修改冻结的 9 成员 PluginCtx）。 */
+  registerBrains?: RegisterBrainsFn;
   /** 上次成功 import 时 `index.ts` 的 mtimeMs；null = 尚未 import。mtime 变化即换 URL 重 import（§13.5）。 */
   importMtime: number | null;
   registerError: string | null;
@@ -1049,6 +1078,9 @@ async function activate(entry: Entry, features: FeatureGetter, mode: Registratio
       entry.importMtime = mtimeMs;
       meta = mod.pageMeta ?? null;
       service = mod.service ?? null;
+      entry.registerBrains = typeof mod.registerBrains === 'function'
+        ? mod.registerBrains
+        : (typeof plugin.registerBrains === 'function' ? plugin.registerBrains.bind(plugin) : undefined);
     }
     const hook = plugin.onDisable ?? namedDisable;
     if (typeof hook === 'function') onDisable = hook.bind(plugin);
@@ -1091,6 +1123,23 @@ async function activate(entry: Entry, features: FeatureGetter, mode: Registratio
 
   if (mode !== 'staging') for (const r of rt.routes) {
     usedRoutes.set(`${r.method} ${r.path}`, record.id);
+  }
+  if (mode !== 'staging' && activeBrainRegistry && typeof entry.registerBrains === 'function') {
+    try {
+      activeBrainRegistry.unregisterByPlugin(record.id);
+      await entry.registerBrains(activeBrainRegistry.createPluginScopedView(record.id));
+    } catch (err) {
+      activeBrainRegistry.unregisterByPlugin(record.id);
+      const reason = `registerBrains 失败：${(err as Error)?.message || String(err)}`;
+      entry.rt.errors.set(record.id, reason);
+      entry.rt.fault = { status: 'broken', reason };
+      for (const r of rt.routes) usedRoutes.delete(`${r.method} ${r.path}`);
+      rt.clearRoutes();
+      entry.mod = null;
+      entry.registerError = reason;
+      await runDisposer(entry, dispose);
+      return false;
+    }
   }
   entry.rt = rt;
   entry.mod = plugin;
@@ -1379,6 +1428,9 @@ export function unmountPlugin(id: string): UnmountResult {
   if (!entry) return { ok: true, alreadyUnmounted: true };
   entry.generation = (entry.generation ?? 0) + 1;
   entry.published = false;
+  if (activeBrainRegistry) {
+    activeBrainRegistry.unregisterByPlugin(id);
+  }
   for (const r of entry.rt.routes) {
     usedRoutes.delete(`${r.method} ${r.path}`);
   }

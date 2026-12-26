@@ -20,9 +20,11 @@ import { probeTcp } from '../../server/probe.ts';
 import { TarsSaveBus } from '../../server/memory/tars-save.ts';
 import { assembleUserWithDelta } from '../../server/runtime/brain-contract.ts';
 import { OpenAICompatRuntime } from '../../server/runtime/openai-compat-runtime.ts';
+import type { IBrainRegistry } from '../../server/runtime/brain-contract.ts';
 
 const CHAT_REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const LITE_CONFIG_PATH = join(CHAT_REPO_ROOT, 'user-data', 'lite-chat.json');
+const BRAIN_SELECTION_PATH = join(CHAT_REPO_ROOT, 'user-data', 'brain-selection.json');
 const LITE_SAVES_ROOT = join(CHAT_REPO_ROOT, 'user-data', 'saves');
 const ACTIVE_SAVE_PATH = join(CHAT_REPO_ROOT, 'runtime', 'active-save.json');
 type LiteHistoryEntry = { id: number; role: 'user' | 'assistant'; content: string; ts: number };
@@ -636,16 +638,37 @@ export default {
               : [];
             const memoryItems = memoryHits.map((h) => ({ id: h.entry.id, content: h.entry.content }));
             const delta = assembleUserWithDelta({ userText: text, memoryItems });
-            const rt = new OpenAICompatRuntime({
-              baseUrl: liteCfg.baseUrl,
-              apiKey: liteCfg.apiKey,
-              defaultModel: liteCfg.model,
-            });
-            const gen = await rt.generate({
+            const brainSel = readJsonFile(BRAIN_SELECTION_PATH);
+            const selectedBrainId = optString(brainSel.brainId) || 'openai-compat';
+            let registry: IBrainRegistry | null = null;
+            try {
+              const rtMod = await import('../../server/plugins/runtime.ts');
+              if (typeof rtMod.getBrainRegistry === 'function') {
+                registry = rtMod.getBrainRegistry() as unknown as IBrainRegistry | null;
+              }
+            } catch {
+              registry = null;
+            }
+            const turnReq = {
               systemPrompt: liteCfg.systemPrompt,
               history: hist.slice(-20).map((m) => ({ role: m.role, content: m.content })),
               userText: delta.userContent,
-            });
+            };
+            const gen = registry && typeof registry.dispatch === 'function' && registry.get?.(selectedBrainId)
+              ? await registry.dispatch(turnReq, {
+                brainId: selectedBrainId,
+                model: optString(brainSel.model) || liteCfg.model,
+                config: {
+                  baseUrl: liteCfg.baseUrl,
+                  apiKey: liteCfg.apiKey,
+                  model: liteCfg.model,
+                },
+              })
+              : await new OpenAICompatRuntime({
+                baseUrl: liteCfg.baseUrl,
+                apiKey: liteCfg.apiKey,
+                defaultModel: liteCfg.model,
+              }).generate(turnReq);
             if (!gen.ok) {
               ctx.json(res, 502, { ok: false, error: 'lite_upstream_error', mode: 'lite', recorded: false, detail: gen.error || 'unknown' });
               return;

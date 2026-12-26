@@ -45,12 +45,20 @@ export class ActivityPolicyCorruptError extends Error {
   }
 }
 
-export function loadActivityPolicy(filePath = ACTIVITY_POLICY_FILE): ActivityPolicyState {
+export interface LoadedActivityPolicy {
+  policy: ActivityPolicyState;
+  legacyRealtimeMigrated: boolean;
+  migrationNotice: string | null;
+}
+
+export function loadActivityPolicyWithMeta(filePath = ACTIVITY_POLICY_FILE): LoadedActivityPolicy {
   let rawText: string;
   try {
     rawText = fs.readFileSync(filePath, 'utf8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return createDefaultActivityPolicy();
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return { policy: createDefaultActivityPolicy(), legacyRealtimeMigrated: false, migrationNotice: null };
+    }
     // Corrupt/unreadable file MUST NOT silently wipe pauseUntil or reset revision (#06 fix).
     throw new ActivityPolicyCorruptError(`policy_unreadable:${String((err as Error)?.message ?? err)}`);
   }
@@ -68,11 +76,33 @@ export function loadActivityPolicy(filePath = ACTIVITY_POLICY_FILE): ActivityPol
   const localBoost = rawBoost && typeof rawBoost === 'object' && isHeatLevel((rawBoost as { level?: unknown }).level) && Number.isFinite(Number((rawBoost as { expiresAt?: unknown }).expiresAt))
     ? { level: (rawBoost as { level: HeatLevel }).level, expiresAt: Number((rawBoost as { expiresAt: number }).expiresAt) }
     : null;
-  return {
+
+  let legacyRealtimeMigrated = false;
+  let localDefault: HeatLevel = isHeatLevel(raw.localDefault) ? raw.localDefault : base.localDefault;
+  if (localDefault === 'realtime') {
+    // Legacy v0.4.6 allowed permanent localDefault="realtime"; clamp base gear to normal.
+    localDefault = 'normal';
+    legacyRealtimeMigrated = true;
+  }
+
+  const rawLocalOverrides = raw.overrides?.local && typeof raw.overrides.local === 'object'
+    ? raw.overrides.local
+    : {};
+  const localOverrides: Record<string, typeof rawLocalOverrides[string]> = {};
+  for (const [k, ov] of Object.entries(rawLocalOverrides)) {
+    if (ov && typeof ov === 'object' && ov.level === 'realtime' && ov.expiresAt == null) {
+      localOverrides[k] = { ...ov, level: 'normal' };
+      legacyRealtimeMigrated = true;
+    } else {
+      localOverrides[k] = ov;
+    }
+  }
+
+  const policy: ActivityPolicyState = {
     schema: 'tars-activity-policy-v1',
     revision: Number.isInteger(raw.revision) && Number(raw.revision) > 0 ? Number(raw.revision) : 1,
     updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : base.updatedAt,
-    localDefault: isHeatLevel(raw.localDefault) ? raw.localDefault : base.localDefault,
+    localDefault,
     localBoost,
     cloudDefault: (raw.cloudDefault === 'normal' || raw.cloudDefault === 'quiet') ? raw.cloudDefault : 'quiet',
     cloudBudgetAuthorized: raw.cloudBudgetAuthorized === true,
@@ -82,10 +112,21 @@ export function loadActivityPolicy(filePath = ACTIVITY_POLICY_FILE): ActivityPol
     globalGroupsEnabled: raw.globalGroupsEnabled === true,
     groupConsent: raw.groupConsent && typeof raw.groupConsent === 'object' ? { ...raw.groupConsent } : {},
     overrides: {
-      local: raw.overrides?.local && typeof raw.overrides.local === 'object' ? { ...raw.overrides.local } : {},
+      local: localOverrides,
       cloud: raw.overrides?.cloud && typeof raw.overrides.cloud === 'object' ? { ...raw.overrides.cloud } : {},
     },
   };
+  return {
+    policy,
+    legacyRealtimeMigrated,
+    migrationNotice: legacyRealtimeMigrated
+      ? '检测到旧版永久近实时配置，已自动收敛为「日常」基础档；如需近实时请点击「近实时（30 分钟）」。'
+      : null,
+  };
+}
+
+export function loadActivityPolicy(filePath = ACTIVITY_POLICY_FILE): ActivityPolicyState {
+  return loadActivityPolicyWithMeta(filePath).policy;
 }
 
 export function saveActivityPolicyAtomic(state: ActivityPolicyState, filePath = ACTIVITY_POLICY_FILE): void {
@@ -132,7 +173,8 @@ export function createActivityPolicyHandler(options?: {
 
   const buildResponse = async (scopeKind: ScopeKind = 'owner_private', scopeKey = 'owner_private') => {
     const now = nowFn();
-    const policy = loadActivityPolicy(filePath);
+    const loaded = loadActivityPolicyWithMeta(filePath);
+    const policy = loaded.policy;
     const rt = await getCtx();
     const effective = resolveEffectiveHeat({
       policy,
@@ -151,6 +193,8 @@ export function createActivityPolicyHandler(options?: {
     return {
       ok: true,
       policy,
+      legacyRealtimeMigrated: loaded.legacyRealtimeMigrated,
+      migrationNotice: loaded.migrationNotice,
       runtime: rt,
       effective,
       schedulerReceipt: {

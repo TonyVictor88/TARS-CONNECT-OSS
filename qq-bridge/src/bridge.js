@@ -30,7 +30,7 @@ import { SENSITIVE_RE } from './sensitive.js';
 import { looksLikeUnfinished } from './v2-wait.js';
 import { compactModelMessage, describeAge } from './qq-model-view.js';
 import { formatWakeClockTag, buildTimeMeaningNote, buildStaleReminderLine } from './time-sense.mjs';
-import { loadEntityPack, buildEntityIdentityLine } from './entity-pack.mjs';
+import { loadEntityPack, buildEntityIdentityLine, resolveActiveSlotId } from './entity-pack.mjs';
 import {
   loadSlotKnowledgeSnapshot,
   buildMemeAssistFootnote,
@@ -14787,13 +14787,49 @@ async function main() {
   }
   const KB_REPO_ROOT = path.resolve(ROOT, '..');
   const CHAT_KNOWLEDGE_FILE = path.join(STATE_DIR, 'chat-knowledge.json');
-  const getActiveKnowledgeStore = () => loadSlotKnowledgeSnapshot(KB_REPO_ROOT).store;
-  const saveActiveKnowledgeStore = (store) => saveActiveSlotKnowledgeStore(KB_REPO_ROOT, store);
+  const LEGACY_KB_MIGRATED_MARKER = path.join(STATE_DIR, 'legacy-kb-migrated.json');
+  const readActiveKbContext = () => {
+    try {
+      const slotId = resolveActiveSlotId(KB_REPO_ROOT);
+      const manifestFile = path.join(KB_REPO_ROOT, 'user-data', 'saves', slotId, 'save.manifest.json');
+      let generation = '0';
+      if (fs.existsSync(manifestFile)) {
+        const m = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+        generation = String(m?.lastRestoredAt ?? '0');
+      }
+      return { slotId, generation };
+    } catch {
+      return { slotId: 'default', generation: '0' };
+    }
+  };
+  const getActiveKnowledgeStore = (ctx = null) => {
+    const snap = loadSlotKnowledgeSnapshot(KB_REPO_ROOT, ctx?.slotId ? { slotId: ctx.slotId, force: true } : undefined);
+    return snap.corrupt ? null : snap.store;
+  };
+  const saveActiveKnowledgeStore = (store, ctx = null) => (
+    saveActiveSlotKnowledgeStore(KB_REPO_ROOT, store, ctx?.slotId ? { slotId: ctx.slotId } : undefined)
+  );
   try {
     const bootKbSnap = loadSlotKnowledgeSnapshot(KB_REPO_ROOT, { force: true });
-    if (bootKbSnap.source === 'empty' && (fs.existsSync(CHAT_KNOWLEDGE_FILE) || (Array.isArray(slangEntries) && slangEntries.length > 0))) {
-      const mig = importLegacyKnowledgeToSlot(KB_REPO_ROOT, { includeSlang: true, actor: 'boot-migrate' });
-      log(`📚 已迁移聊天知识库至当前槽位 ${mig.slotId}：chat-knowledge +${mig.importedFromChatKnowledge}，slang +${mig.importedFromSlang}（共 ${mig.totalEntries} 条）`);
+    const isInitialSlot = bootKbSnap.slotId === 'default' || String(bootKbSnap.slotId).startsWith('legacy-');
+    if (
+      !fs.existsSync(LEGACY_KB_MIGRATED_MARKER)
+      && isInitialSlot
+      && !bootKbSnap.corrupt
+      && bootKbSnap.source === 'empty'
+      && (fs.existsSync(CHAT_KNOWLEDGE_FILE) || (Array.isArray(slangEntries) && slangEntries.length > 0))
+    ) {
+      const mig = importLegacyKnowledgeToSlot(KB_REPO_ROOT, { slotId: bootKbSnap.slotId, includeSlang: true, actor: 'boot-migrate' });
+      if (mig.ok) {
+        fs.mkdirSync(path.dirname(LEGACY_KB_MIGRATED_MARKER), { recursive: true });
+        fs.writeFileSync(LEGACY_KB_MIGRATED_MARKER, JSON.stringify({
+          slotId: mig.slotId,
+          migratedAt: Date.now(),
+          importedFromChatKnowledge: mig.importedFromChatKnowledge,
+          importedFromSlang: mig.importedFromSlang,
+        }, null, 2) + '\n', 'utf8');
+        log(`📚 已迁移聊天知识库至当前槽位 ${mig.slotId}：chat-knowledge +${mig.importedFromChatKnowledge}，slang +${mig.importedFromSlang}（共 ${mig.totalEntries} 条）`);
+      }
     }
   } catch (err) {
     log(`⚠️ 初始化槽位知识库迁入失败（已忽略，继续使用空槽位）：${err?.message ?? err}`);
@@ -14801,9 +14837,13 @@ async function main() {
   const knowledgeResearchQueue = createKnowledgeResearchQueue({
     getStore: getActiveKnowledgeStore,
     saveStore: saveActiveKnowledgeStore,
+    captureContext: readActiveKbContext,
     queryGengWiki: lookupGengWiki,
-    onVerified: (entry) => {
-      log(`📚 聊天知识库后台查证入库：${entry.term}`);
+    onVerified: (entry, ctx) => {
+      log(`📚 聊天知识库后台查证入库（${ctx?.slotId || 'active'}）：${entry.term}`);
+    },
+    onDropped: (info) => {
+      log(`📚 聊天知识库后台查证结果已丢弃（${info?.reason || 'context_changed'}）：${info?.term || ''}`);
     },
   });
   const slangWindows = new Map();       // key -> [{sender,text,time}]：待学习消息窗口
@@ -42692,14 +42732,26 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
   //    验证通过后把它设成 true 并重启 bridge 即启用，设回 false 即回滚。
   // ═══════════════════════════════════════════════════════════════════════════
 
-  // Active Entity Pack cache (read-only from user-data/saves/<slotId>/entity.json; 15s TTL, zero polling).
-  let entityPackCache = { at: 0, config: null };
+  // Active Entity Pack cache keyed by active-save.json & entity.json mtimeMs (0ms invalidation on slot switch or edit).
+  let entityPackCache = { slotId: '', activeMtimeMs: -1, entityMtimeMs: -1, config: null };
   function getMountedEntityConfig() {
-    const now = Date.now();
-    if (entityPackCache.config && now - entityPackCache.at < 15000) return entityPackCache.config;
+    const repoRoot = path.resolve(ROOT, '..');
     try {
-      const cfg = loadEntityPack(path.resolve(ROOT, '..')).config;
-      entityPackCache = { at: now, config: cfg };
+      const activeFile = path.join(repoRoot, 'runtime', 'active-save.json');
+      const activeMtimeMs = fs.existsSync(activeFile) ? fs.statSync(activeFile).mtimeMs : -1;
+      const slotId = resolveActiveSlotId(repoRoot);
+      const entityFile = path.join(repoRoot, 'user-data', 'saves', slotId, 'entity.json');
+      const entityMtimeMs = fs.existsSync(entityFile) ? fs.statSync(entityFile).mtimeMs : -1;
+      if (
+        entityPackCache.config
+        && entityPackCache.slotId === slotId
+        && entityPackCache.activeMtimeMs === activeMtimeMs
+        && entityPackCache.entityMtimeMs === entityMtimeMs
+      ) {
+        return entityPackCache.config;
+      }
+      const cfg = loadEntityPack(repoRoot, { slotId }).config;
+      entityPackCache = { slotId, activeMtimeMs, entityMtimeMs, config: cfg };
       return cfg;
     } catch {
       return entityPackCache.config || { displayName: '', nicknames: [], mustReplyKeywords: [], recommendedKeywords: [], customDates: [], personaSummary: '', ownerLabel: '主人' };

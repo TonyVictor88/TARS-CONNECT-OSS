@@ -48,7 +48,7 @@ jobs:
             'tests/test-token-retention.mjs', 'tests/test-turn-routing.mjs',
             'tests/test-update-cleanup.mjs', 'tests/test-update-policy.mjs', 'tests/test-doc-store.mjs', 'tests/test-rules-and-verify-mode.mjs', 'tests/test-tars-save-and-runtime.mjs', 'tests/test-memory-engine-and-saves-api.mjs', 'tests/test-wave345.mjs', 'tests/test-wave6-closure.mjs', 'tests/test-vector-scope.mjs', 'tests/test-v041-decouple-and-closure.mjs', 'tests/test-legacy-migrator.mjs', 'tests/test-session-rotation-and-guards.mjs', 'tests/test-v041-retest-fixes.mjs',
             'tests/test-memory-eval-upgrade.mjs', 'tests/test-ddd2f52-retest-fixes.mjs', 'tests/test-v043-memory-and-market.mjs',
-            'tests/test-entity-bridge.mjs', 'tests/test-auto-updater-and-contract.mjs', 'tests/test-marketplace-stats.mjs', 'tests/test-plugin-upstream-and-hub.mjs', 'tests/test-p0-hub-and-updater.mjs', 'tests/test-skydive-desktop-upgrades.mjs', 'tests/test-see-hsv-and-companion-rules.mjs', 'tests/test-duplex-and-webhook-adapter.mjs', 'tests/test-time-sense.mjs', 'tests/test-entity-pack.mjs', 'tests/test-knowledge-inspector.mjs', 'tests/test-cognitive-layers.mjs', 'tests/test-v044-retest-fixes.mjs', 'tests/test-doctor-cards-and-api.mjs', 'tests/test-activity-policy-and-m0.mjs', 'server/test-low-power-plugin.mjs', 'tests/test-qq-daily-ops.mjs', 'tests/test-desktop-explorer.mjs', 'tests/test-dsh-token-selfheal.mjs',
+            'tests/test-entity-bridge.mjs', 'tests/test-auto-updater-and-contract.mjs', 'tests/test-marketplace-stats.mjs', 'tests/test-plugin-upstream-and-hub.mjs', 'tests/test-p0-hub-and-updater.mjs', 'tests/test-skydive-desktop-upgrades.mjs', 'tests/test-see-hsv-and-companion-rules.mjs', 'tests/test-duplex-and-webhook-adapter.mjs', 'tests/test-time-sense.mjs', 'tests/test-entity-pack.mjs', 'tests/test-knowledge-inspector.mjs', 'tests/test-cognitive-layers.mjs', 'tests/test-v044-retest-fixes.mjs', 'tests/test-v0410-retest-fixes.mjs', 'tests/test-brain-registry.mjs', 'tests/test-doctor-cards-and-api.mjs', 'tests/test-activity-policy-and-m0.mjs', 'server/test-low-power-plugin.mjs', 'tests/test-qq-daily-ops.mjs', 'tests/test-desktop-explorer.mjs', 'tests/test-dsh-token-selfheal.mjs',
             'server/test-hot-json.mjs',
             'server/test-w252-see-companion.mjs', 'server/test-w252-see-ui.mjs',
             'server/test-lumine2-stage2-orchestration.mjs', 'plugins/see/lumine-controller.test.ts',
@@ -74,10 +74,37 @@ jobs:
           node scripts/doctor.mjs --json --source --bridge --offline
           $sourceExit = $LASTEXITCODE
           node scripts/pack-release.mjs
-          if ($LASTEXITCODE -ne 0) { throw "Packaging failed" }
+          if ($LASTEXITCODE -ne 0) { throw "Packaging full failed" }
+          node scripts/pack-release.mjs --flavor core
+          if ($LASTEXITCODE -ne 0) { throw "Packaging core failed" }
           $manifest = Get-Content -LiteralPath release/manifest.json -Raw | ConvertFrom-Json
           $zip = Join-Path release $manifest.file
           $dest = Join-Path $env:RUNNER_TEMP "TARS 发行验证"
-          Expand-Archive -LiteralPath $zip -DestinationPath $dest
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
           node (Join-Path $dest 'scripts/doctor.mjs') --json --source --bridge --offline
-          if ($sourceExit -ne 0 -or $LASTEXITCODE -ne 0) { throw "Source or package is incomplete" }
+          if ($sourceExit -ne 0 -or $LASTEXITCODE -ne 0) { throw "Source or full package is incomplete" }
+          $coreManifest = Get-Content -LiteralPath release/manifest-core.json -Raw | ConvertFrom-Json
+          $coreZip = Join-Path release $coreManifest.file
+          $coreDest = Join-Path $env:RUNNER_TEMP "TARS Core 验证"
+          Expand-Archive -LiteralPath $coreZip -DestinationPath $coreDest -Force
+          foreach ($pair in @(@($dest, 3291), @($coreDest, 3292))) {
+            $dir = $pair[0]; $port = $pair[1]
+            $proc = Start-Process -FilePath node -ArgumentList 'server/index.ts', '--port', "$port" -WorkingDirectory $dir -PassThru -NoNewWindow
+            try {
+              $ok = $false
+              for ($i = 0; $i -lt 30; $i++) {
+                try {
+                  $r = Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/health" -TimeoutSec 2 -UseBasicParsing
+                  if ($r.StatusCode -eq 200) { $ok = $true; break }
+                } catch {}
+                Start-Sleep -Milliseconds 300
+              }
+              if (-not $ok) { throw "Boot smoke failed for $dir on port $port" }
+              foreach ($ep in @('/api/entity', '/api/knowledge', '/api/inbox/pending', '/api/brains')) {
+                $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$port$ep" -TimeoutSec 3 -UseBasicParsing
+                if ($resp.StatusCode -ne 200) { throw "Endpoint $ep returned $($resp.StatusCode) for $dir" }
+              }
+            } finally {
+              if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+            }
+          }

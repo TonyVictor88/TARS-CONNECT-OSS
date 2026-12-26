@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { TarsSaveBus } from '../memory/tars-save.ts';
 import { bridgeApi } from '../data/local/bridge-client.ts';
-import { getEntityDriftStatus, resolveActiveSlotId } from '../../qq-bridge/src/entity-pack.mjs';
+import { getEntityDriftStatus, resolveActiveSlotId } from '../core/entity-pack.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 

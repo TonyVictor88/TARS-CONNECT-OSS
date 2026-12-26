@@ -16,7 +16,10 @@ import { join, resolve, sep, extname } from 'node:path';
 import { UI_DIR, SELF_PORT, STATIC_ALLOWLIST, ASSET_ROUTES, ASSET_CONTENT_TYPE, PLUGIN_ASSET_DIR, PLUGIN_ASSET_EXT_CONTENT_TYPE, PLUGIN_ASSET_MAX_BYTES, formatLocalTime, HOST_PLATFORM } from './config.ts';
 import { platformOverview } from './probe.ts';
 import { PLUGINS_DIR, loadPlugins, setRuntimeStatusProvider } from './plugins/loader.ts';
-import { mountAllPlugins, getMountedRuntimes } from './plugins/runtime.ts';
+import { mountAllPlugins, getMountedRuntimes, setBrainRegistry } from './plugins/runtime.ts';
+import { BrainRegistry } from './runtime/brain-registry.ts';
+import { registerBuiltinBrains } from './runtime/builtin-brains.ts';
+import { createBrainsApiHandler } from './routes/brains-api.ts';
 import type { FeatureGetter } from './plugins/runtime.ts';
 import { instanceId, recordInstance } from './instance.ts';
 import { handleHealth } from './routes/health.ts';
@@ -59,6 +62,10 @@ const handleOnboardingApi = createOnboardingApiHandler();
 const handleUpdaterApi = createUpdaterApiHandler();
 const handleDoctorApi = createDoctorApiHandler();
 const handleHubStatus = createHubStatusHandler();
+const brainRegistry = new BrainRegistry({ defaultBrainId: 'openai-compat' });
+registerBuiltinBrains(brainRegistry);
+setBrainRegistry(brainRegistry);
+const handleBrainsApi = createBrainsApiHandler({ registry: brainRegistry });
 const handleInboxApi = createInboxApiHandler();
 const pluginUpdater = createPluginUpdaterHandlers();
 
@@ -911,6 +918,10 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
 
     if (pathname === '/api/inbox/pending') {
       if (await handleInboxApi(req, res, pathname)) return;
+    }
+
+    if (pathname === '/api/brains' || pathname.startsWith('/api/brains/')) {
+      if (await handleBrainsApi(req, res, pathname)) return;
     }
 
     if (pathname === '/api/plugins/updates/check') {

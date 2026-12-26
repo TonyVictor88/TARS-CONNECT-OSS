@@ -47,6 +47,42 @@ export interface IBrainRuntime {
   generate(req: BrainTurnRequest): Promise<BrainTurnResponse>;
 }
 
+export interface BrainProviderMeta {
+  id: string;
+  label: string;
+  description?: string;
+  tier: BrainTier;
+  capabilities: BrainCapabilities;
+  pluginId: string | null;
+}
+
+export interface BrainProviderFactory {
+  id: string;
+  label: string;
+  description?: string;
+  tier: BrainTier;
+  capabilities: BrainCapabilities;
+  pluginId?: string | null;
+  create(config?: Record<string, unknown>): IBrainRuntime;
+}
+
+export interface BrainSelection {
+  brainId?: string;
+  model?: string;
+  config?: Record<string, unknown>;
+}
+
+export interface IBrainRegistry {
+  register(factory: BrainProviderFactory): () => void;
+  unregister(id: string): boolean;
+  unregisterByPlugin(pluginId: string): number;
+  list(): BrainProviderMeta[];
+  get(id: string): BrainProviderMeta | null;
+  resolve(selection?: BrainSelection): IBrainRuntime;
+  health(id: string, config?: Record<string, unknown>): Promise<{ ok: boolean; id: string; detail: string }>;
+  dispatch(req: BrainTurnRequest, selection?: BrainSelection): Promise<BrainTurnResponse>;
+}
+
 export interface ContextDeltaMemoryItem {
   id: string;
   content: string;

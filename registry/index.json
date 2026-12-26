@@ -127,6 +127,32 @@
       "description": "整合历史批次备份与 .tars-save 四层存档槽、BM25 / 可选 ONNX 检索及 S/L 快照回滚。"
     },
     {
+      "id": "entity",
+      "name": "实体",
+      "category": "cognition",
+      "version": "1.0.0",
+      "tier": 1,
+      "core": true,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "installMode": "protected",
+      "riskTier": "low",
+      "description": "可挂载实体包：人物卡、身份配置、记忆资产与人设一致性体检（更新器永远跳过槽位目录）。"
+    },
+    {
+      "id": "knowledge",
+      "name": "知识库",
+      "category": "cognition",
+      "version": "1.0.0",
+      "tier": 1,
+      "core": true,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "installMode": "protected",
+      "riskTier": "low",
+      "description": "槽位隔离的梗词与实体知识库：L0/L1 本地理解脚注、L3 待解梗本与巡检查错。"
+    },
+    {
       "id": "gate",
       "name": "安全与动作闸",
       "category": "cognition",

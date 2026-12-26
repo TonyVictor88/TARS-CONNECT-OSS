@@ -58,12 +58,12 @@ const required = isCore
 
 const corePlugins = new Set([
   '_shared', '_template', 'archive', 'chat', 'console', 'contract',
-  'gate', 'marketplace', 'monitor', 'overview', 'plugins',
+  'entity', 'gate', 'knowledge', 'marketplace', 'monitor', 'overview', 'plugins',
   'settings', 'timeline',
 ]);
 const bundledPlugins = isCore ? corePlugins : new Set([
-  '_shared', '_template', 'anywhere', 'archive', 'bridge', 'chat', 'console', 'contract', 'gate',
-  'guardian', 'handoff', 'low-power', 'marketplace', 'monitor', 'mood', 'overview',
+  '_shared', '_template', 'anywhere', 'archive', 'bridge', 'chat', 'console', 'contract', 'entity', 'gate',
+  'guardian', 'handoff', 'knowledge', 'low-power', 'marketplace', 'monitor', 'mood', 'overview',
   'plugins', 'see', 'settings', 'snowluma', 'timeline', 'tts',
   'vivian', 'wd-tagger',
 ]);

@@ -8,7 +8,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
-import { isValidSlotId, loadEntityPack } from '../../qq-bridge/src/entity-pack.mjs';
+import { isValidSlotId, loadEntityPack } from '../../server/core/entity-pack.mjs';
 import {
   autoRepairSlotKnowledge,
   deleteActiveSlotKnowledgeEntry,
@@ -23,7 +23,7 @@ import {
   resolveUnresolvedMeme,
   searchActiveSlotKnowledge,
   upsertActiveSlotKnowledge,
-} from '../../qq-bridge/src/knowledge-inspector.mjs';
+} from '../../server/core/knowledge-inspector.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -73,6 +73,7 @@ export function buildKnowledgeSnapshot(repoRoot = REPO_ROOT, opts: {
     ok: true,
     slotId,
     source: snap.source,
+    corrupt: Boolean(snap.corrupt),
     knowledgePath: `user-data/saves/${slotId}/knowledge.json`,
     unresolvedPath: `user-data/saves/${slotId}/unresolved-memes.json`,
     counts: {
@@ -151,7 +152,8 @@ export default {
             verifiedSourceRequired: body.verifiedSourceRequired !== false,
           });
           if (!result.ok) {
-            ctx.json(res, 400, result);
+            const isCorrupt = String(result.error || '').endsWith('_corrupt');
+            ctx.json(res, isCorrupt ? 409 : 400, result);
             return;
           }
           ctx.json(res, 200, { ...result, snapshot: buildKnowledgeSnapshot(REPO_ROOT, { slotId: requestedSlot }) });
@@ -190,7 +192,8 @@ export default {
             result = logUnresolvedMemeForActiveSlot(REPO_ROOT, body, { slotId: requestedSlot });
           }
           if (!result.ok) {
-            ctx.json(res, 400, result);
+            const isCorrupt = String(result.error || '').endsWith('_corrupt');
+            ctx.json(res, isCorrupt ? 409 : 400, result);
             return;
           }
           ctx.json(res, 200, { ...result, snapshot: buildKnowledgeSnapshot(REPO_ROOT, { slotId: requestedSlot }) });
@@ -214,7 +217,13 @@ export default {
           const result = importLegacyKnowledgeToSlot(REPO_ROOT, {
             slotId: requestedSlot,
             includeSlang: body.includeSlang !== false,
+            overwriteExisting: body.overwriteExisting === true,
           });
+          if (!result.ok) {
+            const isCorrupt = String(result.error || '').endsWith('_corrupt');
+            ctx.json(res, isCorrupt ? 409 : 400, result);
+            return;
+          }
           ctx.json(res, 200, { ...result, snapshot: buildKnowledgeSnapshot(REPO_ROOT, { slotId: requestedSlot }) });
         },
       });
@@ -262,7 +271,8 @@ export default {
           const entryId = typeof body.id === 'string' ? body.id.trim() : '';
           const del = deleteActiveSlotKnowledgeEntry(REPO_ROOT, entryId, { slotId: requestedSlot, actor: 'owner' });
           if (!del.ok) {
-            ctx.json(res, del.error === 'entry_not_found' ? 404 : 400, del);
+            const isCorrupt = String(del.error || '').endsWith('_corrupt');
+            ctx.json(res, isCorrupt ? 409 : (del.error === 'entry_not_found' ? 404 : 400), del);
             return;
           }
           ctx.json(res, 200, { ...del, snapshot: buildKnowledgeSnapshot(REPO_ROOT, { slotId: requestedSlot }) });

@@ -73,6 +73,7 @@ export interface SnapshotMeta {
   label: string;
   createdAt: number;
   files: Record<string, string>;
+  absentOptionalFiles?: string[];
 }
 
 export interface SaveSearchHit {
@@ -199,6 +200,67 @@ export class TarsSaveBus {
     const dir = path.join(this.savesRoot, safe);
     assertInside(this.savesRoot, dir);
     return dir;
+  }
+
+  public hasSlot(slotId: string): boolean {
+    try {
+      const dir = this.slotDir(slotId);
+      const manifestPath = path.join(dir, 'save.manifest.json');
+      return fs.existsSync(manifestPath);
+    } catch {
+      return false;
+    }
+  }
+
+  public ensureSlot(input: {
+    slotId: string;
+    agentName: string;
+    description?: string;
+    personaText?: string;
+    memoryEngine?: 'bm25' | 'bm25+onnx';
+  }): SaveManifest {
+    if (this.hasSlot(input.slotId)) {
+      return this.getManifest(input.slotId);
+    }
+    const dir = this.slotDir(input.slotId);
+    const agentName = String(input.agentName || '').trim() || 'AI 伙伴';
+    for (const layer of SAVE_LAYERS) {
+      fs.mkdirSync(path.join(dir, layer), { recursive: true });
+    }
+    fs.mkdirSync(path.join(dir, 'quarantine'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'snapshots'), { recursive: true });
+
+    const now = Date.now();
+    const personaPath = path.join(dir, 'L1-self/persona.md');
+    if (!fs.existsSync(personaPath)) {
+      const persona = String(input.personaText || `# ${agentName}\n\n(Write your own character persona here.)\n`).trim() + '\n';
+      writeAtomic(personaPath, persona);
+    }
+    const entriesPath = path.join(dir, 'L2-episodic/entries.json');
+    if (!fs.existsSync(entriesPath)) writeAtomic(entriesPath, '[]\n');
+    const notesPath = path.join(dir, 'L3-social/notes.json');
+    if (!fs.existsSync(notesPath)) writeAtomic(notesPath, '{}\n');
+    const eventsPath = path.join(dir, 'L4-blackboard/events.json');
+    if (!fs.existsSync(eventsPath)) writeAtomic(eventsPath, '[]\n');
+    const qPath = path.join(dir, 'quarantine/queue.json');
+    if (!fs.existsSync(qPath)) writeAtomic(qPath, '[]\n');
+
+    const checksums: Record<string, string> = {};
+    for (const rel of TRACKED_RELATIVE_FILES) {
+      checksums[rel] = sha256(fs.readFileSync(path.join(dir, rel)));
+    }
+    const manifest: SaveManifest = {
+      schema: 'tars-save-v1',
+      slotId: input.slotId,
+      agentName,
+      description: String(input.description || '').trim(),
+      memoryEngine: input.memoryEngine === 'bm25+onnx' ? 'bm25+onnx' : 'bm25',
+      createdAt: now,
+      updatedAt: now,
+      checksums,
+    };
+    writeAtomic(path.join(dir, 'save.manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+    return manifest;
   }
 
   public createSlot(input: {
@@ -554,9 +616,13 @@ export class TarsSaveBus {
       fs.writeFileSync(dst, bytes, { mode: 0o600 });
       files[rel] = sha256(bytes);
     }
+    const absentOptionalFiles: string[] = [];
     for (const rel of OPTIONAL_ENTITY_FILES) {
       const src = path.join(dir, rel);
-      if (!fs.existsSync(src)) continue;
+      if (!fs.existsSync(src)) {
+        absentOptionalFiles.push(rel);
+        continue;
+      }
       const bytes = fs.readFileSync(src);
       const dst = path.join(snapDir, rel);
       fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -568,6 +634,7 @@ export class TarsSaveBus {
       label: String(label || 'manual').slice(0, 120),
       createdAt: Date.now(),
       files,
+      absentOptionalFiles,
     };
     writeAtomic(path.join(snapDir, 'snapshot.json'), JSON.stringify(meta, null, 2) + '\n');
     return meta;
@@ -591,7 +658,12 @@ export class TarsSaveBus {
     return list.sort((a, b) => b.createdAt - a.createdAt);
   }
 
-  public restoreSnapshot(slotId: string, snapshotId: string): { restoredFiles: string[]; safetySnapshotId: string } {
+  public restoreSnapshot(slotId: string, snapshotId: string): {
+    restoredFiles: string[];
+    removedFiles: string[];
+    safetySnapshotId: string;
+    legacySnapshotMissingAbsentList?: boolean;
+  } {
     const safeSnap = assertSnapshotId(snapshotId);
     return this.withSlotLock(slotId, () => {
       const dir = this.slotDir(slotId);
@@ -633,6 +705,13 @@ export class TarsSaveBus {
         previousLive.set(rel, fs.existsSync(dst) ? fs.readFileSync(dst) : null);
       }
 
+      const hasAbsentList = Array.isArray(meta.absentOptionalFiles);
+      const toRemove = hasAbsentList
+        ? meta.absentOptionalFiles!.filter((rel) => OPTIONAL_ENTITY_FILES.includes(rel) && !(rel in verifiedBytes))
+        : [];
+      const removedFiles: string[] = [];
+      const previousRemoved = new Map<string, Buffer>();
+
       const written: string[] = [];
       let manifestTouched = false;
       try {
@@ -642,10 +721,19 @@ export class TarsSaveBus {
           writeAtomic(dst, bytes.toString('utf8'));
           written.push(rel);
         }
+        for (const rel of toRemove) {
+          const dst = path.join(dir, rel);
+          assertInside(dir, dst);
+          if (fs.existsSync(dst)) {
+            previousRemoved.set(rel, fs.readFileSync(dst));
+            fs.rmSync(dst, { force: true });
+            removedFiles.push(rel);
+          }
+        }
         manifestTouched = true;
         this.refreshManifest(slotId, { restoredAt: Date.now() });
       } catch (err) {
-        // 中途失败（含 save.manifest.json 替换失败）时立即补偿回滚已替换的层与清单。
+        // 中途失败（含 save.manifest.json 替换失败）时立即补偿回滚已替换/已删除的层与清单。
         for (const rel of written.reverse()) {
           try {
             const dst = path.join(dir, rel);
@@ -657,13 +745,24 @@ export class TarsSaveBus {
             }
           } catch { /* best-effort rollback */ }
         }
+        for (const [rel, prevBytes] of previousRemoved.entries()) {
+          try {
+            const dst = path.join(dir, rel);
+            writeAtomic(dst, prevBytes.toString('utf8'));
+          } catch { /* best-effort rollback */ }
+        }
         if (manifestTouched && previousManifest) {
           try { writeAtomic(manifestPath, previousManifest.toString('utf8')); } catch { /* best-effort rollback */ }
         }
         throw err;
       }
 
-      return { restoredFiles: [...verifiedBytes.keys()], safetySnapshotId: safety.snapshotId };
+      return {
+        restoredFiles: [...verifiedBytes.keys()],
+        removedFiles,
+        safetySnapshotId: safety.snapshotId,
+        ...(!hasAbsentList ? { legacySnapshotMissingAbsentList: true } : {}),
+      };
     });
   }
 }

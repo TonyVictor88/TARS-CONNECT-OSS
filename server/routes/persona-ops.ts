@@ -35,7 +35,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { BRIDGE_CONFIG } from '../config.ts';
 import { handleWrite } from '../plugins/write-gate.ts';
-import { resolvePersonaCoreOwnership } from '../../qq-bridge/src/cognitive-layers.mjs';
+import { resolvePersonaCoreOwnership } from '../core/cognitive-layers.mjs';
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                */

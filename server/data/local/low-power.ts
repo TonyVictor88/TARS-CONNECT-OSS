@@ -1151,6 +1151,9 @@ export type AwarenessSnapshot = {
   schedulerConfirmed?: boolean;
   passiveMode?: string | null;
   scheduledFor?: number | null;
+  appliedRevision?: number | null;
+  lastDecisionAt?: number | null;
+  lastDecisionReason?: string | null;
 };
 
 /** 降级标记：任一端点离线都只记标记，绝不抛错 / 500。 */
@@ -1297,6 +1300,15 @@ export function normalizeAwarenessState(raw: unknown, flags: string[] = []): Awa
     schedulerConfirmed: typeof r.schedulerConfirmed === 'boolean' ? r.schedulerConfirmed : (r.schedulerOwner === 'dsh-superagent'),
     passiveMode: typeof r.passiveMode === 'string' && r.passiveMode.trim() ? r.passiveMode.trim().slice(0, 32) : null,
     scheduledFor: Number.isFinite(Number(r.scheduledFor)) && Number(r.scheduledFor) > 0 ? Number(r.scheduledFor) : null,
+    appliedRevision: Number.isInteger(Number(r.appliedRevision)) && Number(r.appliedRevision) > 0 && r.appliedRevision !== null && r.appliedRevision !== '' && typeof r.appliedRevision !== 'boolean'
+      ? Number(r.appliedRevision)
+      : null,
+    lastDecisionAt: Number.isFinite(Number(r.lastDecisionAt)) && Number(r.lastDecisionAt) > 0
+      ? Number(r.lastDecisionAt)
+      : null,
+    lastDecisionReason: typeof r.lastDecisionReason === 'string' && r.lastDecisionReason.trim()
+      ? stripTriggerId(r.lastDecisionReason).slice(0, 160)
+      : null,
   };
 }
 
