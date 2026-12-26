@@ -151,16 +151,13 @@ $orbXaml = @"
         ShowInTaskbar="False"
         ResizeMode="NoResize">
   <Border x:Name="OrbCard"
-          CornerRadius="16"
+          CornerRadius="3"
           BorderBrush="#6658c4dc"
           BorderThickness="1"
-          Background="#E60B1118"
-          Padding="10,4,6,4"
-          Margin="4"
+          Background="#F00B1118"
+          Padding="8,4,6,4"
+          Margin="2"
           Cursor="SizeAll">
-    <Border.Effect>
-      <DropShadowEffect BlurRadius="10" ShadowDepth="0" Color="#000000" Opacity="0.65"/>
-    </Border.Effect>
     <Grid x:Name="OrbDragBar" Background="Transparent">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="Auto"/>
@@ -168,17 +165,17 @@ $orbXaml = @"
         <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
       <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Grid.Column="0">
-        <Ellipse x:Name="LedDot" Width="8" Height="8" Fill="#3fb950" Margin="0,0,6,0" VerticalAlignment="Center"/>
+        <Rectangle x:Name="LedDot" Width="6" Height="6" Fill="#3fb950" Margin="0,0,6,0" VerticalAlignment="Center"/>
         <TextBlock x:Name="OrbLabel" Text="TARS" FontFamily="Consolas" FontSize="11" FontWeight="SemiBold" Foreground="#58c4dc" VerticalAlignment="Center"/>
-        <Border x:Name="ModePill" Margin="6,0,0,0" Padding="4,1,4,1" CornerRadius="3" BorderBrush="#4458c4dc" BorderThickness="1" Background="#1A58c4dc">
+        <Border x:Name="ModePill" Margin="6,0,0,0" Padding="4,1,4,1" CornerRadius="2" BorderBrush="#4458c4dc" BorderThickness="1" Background="#1458c4dc">
           <TextBlock x:Name="ModeText" Text="只读" FontFamily="Microsoft YaHei UI" FontSize="9.5" Foreground="#b8dce8"/>
         </Border>
       </StackPanel>
       <TextBlock x:Name="OrbStatus" Grid.Column="1" Text="" FontFamily="Microsoft YaHei UI" FontSize="9.5" Foreground="#e3b341" Margin="6,0,4,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
       <StackPanel Orientation="Horizontal" Grid.Column="2" VerticalAlignment="Center">
-        <Button x:Name="BtnStop" Content="停" ToolTip="打断 (Alt+Shift+X / Esc×2)" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,3,0" Background="#28f85149" Foreground="#ff9a95" BorderBrush="#66f85149" BorderThickness="1" Cursor="Hand"/>
-        <Button x:Name="BtnInput" Content="说" ToolTip="输入对话 (Alt+Shift+Space)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#1A58c4dc" Foreground="#b9ecfa" BorderBrush="#4458c4dc" BorderThickness="1" Cursor="Hand"/>
-        <Button x:Name="BtnLock" Content="锁" ToolTip="切换穿透锁 (Alt+Shift+L)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#18ffffff" Foreground="#cfe4f0" BorderBrush="#35ffffff" BorderThickness="1" Cursor="Hand"/>
+        <Button x:Name="BtnStop" Content="停" ToolTip="打断 (Alt+Shift+X / Esc×2)" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,3,0" Background="#24f85149" Foreground="#ff9a95" BorderBrush="#66f85149" BorderThickness="1" Cursor="Hand"/>
+        <Button x:Name="BtnInput" Content="说" ToolTip="输入对话 (Alt+Shift+Space)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#1458c4dc" Foreground="#b9ecfa" BorderBrush="#4458c4dc" BorderThickness="1" Cursor="Hand"/>
+        <Button x:Name="BtnLock" Content="锁" ToolTip="切换穿透锁 (Alt+Shift+L)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#14ffffff" Foreground="#cfe4f0" BorderBrush="#35ffffff" BorderThickness="1" Cursor="Hand"/>
         <Button x:Name="BtnClose" Content="×" ToolTip="关闭浮窗" FontFamily="Consolas" FontSize="11" Padding="4,0,4,1" Background="Transparent" Foreground="#9bb2c2" BorderBrush="Transparent" BorderThickness="0" Cursor="Hand"/>
       </StackPanel>
     </Grid>
@@ -202,17 +199,14 @@ $captionXaml = @"
         ShowInTaskbar="False"
         ResizeMode="NoResize"
         IsHitTestVisible="False"
-        Opacity="0">
-  <Border CornerRadius="6"
-          BorderBrush="#4658c4dc"
+        Visibility="Collapsed">
+  <Border CornerRadius="3"
+          BorderBrush="#5558c4dc"
           BorderThickness="1"
-          Background="#D80B1118"
-          Padding="10,6,10,6"
-          Margin="4"
+          Background="#EC0B1118"
+          Padding="9,5,9,5"
+          Margin="2"
           IsHitTestVisible="False">
-    <Border.Effect>
-      <DropShadowEffect BlurRadius="10" ShadowDepth="0" Color="#000000" Opacity="0.55"/>
-    </Border.Effect>
     <StackPanel x:Name="SubBox" MaxWidth="448" IsHitTestVisible="False"/>
   </Border>
 </Window>
@@ -233,12 +227,12 @@ $inputXaml = @"
         ShowInTaskbar="False"
         ResizeMode="NoResize"
         Visibility="Collapsed">
-  <Border CornerRadius="6"
+  <Border CornerRadius="3"
           BorderBrush="#6658c4dc"
           BorderThickness="1"
-          Background="#EE0B1118"
-          Padding="7,6,7,6"
-          Margin="4">
+          Background="#F20B1118"
+          Padding="6,5,6,5"
+          Margin="2">
     <Grid>
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*"/>
@@ -808,7 +802,7 @@ $retWin.Add_SourceInitialized({
 
 # ==================== 33ms Animation, Tracking & Safety Loop ====================
 $uiTimer = New-Object System.Windows.Threading.DispatcherTimer
-$uiTimer.Interval = [TimeSpan]::FromMilliseconds(33)
+$uiTimer.Interval = [TimeSpan]::FromMilliseconds(80)
 $lastAppliedClickThrough = $null
 $capCurOpacity = 0.0
 
@@ -917,13 +911,13 @@ $uiTimer.Add_Tick({
     }
   }
 
-  # Smooth auto fade-in / fade-out of the detached click-through caption bubble
+  # Simple reliable show/hide of the detached click-through caption bubble (no animation)
   $idleSec = ($nowUtc - $state.LastSubUtc).TotalSeconds
-  $wantCapOpacity = if ($state.Subtitles.Count -gt 0 -and ($agentBusy -or $isSpeakingNow -or $idleSec -lt 10.0)) { 0.94 } else { 0.0 }
-  if ([Math]::Abs($wantCapOpacity - $capCurOpacity) -gt 0.01) {
-    $step = if ($wantCapOpacity -gt $capCurOpacity) { 0.16 } else { 0.05 }
-    $script:capCurOpacity = if ($wantCapOpacity -gt $capCurOpacity) { [Math]::Min($wantCapOpacity, $capCurOpacity + $step) } else { [Math]::Max($wantCapOpacity, $capCurOpacity - $step) }
-    $captionWin.Opacity = $capCurOpacity
+  $showCap = ($state.Subtitles.Count -gt 0 -and ($agentBusy -or $isSpeakingNow -or $idleSec -lt 10.0))
+  $script:capCurOpacity = if ($showCap) { 1.0 } else { 0.0 }
+  $wantCapVis = if ($showCap) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+  if ($captionWin.Visibility -ne $wantCapVis) {
+    $captionWin.Visibility = $wantCapVis
   }
 
   # Render Reticle / Annotations on full 3-monitor overlay
@@ -1004,51 +998,24 @@ $uiTimer.Add_Tick({
     $state.PendingReticle = $null
   }
 
-  # Persistent AI Virtual Cursor: thinking/observing status lives on the Status Orb, NOT on the cursor.
-  # After 8s without moving/clicking, the cursor slowly fades away so it never lingers distractingly.
+  # Simple static AI virtual cursor (zero shimmer/ripple animation; hides cleanly after 6s idle)
   $vcActive = [bool]$state.VirtualCursorEnabled -and ($nowUtc -lt $vcActiveUntil)
-  if ($vcActive -or $vcOpacity -gt 0.015) {
-    $dx = $vcTargetX - $vcCurX; $dy = $vcTargetY - $vcCurY
-    if ([Math]::Abs($dx) -gt 0.4 -or [Math]::Abs($dy) -gt 0.4) {
-      $script:vcCurX += $dx * 0.24; $script:vcCurY += $dy * 0.24
-    } else {
-      $script:vcCurX = $vcTargetX; $script:vcCurY = $vcTargetY
-    }
-    # Smooth fast fade-in (~0.18s), gentle slow fade-out (~1.3s) when idle
-    $script:vcOpacity = if ($vcActive) { [Math]::Min(1.0, $vcOpacity + 0.18) } else { [Math]::Max(0.0, $vcOpacity - 0.025) }
+  if ($vcActive) {
+    $script:vcCurX = $vcTargetX; $script:vcCurY = $vcTargetY
+    $script:vcOpacity = 1.0
     $cBrush = if ($vcIsControl -or [string]$state.AgentStatus -eq 'acting') { $brushWarn } else { $brushCyan }
     $cursorArrow.Stroke = $cBrush; $cursorBadge.BorderBrush = $cBrush; $cursorLabel.Foreground = $cBrush
-    $cursorArrow.Opacity = $vcOpacity
+    $cursorArrow.Opacity = 1.0
     [System.Windows.Controls.Canvas]::SetLeft($cursorArrow, $vcCurX)
     [System.Windows.Controls.Canvas]::SetTop($cursorArrow, $vcCurY)
-    # Only show concise target label (e.g. "播放"), never "思考中/看屏中" on the cursor
-    $showBadge = ($cursorLabel.Text -ne '') -and ($vcOpacity -gt 0.15)
-    $cursorBadge.Opacity = if ($showBadge) { $vcOpacity } else { 0.0 }
+    $showBadge = ($cursorLabel.Text -ne '')
+    $cursorBadge.Opacity = if ($showBadge) { 1.0 } else { 0.0 }
     if ($showBadge) {
       [System.Windows.Controls.Canvas]::SetLeft($cursorBadge, $vcCurX + 16)
       [System.Windows.Controls.Canvas]::SetTop($cursorBadge, $vcCurY + 14)
     }
-    # Pulse halo only while actively executing a click/target action
-    if ([string]$state.AgentStatus -eq 'acting' -and $vcActive) {
-      $pulse = 0.5 + 0.5 * [Math]::Sin($nowUtc.Ticks / 1200000.0)
-      $ssz = 26.0 + ($pulse * 18.0)
-      $shimmerRing.Width = $ssz; $shimmerRing.Height = $ssz; $shimmerRing.Stroke = $cBrush
-      $shimmerRing.Opacity = (0.35 + $pulse * 0.55) * $vcOpacity
-      [System.Windows.Controls.Canvas]::SetLeft($shimmerRing, $vcCurX - ($ssz / 2.0) + 4)
-      [System.Windows.Controls.Canvas]::SetTop($shimmerRing, $vcCurY - ($ssz / 2.0) + 4)
-    } else {
-      $shimmerRing.Opacity = 0.0
-    }
-    $ripAge = ($nowUtc - $vcRippleStart).TotalMilliseconds
-    if ($ripAge -ge 0 -and $ripAge -lt 650) {
-      $t = $ripAge / 650.0; $sz = 12.0 + ($t * 54.0)
-      $cursorRipple.Width = $sz; $cursorRipple.Height = $sz; $cursorRipple.Stroke = $cBrush
-      $cursorRipple.Opacity = (1.0 - $t) * $vcOpacity * 0.9
-      [System.Windows.Controls.Canvas]::SetLeft($cursorRipple, $vcTargetX - ($sz / 2.0))
-      [System.Windows.Controls.Canvas]::SetTop($cursorRipple, $vcTargetY - ($sz / 2.0))
-    } else {
-      $cursorRipple.Opacity = 0.0
-    }
+    $shimmerRing.Opacity = 0.0
+    $cursorRipple.Opacity = 0.0
     if ($retWin.Visibility -ne [System.Windows.Visibility]::Visible) {
       $retWin.Visibility = [System.Windows.Visibility]::Visible
       if ($script:retHwndRef -ne [IntPtr]::Zero) {
@@ -1056,8 +1023,15 @@ $uiTimer.Add_Tick({
         [TarsHudWin32]::SpanVirtualScreen($script:retHwndRef, $vsNow.Left, $vsNow.Top, $vsNow.Width, $vsNow.Height)
       }
     }
-  } elseif ($retCanvas.Children.Count -eq 0 -and $retWin.Visibility -eq [System.Windows.Visibility]::Visible) {
-    $retWin.Visibility = [System.Windows.Visibility]::Collapsed
+  } else {
+    $script:vcOpacity = 0.0
+    $cursorArrow.Opacity = 0.0
+    $cursorBadge.Opacity = 0.0
+    $shimmerRing.Opacity = 0.0
+    $cursorRipple.Opacity = 0.0
+    if ($retCanvas.Children.Count -eq 0 -and $retWin.Visibility -eq [System.Windows.Visibility]::Visible) {
+      $retWin.Visibility = [System.Windows.Visibility]::Collapsed
+    }
   }
 
   # Dynamic Subtitle Bubble Tracking (DEFAULT: follows the draggable Orb!)
@@ -1095,11 +1069,8 @@ $uiTimer.Add_Tick({
 
     $wantL = [Math]::Max($vsL + 8.0, [Math]::Min($vsR - $cw - 8.0, $wantL))
     $wantT = [Math]::Max($vsT + 8.0, [Math]::Min($vsB - $ch - 8.0, $wantT))
-    $ldx = $wantL - $captionWin.Left; $ldy = $wantT - $captionWin.Top
-    if ([Math]::Abs($ldx) -gt 2.0 -or [Math]::Abs($ldy) -gt 2.0) {
-      $captionWin.Left += $ldx * 0.28
-      $captionWin.Top += $ldy * 0.28
-    }
+    $captionWin.Left = $wantL
+    $captionWin.Top = $wantT
   }
 })
 
@@ -1128,5 +1099,6 @@ $retWin.Visibility = [System.Windows.Visibility]::Collapsed
 $inputWin.Show()
 $inputWin.Visibility = [System.Windows.Visibility]::Collapsed
 $captionWin.Show()
+$captionWin.Visibility = [System.Windows.Visibility]::Collapsed
 $uiTimer.Start()
 [void]$orbWin.ShowDialog()
