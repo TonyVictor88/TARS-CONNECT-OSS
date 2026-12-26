@@ -707,7 +707,7 @@ function resolveChainNodes(services, hubStatus) {
     return {
       key: def.id,
       step: '0' + (idx + 1),
-      label: (svc && (svc.label || svc.id)) || def.label,
+      label: def.label || (svc && (svc.label || svc.id)) || def.id,
       role: def.role,
       svc,
       state: svc ? (svc.state || 'unknown') : 'missing',

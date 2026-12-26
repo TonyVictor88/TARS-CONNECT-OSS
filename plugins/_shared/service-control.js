@@ -1435,6 +1435,7 @@ function showUnavailable(state) {
   state.groupParts = {};
   state.groupBusy = new Set();
   state.memberOf = new Map();
+  if (state.hostCard && state.hostCard.body) state.hostCard.body.replaceChildren();
   state.body.replaceChildren();
   state.body.appendChild(state.ctx.ui.el('div', 'setting-hint', '服务状态接口未就绪'));
   state.unavailable = true;
