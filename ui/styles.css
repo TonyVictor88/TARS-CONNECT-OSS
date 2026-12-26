@@ -3595,31 +3595,35 @@ html[data-style="tui"] .set-snackbar-action { border-radius: 0; }
    保留 W18 全部容器类与 DOM 顺序契约；视觉升级为独立 1px 刀片槽：
    左舱微标（RUN/IDLE/ERR + 静止灯）+ 服务名 + 端口铭牌芯片 + 5 格延迟刻度尺 + 右对齐一体式分段按钮。
    所有色值均走 :root 变量，直角 ≤1px，零渐变，零闪烁。 */
-.svc-readout { display: flex; flex-direction: column; gap: 10px; }
+.svc-readout { display: flex; flex-direction: column; gap: 6px; }
 .svc-card { border: 0; border-radius: 0; background: transparent; min-width: 0; }
 .svc-card-head {
-  display: flex; align-items: center; flex-wrap: nowrap; gap: 10px;
-  min-height: 28px; padding: 2px 0 6px; border: 0; background: transparent;
+  display: flex; align-items: center; flex-wrap: nowrap; gap: 8px;
+  min-height: 24px; padding: 1px 0 3px; border: 0; background: transparent;
 }
-.svc-card-id { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+.svc-card-id { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
 .svc-card-id::after {
-  content: ""; flex: 1 1 auto; min-width: 16px; height: 1px;
+  content: ""; flex: 1 1 auto; min-width: 12px; height: 1px;
   border-top: 1px dashed var(--line-strong); opacity: .75;
 }
 .svc-card-title {
   min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  color: var(--fg); font-family: var(--font-strong); font-size: 12.5px; letter-spacing: .04em;
+  color: var(--fg); font-family: var(--font-strong); font-size: 12px; letter-spacing: .04em;
 }
 .svc-card-meta {
-  flex: none; white-space: nowrap; padding: 2px 6px;
-  border: 1px solid rgba(var(--led-rgb), .28); font: 10.5px/1 var(--font-mono); color: var(--fg-3);
+  flex: none; white-space: nowrap; padding: 1px 5px;
+  border: 1px solid rgba(var(--led-rgb), .28); font: 10px/1.15 var(--font-mono); color: var(--fg-3);
 }
 .svc-card-tag {
-  flex: none; white-space: nowrap; padding: 2px 6px;
-  border: 1px solid rgba(var(--warn-rgb), .42); font: 10.5px/1 var(--font-mono); color: var(--warn);
+  flex: none; white-space: nowrap; padding: 1px 5px;
+  border: 1px solid rgba(var(--warn-rgb), .42); font: 10px/1.15 var(--font-mono); color: var(--warn);
 }
-.svc-card-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
-.svc-card-body { display: flex; flex-direction: column; gap: 4px; padding: 0; min-width: 0; }
+.svc-card-actions { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex: none; }
+/* 高密度 A2 刀片网格：宽屏双列并排（高度压缩 50%+，消除行内空白）；窄屏自动回落单列 */
+.svc-card-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 0; min-width: 0; }
+@media (min-width: 1180px) {
+  .svc-card-body:not(.svc-host-body) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 /* 刀片模式不重复渲染各组表头（保留 DOM 节点以兼容 W18 契约） */
 .svc-readout .svc-card-body .readout-head { display: none; }
 /* 宿主卡：顶部冷青左标强调，单条刀片 */
@@ -3632,16 +3636,16 @@ html[data-style="tui"] .set-snackbar-action { border-radius: 0; }
 .svc-warn-tag:empty,
 .svc-slow-tag:empty { display: none; }
 
-/* A2 刀片行：grid 显式列位（DOM child 0 仍为 .ro-name 以守 W18，视觉左舱用 grid-column: 1） */
+/* A2 高密度刀片行：28px 行高、紧凑内距、零冗余空白（DOM child 0 仍为 .ro-name 以守 W18） */
 .svc-readout .ro-grid--svc {
   display: grid;
-  grid-template-columns: 64px minmax(120px, 1.4fr) 136px 128px minmax(92px, auto);
+  grid-template-columns: 54px minmax(72px, 1fr) auto auto auto;
   align-items: center;
-  column-gap: 12px;
-  min-width: 620px;
+  column-gap: 8px;
+  min-width: 0;
   height: auto;
-  min-height: 36px;
-  padding: 0 0 0 0;
+  min-height: 28px;
+  padding: 0 4px 0 0;
   border: 1px solid rgba(var(--led-rgb), .18);
   border-radius: 1px;
   background: rgba(var(--led-rgb), .015);
@@ -3658,11 +3662,11 @@ html[data-style="tui"] .set-snackbar-action { border-radius: 0; }
 }
 .svc-readout .ro-grid--svc > .ro-state {
   grid-column: 1; grid-row: 1;
-  display: flex; align-items: center; justify-content: center; gap: 5px;
-  height: 100%; min-height: 34px; width: 64px; flex: none; padding: 0 4px;
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+  height: 100%; min-height: 26px; width: 54px; flex: none; padding: 0 3px;
   border-right: 1px solid rgba(var(--led-rgb), .16);
   border-left: 2px solid rgba(var(--led-rgb), .24);
-  font: 10.5px/1 var(--font-mono); letter-spacing: .06em; color: var(--fg-3);
+  font: 10px/1 var(--font-mono); letter-spacing: .04em; color: var(--fg-3);
 }
 .svc-readout .ro-grid--svc.is-blade-ok > .ro-state {
   border-left-color: var(--ok); color: var(--ok);
@@ -3670,28 +3674,31 @@ html[data-style="tui"] .set-snackbar-action { border-radius: 0; }
 .svc-readout .ro-grid--svc.is-blade-down > .ro-state {
   border-left-color: var(--bad); color: var(--bad);
 }
-.svc-readout .ro-grid--svc > .ro-state .led { margin-right: 0; width: 5px; height: 5px; }
-.svc-readout .ro-grid--svc > .ro-name { grid-column: 2; grid-row: 1; font-size: 12.5px; color: var(--fg); }
+.svc-readout .ro-grid--svc > .ro-state .led { margin-right: 0; width: 4px; height: 4px; }
+.svc-readout .ro-grid--svc > .ro-name {
+  grid-column: 2; grid-row: 1; font-size: 12px; color: var(--fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
 .svc-readout .ro-grid--svc > .ro-addr {
-  grid-column: 3; grid-row: 1; justify-self: start; flex: none;
-  padding: 2px 7px; border: 1px solid rgba(var(--led-rgb), .26);
-  font: 11px/1.2 var(--font-mono); color: var(--fg-2);
+  grid-column: 3; grid-row: 1; justify-self: end; flex: none;
+  padding: 1px 5px; border: 1px solid rgba(var(--led-rgb), .26);
+  font: 10.5px/1.15 var(--font-mono); color: var(--fg-2);
 }
 .svc-readout .ro-grid--svc > .ro-lat {
-  grid-column: 4; grid-row: 1; display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px;
-  width: auto; flex: none; font: 11.5px/1 var(--font-mono); color: var(--fg-2);
+  grid-column: 4; grid-row: 1; display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px;
+  width: auto; flex: none; font: 11px/1 var(--font-mono); color: var(--fg-2);
 }
 .svc-lat-meter { display: inline-flex; align-items: center; gap: 2px; flex: none; }
-.svc-lat-cell { display: inline-block; width: 3px; height: 9px; background: rgba(var(--led-rgb), .14); }
+.svc-lat-cell { display: inline-block; width: 2.5px; height: 8px; background: rgba(var(--led-rgb), .14); }
 .svc-lat-cell.is-on-ok { background: var(--ok); }
 .svc-lat-cell.is-on-cyan { background: var(--led); }
 .svc-lat-cell.is-on-warn { background: var(--warn); }
 .svc-lat-cell.is-on-down { background: var(--bad); }
-.svc-lat-val { min-width: 42px; text-align: right; font-variant-numeric: tabular-nums; }
+.svc-lat-val { min-width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
 .svc-lat-val.is-warn { color: var(--warn); }
 .svc-lat-val.is-idle { color: var(--fg-3); }
 .svc-readout .ro-grid--svc > .ro-action {
-  grid-column: 5; grid-row: 1; display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px;
+  grid-column: 5; grid-row: 1; display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px;
   padding-right: 0; min-width: 0;
 }
 /* wireframe-glow 模式下显式保留 A2 刀片 1px 细边框、端口芯片与分割线 */
@@ -3721,7 +3728,7 @@ html[data-wireframe-glow='on'] .svc-card-id::after {
   border-top-color: rgba(var(--led-rgb), .18);
 }
 
-/* A2 统一描边按钮与一体式分段按钮 */
+/* A2 统一描边按钮与一体式分段按钮（紧凑 20–22px 高度） */
 .svc-readout .opt-btn.is-start-outline,
 .block-actions .opt-btn.is-start-outline {
   border: 1px solid rgba(var(--led-rgb), .48); color: var(--led); background: transparent;
@@ -3733,10 +3740,10 @@ html[data-wireframe-glow='on'] .svc-card-id::after {
 .svc-readout .svc-card-head .opt-btn,
 .svc-readout .svc-card-head .svc-menu-btn,
 .block-actions .opt-btn.is-ghost {
-  height: 24px; min-height: 24px; padding: 0 9px; font-size: 11.5px; line-height: 1; border-radius: 1px;
+  height: 22px; min-height: 22px; padding: 0 8px; font-size: 11px; line-height: 1; border-radius: 1px;
   border: 1px solid rgba(var(--led-rgb), .28);
 }
-.svc-readout .svc-card-head .svc-menu-btn { width: 24px; min-width: 24px; padding: 0; }
+.svc-readout .svc-card-head .svc-menu-btn { width: 22px; min-width: 22px; padding: 0; }
 .svc-readout .svc-row-actions.is-split {
   display: inline-flex; align-items: stretch; gap: 0;
   border: 1px solid rgba(var(--led-rgb), .32); border-radius: 1px; margin-right: 0;
@@ -3744,8 +3751,8 @@ html[data-wireframe-glow='on'] .svc-card-id::after {
 .svc-readout .svc-row-actions.is-split.is-stop { border-color: rgba(var(--bad-rgb), .52); }
 .svc-readout .svc-row-actions.is-split.is-start { border-color: rgba(var(--led-rgb), .52); }
 .svc-readout .svc-row-actions.is-split > .opt-btn {
-  height: 24px; min-height: 24px; min-width: 52px; padding: 0 10px;
-  border: 0; border-radius: 0; background: transparent; font-size: 11.5px; line-height: 1;
+  height: 20px; min-height: 20px; min-width: 42px; padding: 0 8px;
+  border: 0; border-radius: 0; background: transparent; font-size: 11px; line-height: 1;
 }
 .svc-readout .svc-row-actions.is-split.is-stop > .opt-btn { color: var(--bad-fg); }
 .svc-readout .svc-row-actions.is-split.is-stop > .opt-btn:hover:not(:disabled) {
@@ -3756,9 +3763,9 @@ html[data-wireframe-glow='on'] .svc-card-id::after {
   background: rgba(var(--led-rgb), .14); color: var(--led-hi);
 }
 .svc-readout .svc-row-actions.is-split .svc-menu-btn {
-  height: 24px; min-height: 24px; width: 24px; min-width: 24px; padding: 0;
+  height: 20px; min-height: 20px; width: 20px; min-width: 20px; padding: 0;
   border: 0; border-left: 1px solid rgba(var(--led-rgb), .24); border-radius: 0;
-  background: transparent; color: var(--fg-3); font-size: 11.5px; line-height: 1;
+  background: transparent; color: var(--fg-3); font-size: 11px; line-height: 1;
 }
 .svc-readout .svc-row-actions.is-split.is-stop .svc-menu-btn {
   border-left-color: rgba(var(--bad-rgb), .32);
@@ -3768,7 +3775,7 @@ html[data-wireframe-glow='on'] .svc-card-id::after {
 }
 /* 外部管理小字与右侧按钮对齐 */
 .svc-readout .ro-grid--svc > .ro-action > .setting-hint {
-  padding-right: 10px; color: var(--fg-3); font: 11px/1 var(--font-mono);
+  padding-right: 6px; color: var(--fg-3); font: 10.5px/1 var(--font-mono);
 }
 /* 取消旧版 .svc-group + .svc-group 发光分割横线（刀片机架自带节奏） */
 .svc-group + .svc-group { padding-top: 2px; }
