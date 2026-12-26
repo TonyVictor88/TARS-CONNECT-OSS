@@ -55,9 +55,11 @@ import {
 } from '../../server/data/local/live-hud-ops.ts';
 import { getForegroundUiaTree } from '../../server/data/local/uia-ops.ts';
 import {
+  captureScreenJpeg,
   mapLocalToVirtualScreen,
   observeDesktop,
   performDesktopClick,
+  performDesktopDrag,
   performDesktopHotkey,
   performDesktopInvokePoint,
   performDesktopKey,
@@ -1376,6 +1378,29 @@ export default {
     let lastObservedScreens: ScreenInfo[] = [];
     let lastWindowHint: { hint: string; screenIdx?: number; ts: number } | null = null;
     const modelCache = new Map<string, { choice: DynamicModelChoice; expiresAt: number }>();
+    // Lightweight 3-frame temporal ring buffer for video/game continuity (only runs when HUD is actively connected)
+    const recentFrames: Array<{ b64: string; ts: number; hint: string }> = [];
+    let frameBusy = false;
+    const recordFrame = (b64: string, hint = ''): void => {
+      if (!b64) return;
+      recentFrames.push({ b64, ts: Date.now(), hint });
+      while (recentFrames.length > 3) recentFrames.shift();
+    };
+    const frameTimer = setInterval(() => {
+      if (frameBusy) return;
+      const snap = hudBus.getSnapshot();
+      if (snap.subscribers === 0 || snap.agentStatus !== 'idle') return;
+      if (!snap.config.loopbackListening && snap.config.mode !== 'control') return;
+      frameBusy = true;
+      const hint = lastWindowHint && Date.now() - lastWindowHint.ts < 5 * 60 * 1000 ? lastWindowHint.hint : '';
+      void captureScreenJpeg(640, 50, hint ? 'window' : 'active', hint)
+        .then((cap) => {
+          if (cap && cap.ok && cap.imageBase64) recordFrame(cap.imageBase64, hint);
+        })
+        .catch(() => { /* ignore transient capture skip */ })
+        .finally(() => { frameBusy = false; });
+    }, 3000);
+    if (typeof frameTimer.unref === 'function') frameTimer.unref();
     let personaCache: { slotId: string; name: string; personaText: string; recentMemories: string; memoryCount: number; expiresAt: number } | null = null;
 
     const loadActivePersona = () => {
@@ -2124,8 +2149,9 @@ export default {
                   '1) 媒体播/停/静音/快进/翻页优先快捷键：[[ACTION:{"kind":"key","key":"space","label":"播放/暂停"}]]（支持 space/enter/esc/tab/backspace/left/right/up/down/pageup/pagedown/m/f/k/j/l）或组合键 {"kind":"hotkey","combo":"ctrl+l","label":"地址栏"}。\n' +
                   '2) 若目标在下方编号列表里，必须优先用编号点击（最精准）：[[ACTION:{"kind":"mark","id":12,"label":"目标名"}]]。\n' +
                   '3) 无编号区域（如视频播放器画面/游戏按钮）用标尺比例点击：[[ACTION:{"kind":"click","x":0.42,"y":0.68,"label":"按钮名"}]]（也支持 dclick/rclick）。\n' +
-                  '4) 微调上次点击用 {"kind":"nudge","dx":0.04,"dy":0,"label":"向右微调"}；滚动 {"kind":"scroll","delta":-480,"label":"向下滚动"}；输入 {"kind":"type","text":"关键词","submit":true,"label":"输入"}。\n' +
-                  '5) 若仍需下一步操作，在 JSON 中加 "continue":true。'
+                  '4) 拖动旋转机关/滑块/进度条/窗口用：[[ACTION:{"kind":"drag","x":0.3,"y":0.5,"toX":0.7,"toY":0.5,"label":"拖动"}]]。\n' +
+                  '5) 微调上次点击用 {"kind":"nudge","dx":0.04,"dy":0,"label":"向右微调"}；滚动 {"kind":"scroll","delta":-480,"label":"向下滚动"}；输入 {"kind":"type","text":"关键词","submit":true,"label":"输入"}。\n' +
+                  '6) 若仍需下一步操作，在 JSON 中加 "continue":true。'
                 : '指向/圈选控件时可在句尾附加 [[ACTION:{"kind":"circle","x":0.42,"y":0.68,"label":"目标"}]]（或 box/arrow/highlight）。',
               recentActionHint,
               obs?.window?.title ? `目标窗口：${obs.window.title}` : '',
@@ -2219,9 +2245,22 @@ export default {
 
             const sysPrompt = buildSystemPrompt(obs, watchContext, step);
             const userPrompt = step === 1 ? text : (stepFeedback || '请检查当前画面并继续下一步，已完成则简短说明不再输出 ACTION。');
+            const wantsTemporal = step === 1 && /(刚才|刚刚|前面|镜头|发生了|剧情|怎么了|转场|动作|电影|视频|游戏|这关|变化)/.test(text);
+            const priorFrames = wantsTemporal
+              ? recentFrames.filter((f) => Date.now() - f.ts >= 1500 && Date.now() - f.ts <= 30_000).slice(-2)
+              : [];
             const userContent = obs?.imageBase64
               ? [
-                  { type: 'text', text: userPrompt },
+                  {
+                    type: 'text',
+                    text: priorFrames.length > 0
+                      ? `${userPrompt}\n（已附带按时间顺序排列的前 ${priorFrames.length} 帧历史画面与最后 1 张当前高清帧）`
+                      : userPrompt,
+                  },
+                  ...priorFrames.map((f) => ({
+                    type: 'image_url',
+                    image_url: { url: `data:image/jpeg;base64,${f.b64}` },
+                  })),
                   { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${obs.imageBase64}` } },
                 ]
               : userPrompt;
@@ -2357,6 +2396,21 @@ export default {
               executedAction = { kind: 'scroll', delta, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
               recordAction({ kind: 'scroll', label, localX: 0.5, localY: 0.5, vsX: centerMapped.vsX, vsY: centerMapped.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
               console.log(`[see:action] step=${step} scroll=${delta} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
+            } else if (act.kind === 'drag' && cfg.mode === 'control' && Number.isFinite(act.x) && Number.isFinite(act.y) && Number.isFinite(act.toX) && Number.isFinite(act.toY)) {
+              const fromM = mapLocalToVirtualScreen(Number(act.x), Number(act.y), capRect, capVs);
+              const toM = mapLocalToVirtualScreen(Number(act.toX), Number(act.toY), capRect, capVs);
+              hudBus.setStatus('acting', label || '拖动');
+              hudBus.setReticle({ kind: 'arc_drag', x: fromM.vsX, y: fromM.vsY, toX: toM.vsX, toY: toM.vsY, label });
+              await new Promise((r) => setTimeout(r, 75));
+              const dr = await performDesktopDrag(fromM.vsX, fromM.vsY, toM.vsX, toM.vsY, { verify: true, screenRect: capRect });
+              stepOk = Boolean(dr.ok);
+              stepChanged = dr.changed;
+              stepDiff = Number(dr.diffRatio ?? 0);
+              stepSummary = `拖动 (${Number(act.x).toFixed(2)},${Number(act.y).toFixed(2)})→(${Number(act.toX).toFixed(2)},${Number(act.toY).toFixed(2)})`;
+              spokenSummary = '好，帮你拖过去了';
+              executedAction = { kind: 'drag', x: fromM.vsX, y: fromM.vsY, toX: toM.vsX, toY: toM.vsY, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
+              recordAction({ kind: 'drag', label, localX: Number(act.toX), localY: Number(act.toY), vsX: toM.vsX, vsY: toM.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
+              console.log(`[see:action] step=${step} drag ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
             } else if (act.kind === 'mark' && Number.isFinite(act.id) && obs?.marks) {
               const targetMark = obs.marks.find((m) => m.id === Math.round(Number(act.id)));
               if (targetMark) {

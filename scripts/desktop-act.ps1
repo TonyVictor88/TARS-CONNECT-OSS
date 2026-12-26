@@ -8,6 +8,7 @@
 #   click   : SendInput left click at normalized (0..1) virtual screen coords (hover settle + restores real cursor)
 #   dclick  : SendInput left double-click (hover settle + restores real cursor)
 #   rclick  : SendInput right click (hover settle + restores real cursor)
+#   drag    : SendInput smooth left-button drag from (X,Y) to (ToX,ToY) (restores real cursor)
 #   invoke  : UIA AutomationElement.FromPoint InvokePattern/TogglePattern fallback at normalized (0..1) VS coords
 #   key     : allow-listed key press (with optional FocusHwnd)
 #   hotkey  : allow-listed safe hotkey combo (with optional FocusHwnd)
@@ -15,10 +16,12 @@
 #   type    : Unicode text input via SendInput KEYEVENTF_UNICODE (never touches clipboard)
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('daemon', 'observe', 'capture', 'click', 'dclick', 'rclick', 'invoke', 'key', 'hotkey', 'scroll', 'type')]
+  [ValidateSet('daemon', 'observe', 'capture', 'click', 'dclick', 'rclick', 'drag', 'invoke', 'key', 'hotkey', 'scroll', 'type')]
   [string]$Mode,
   [double]$X = 0.5,
   [double]$Y = 0.5,
+  [double]$ToX = 0.5,
+  [double]$ToY = 0.5,
   [int]$MaxWidth = 1280,
   [int]$Quality = 74,
   [int]$MaxMarks = 42,
@@ -334,6 +337,8 @@ public static class TarsActWin {
     [string]$Mode,
     [double]$X,
     [double]$Y,
+    [double]$ToX,
+    [double]$ToY,
     [int]$MaxWidth,
     [int]$Quality,
     [int]$MaxMarks,
@@ -695,6 +700,36 @@ public static class TarsActWin {
     } catch { }
     $res = @{ ok = $invoked; mode = 'invoke'; name = $invName; px = $px; py = $py }
   }
+  # ==================== DRAG (smooth eased left-button drag, restores real cursor) ====================
+  elseif ($Mode -eq 'drag') {
+    $tx = [Math]::Max(0.0, [Math]::Min(1.0, $ToX))
+    $ty = [Math]::Max(0.0, [Math]::Min(1.0, $ToY))
+    $tpx = [int][Math]::Round($vs.Left + $tx * ($vs.Width - 1))
+    $tpy = [int][Math]::Round($vs.Top + $ty * ($vs.Height - 1))
+    $orig = New-Object TarsActWin+POINT
+    $hasOrig = [TarsActWin]::GetCursorPos([ref]$orig)
+
+    [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_MOVE, 0)
+    Start-Sleep -Milliseconds 35
+    [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_LEFTDOWN, 0)
+    Start-Sleep -Milliseconds 30
+    $steps = 12
+    for ($si = 1; $si -le $steps; $si++) {
+      $frac = $si / [double]$steps
+      $ease = $frac * $frac * (3.0 - 2.0 * $frac) # smoothstep
+      $gx = [int][Math]::Round($px + ($tpx - $px) * $ease)
+      $gy = [int][Math]::Round($py + ($tpy - $py) * $ease)
+      [TarsActWin]::SendMouseAbs($gx, $gy, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_MOVE, 0)
+      Start-Sleep -Milliseconds 16
+    }
+    Start-Sleep -Milliseconds 25
+    [TarsActWin]::SendMouseAbs($tpx, $tpy, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_LEFTUP, 0)
+    if ($hasOrig) {
+      Start-Sleep -Milliseconds 55
+      [void][TarsActWin]::SetCursorPos($orig.X, $orig.Y)
+    }
+    $res = @{ ok = $true; mode = 'drag'; x = $nx; y = $ny; toX = $tx; toY = $ty; px = $px; py = $py; tpx = $tpx; tpy = $tpy }
+  }
   # ==================== CLICK / DCLICK / RCLICK ====================
   else {
     $orig = New-Object TarsActWin+POINT
@@ -763,6 +798,8 @@ public static class TarsActWin {
         }
         $rx = if ($null -ne $req.x) { [double]$req.x } else { 0.5 }
         $ry = if ($null -ne $req.y) { [double]$req.y } else { 0.5 }
+        $rtx = if ($null -ne $req.toX) { [double]$req.toX } else { 0.5 }
+        $rty = if ($null -ne $req.toY) { [double]$req.toY } else { 0.5 }
         $rmw = if ($null -ne $req.maxWidth) { [int]$req.maxWidth } else { 1280 }
         $rq = if ($null -ne $req.quality) { [int]$req.quality } else { 74 }
         $rmm = if ($null -ne $req.maxMarks) { [int]$req.maxMarks } else { 42 }
@@ -782,7 +819,7 @@ public static class TarsActWin {
         $rrt = if ($null -ne $req.rectTop) { [int]$req.rectTop } else { 0 }
         $rrw = if ($null -ne $req.rectWidth) { [int]$req.rectWidth } else { 0 }
         $rrh = if ($null -ne $req.rectHeight) { [int]$req.rectHeight } else { 0 }
-        $resp = Invoke-DesktopActRequest $rm $rx $ry $rmw $rq $rmm $rsc $rwh $rsi $rlcx $rlcy $rk $rcb $rt $rsub $rsd $rfh $rvd $rrl $rrt $rrw $rrh
+        $resp = Invoke-DesktopActRequest $rm $rx $ry $rtx $rty $rmw $rq $rmm $rsc $rwh $rsi $rlcx $rlcy $rk $rcb $rt $rsub $rsd $rfh $rvd $rrl $rrt $rrw $rrh
         $resp.id = $reqId
         [Console]::Out.WriteLine(($resp | ConvertTo-Json -Compress -Depth 6))
         [Console]::Out.Flush()
@@ -794,7 +831,7 @@ public static class TarsActWin {
     exit 0
   }
 
-  $single = Invoke-DesktopActRequest $Mode $X $Y $MaxWidth $Quality $MaxMarks $Scope $WindowHint $ScreenIndex $LastClickX $LastClickY $Key $Combo $Text ([bool]$Submit) $ScrollDelta $FocusHwnd ([bool]$VerifyDiff) $RectLeft $RectTop $RectWidth $RectHeight
+  $single = Invoke-DesktopActRequest $Mode $X $Y $ToX $ToY $MaxWidth $Quality $MaxMarks $Scope $WindowHint $ScreenIndex $LastClickX $LastClickY $Key $Combo $Text ([bool]$Submit) $ScrollDelta $FocusHwnd ([bool]$VerifyDiff) $RectLeft $RectTop $RectWidth $RectHeight
   Write-Output ($single | ConvertTo-Json -Compress -Depth 6)
   if ($single.ok -eq $false) { exit 1 }
 } catch {

@@ -338,17 +338,50 @@ export async function observeDesktop(opts?: {
   return runScript<ScreenCaptureResult>(args, 7500);
 }
 
-export function captureScreenJpeg(
-  maxWidth = 1024,
-  quality = 72,
-  scope: 'active' | 'full' = 'active',
+export async function captureScreenJpeg(
+  maxWidth = 640,
+  quality = 56,
+  scope: 'active' | 'window' | 'screen' | 'full' = 'active',
+  windowHint = '',
 ): Promise<ScreenCaptureResult> {
   const w = Math.max(320, Math.min(1280, Math.round(maxWidth)));
   const q = Math.max(30, Math.min(85, Math.round(quality)));
-  return runScript<ScreenCaptureResult>(
-    ['-Mode', 'capture', '-MaxWidth', String(w), '-Quality', String(q), '-Scope', scope],
-    5000,
-  );
+  const fast = await callDaemon<ScreenCaptureResult>({
+    mode: 'capture', maxWidth: w, quality: q, scope, windowHint,
+  }, 4000);
+  if (fast && typeof fast.ok === 'boolean') return fast;
+
+  const args = ['-Mode', 'capture', '-MaxWidth', String(w), '-Quality', String(q), '-Scope', scope];
+  if (windowHint) args.push('-WindowHint', windowHint);
+  return runScript<ScreenCaptureResult>(args, 5000);
+}
+
+export async function performDesktopDrag(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null },
+): Promise<DesktopActionResult> {
+  const x = Math.max(0, Math.min(1, Number(fromX) || 0.5));
+  const y = Math.max(0, Math.min(1, Number(fromY) || 0.5));
+  const tx = Math.max(0, Math.min(1, Number(toX) || 0.5));
+  const ty = Math.max(0, Math.min(1, Number(toY) || 0.5));
+  const sr = opts?.screenRect;
+  const fast = await callDaemon<DesktopActionResult>({
+    mode: 'drag', x, y, toX: tx, toY: ty,
+    focusHwnd: opts?.focusHwnd || 0,
+    verifyDiff: Boolean(opts?.verify),
+    rectLeft: sr ? Math.round(sr.left) : 0,
+    rectTop: sr ? Math.round(sr.top) : 0,
+    rectWidth: sr ? Math.round(sr.width) : 0,
+    rectHeight: sr ? Math.round(sr.height) : 0,
+  }, 6000);
+  if (fast && typeof fast.ok === 'boolean') return fast;
+
+  const args = ['-Mode', 'drag', '-X', x.toFixed(5), '-Y', y.toFixed(5), '-ToX', tx.toFixed(5), '-ToY', ty.toFixed(5)];
+  appendVerifyArgs(args, opts);
+  return runScript<DesktopActionResult>(args, 6500);
 }
 
 export async function performDesktopClick(
