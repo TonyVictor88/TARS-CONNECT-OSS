@@ -3483,7 +3483,7 @@ function buildLiveHudDock(ui, ctx, state) {
     if (c) {
       modeBadge.textContent = HUD_MODE_LABEL[c.mode] || c.mode;
       modeBadge.style.color = c.mode === 'control' ? 'var(--warn)' : 'var(--led-hi)';
-      modeBadge.setAttribute('data-tars-tip', c.mode === 'control' ? '鼠标操控模式：可看全屏并移动鼠标左键点击/双击（游戏视角锁在下方陪玩面板）' : '伴随只读模式：可看全屏、对话与画圈/箭头指引，不动鼠标');
+      modeBadge.setAttribute('data-tars-tip', c.mode === 'control' ? '鼠标操控模式：支持移动/点击/拖拽/滚轮/键盘/输入，受通用 allowDesktop 动作闸控制' : '伴随只读模式：可看全屏、对话与画圈/箭头指引，不动鼠标');
       lockBtn.textContent = c.clickThrough ? '穿透：开' : '穿透：关';
       lockBtn.className = c.clickThrough ? 'see-obs-btn is-warn' : 'see-obs-btn is-ghost';
       const isControl = c.mode === 'control';
@@ -3639,9 +3639,16 @@ function buildLiveHudDock(ui, ctx, state) {
       renderMeta();
       if (res.data.persisted === false) {
         setNote(msgEl, false, '模式已临时生效，但落盘保存失败（重启后可能恢复旧值）。');
+        return;
       }
+      setNote(msgEl, true, `浮窗模式已切至：${HUD_MODE_LABEL[m] || m}`);
+      return;
     }
-    setNote(msgEl, res.ok, res.ok ? `浮窗模式已切至：${HUD_MODE_LABEL[m] || m}` : String(res.error || '切换失败'));
+    if (res.data && res.data.error === 'desktop_gate_blocked') {
+      setNote(msgEl, false, res.data.message || '通用动作闸（allowDesktop）当前已关闭，请先开启后再切到鼠标操控。');
+      return;
+    }
+    setNote(msgEl, false, String(res.error || '切换失败'));
   };
 
   const synthChunk = async (text) => {
@@ -3810,7 +3817,7 @@ function buildLiveHudDock(ui, ctx, state) {
   advRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
   const companionModeBtn = pseudoButton(ui, '伴随只读', 'see-obs-btn is-ghost', () => { void doHudMode('companion'); });
   const controlModeBtn = pseudoButton(ui, '鼠标操控', 'see-obs-btn is-ghost', () => { void doHudMode('control'); });
-  controlModeBtn.setAttribute('data-tars-tip', '仅允许在对话时移动鼠标并左键点击/双击（与下方通用键鼠总闸独立；游戏视角操控请用陪玩面板）');
+  controlModeBtn.setAttribute('data-tars-tip', '支持鼠标移动/点击/拖拽/滚轮/键盘/输入；已并入通用动作闸（allowDesktop），未放行时自动拦截');
   const recapBtn = pseudoButton(ui, '沉淀复盘', 'see-obs-btn is-ghost', () => { void triggerManualRecap(); });
   recapBtn.setAttribute('data-tars-tip', '将本轮陪看/对话压缩写入私有存档与 QQ 私聊工作记忆');
   advRow.append(companionModeBtn, controlModeBtn, recapBtn, popoutBtn);

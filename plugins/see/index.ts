@@ -1945,6 +1945,22 @@ export default {
       });
     }, { readOnly: false, timeoutMs: 8000, delegateTokenGate: true });
 
+    const isDesktopGateAllowed = (): boolean => {
+      try {
+        const cfgPath = path.join(hudRepoRoot, 'qq-bridge', 'config.json');
+        if (!existsSync(cfgPath)) return true;
+        const raw = JSON.parse(readFileSync(cfgPath, 'utf8')) as {
+          socialV2?: { actionGate?: { enabled?: boolean; lockAll?: boolean; allowDesktop?: boolean } };
+        };
+        const gate = raw?.socialV2?.actionGate;
+        if (!gate || gate.enabled === false) return true;
+        if (gate.lockAll === true) return false;
+        return gate.allowDesktop === true;
+      } catch {
+        return false;
+      }
+    };
+
     ctx.addRoute('POST', '/api/see/hud/mode', async (req, res) => {
       await handleWrite(req, res, {
         pluginId: 'see',
@@ -1952,6 +1968,13 @@ export default {
         allowedActions: ['hud-mode', 'mode'],
         actionFrom: 'pathTail',
         handler: async ({ body }) => {
+          if (body?.mode === 'control' && !isDesktopGateAllowed()) {
+            return ctx.json(res, 403, {
+              ok: false,
+              error: 'desktop_gate_blocked',
+              message: '通用动作闸（allowDesktop）当前已关闭，无法切换到鼠标操控模式。',
+            });
+          }
           const next = hudBus.setMode(body?.mode);
           if (!next.ok) return ctx.json(res, 400, { ok: false, error: next.error });
           const persisted = saveHudConfig(next.config);
@@ -2448,13 +2471,15 @@ export default {
               break;
             }
             const canControlNow = () =>
-              hudBus.getSnapshot().generation === genBefore && hudBus.getConfig().mode === 'control';
+              hudBus.getSnapshot().generation === genBefore &&
+              hudBus.getConfig().mode === 'control' &&
+              isDesktopGateAllowed();
             const isInputAction =
               act.kind === 'key' || act.kind === 'hotkey' || act.kind === 'type' ||
               act.kind === 'scroll' || act.kind === 'drag' || act.kind === 'click' ||
               act.kind === 'dclick' || act.kind === 'rclick' || act.kind === 'mark' || act.kind === 'nudge';
-            if (isInputAction && liveMode !== 'control') {
-              console.log(`[see:action] step=${step} blocked_not_control mode=${liveMode} kind=${act.kind}`);
+            if (isInputAction && !canControlNow()) {
+              console.log(`[see:action] step=${step} blocked_not_control_or_gate mode=${liveMode} kind=${act.kind}`);
               break;
             }
             if (act.kind === 'screenshot' || act.kind === 'observe') {
