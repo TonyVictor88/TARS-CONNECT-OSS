@@ -2612,22 +2612,64 @@ export default {
   state.desktopStatus = await fetchDesktopStatus(ctx);
 
     root.appendChild(buildBanner(ui, state));
-    root.appendChild(buildLiveHudDock(ui, ctx, state));
-    root.appendChild(buildGuideStrip(ui, state));
-    root.appendChild(buildModeTopbar(ui, state));
+
+    // Split #see cleanly into two focused sub-pages so neither scrolls awkwardly
+    const subTabBar = ui.el('div');
+    subTabBar.style.cssText = 'display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--line);padding:0 0 8px 0;margin-bottom:8px;';
+    const tabHudBtn = ui.el('button', 'see-obs-btn is-primary', '浮窗与语音');
+    tabHudBtn.type = 'button';
+    tabHudBtn.setAttribute('data-tars-tip', '桌面状态标、跟随字幕、双工语音设备与执行轨迹');
+    const tabWatchBtn = ui.el('button', 'see-obs-btn is-ghost', '陪看与键鼠');
+    tabWatchBtn.type = 'button';
+    tabWatchBtn.setAttribute('data-tars-tip', '实时画面预览、陪看流程、通用键鼠总闸与游戏陪玩控制');
+    subTabBar.append(tabHudBtn, tabWatchBtn);
+    root.appendChild(subTabBar);
+
+    const hudPane = ui.el('div');
+    hudPane.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+    hudPane.appendChild(buildLiveHudDock(ui, ctx, state));
+
+    const watchPane = ui.el('div');
+    watchPane.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+    watchPane.appendChild(buildGuideStrip(ui, state));
+    watchPane.appendChild(buildModeTopbar(ui, state));
 
     const mainGrid = ui.el('div', 'see-obs-main-grid');
     mainGrid.appendChild(buildStage(ui, state));
     mainGrid.appendChild(buildControlsDock(ui, state));
-    root.appendChild(mainGrid);
+    watchPane.appendChild(mainGrid);
 
     const subdocks = ui.el('div', 'see-obs-subdocks');
     subdocks.appendChild(buildSourcesDock(ui, state));
     subdocks.appendChild(buildMetersDock(ui, state));
-    root.appendChild(subdocks);
+    watchPane.appendChild(subdocks);
 
-    root.appendChild(buildFeedSection(ui, state));
-    root.appendChild(buildCompanionPlayPanel(ui, state));
+    watchPane.appendChild(buildFeedSection(ui, state));
+    watchPane.appendChild(buildCompanionPlayPanel(ui, state));
+
+    const applySubTab = (tabId) => {
+      const showWatch = tabId === 'watch';
+      hudPane.style.display = showWatch ? 'none' : 'flex';
+      watchPane.style.display = showWatch ? 'flex' : 'none';
+      tabHudBtn.className = showWatch ? 'see-obs-btn is-ghost' : 'see-obs-btn is-primary';
+      tabWatchBtn.className = showWatch ? 'see-obs-btn is-primary' : 'see-obs-btn is-ghost';
+      tabHudBtn.setAttribute('aria-selected', showWatch ? 'false' : 'true');
+      tabWatchBtn.setAttribute('aria-selected', showWatch ? 'true' : 'false');
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem('tars-see-subtab', showWatch ? 'watch' : 'hud');
+      } catch { /* ignore storage quota */ }
+      if (showWatch && state.livePreview) {
+        setTimeout(() => { state.livePreview.ensureStarted(); }, 0);
+      }
+    };
+    tabHudBtn.addEventListener('click', () => applySubTab('hud'));
+    tabWatchBtn.addEventListener('click', () => applySubTab('watch'));
+    let initialTab = 'hud';
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage.getItem('tars-see-subtab') === 'watch') initialTab = 'watch';
+    } catch { /* ignore storage error */ }
+    root.append(hudPane, watchPane);
+    applySubTab(initialTab);
 
     refresh(state);
     refreshCompanionPlay(state);
@@ -2635,8 +2677,8 @@ export default {
     ensureLumineStream(ctx, state);
     bindLumineHotkeys(ctx, state);
 
-    /* W219-C：根节点入文档后再启动默认实时预览（此处仅排一次微任务，未连上则由 update 兜底）。 */
-    if (state.livePreview) {
+    /* W219-C：仅在「陪看与键鼠」子页可见时启动预览；切到该子页也会兜底启动。 */
+    if (initialTab === 'watch' && state.livePreview) {
       const boot = state.livePreview;
       setTimeout(() => { boot.ensureStarted(); }, 0);
     }

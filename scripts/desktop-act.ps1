@@ -163,7 +163,7 @@ public static class TarsActWin {
       GetWindowText(hWnd, sb, 256);
       string title = sb.ToString();
       if (string.IsNullOrWhiteSpace(title)) return true;
-      if (title.StartsWith("TARS LIVE HUD") || title.StartsWith("TARS LIVE RETICLE")) return true;
+      if (title.StartsWith("TARS LIVE") || title.StartsWith("TARS ORB") || title.StartsWith("TARS CAPTION") || title.StartsWith("TARS INPUT")) return true;
       string tl = title.ToLowerInvariant();
       int score = 0;
       foreach (string tk in tokens) {
@@ -289,7 +289,7 @@ public static class TarsActWin {
         $sb = New-Object System.Text.StringBuilder 256
         [void][TarsActWin]::GetWindowText($fg, $sb, 256)
         $t = $sb.ToString()
-        if (-not ($t.StartsWith('TARS LIVE HUD') -or $t.StartsWith('TARS LIVE RETICLE'))) {
+        if (-not ($t.StartsWith('TARS LIVE') -or $t.StartsWith('TARS ORB') -or $t.StartsWith('TARS CAPTION') -or $t.StartsWith('TARS INPUT'))) {
           $targetHwnd = $fg
         }
       }

@@ -2065,6 +2065,7 @@ export default {
           let lastObs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
           let loopMessages: Array<{ role: string; content: unknown }> = [];
           try {
+          let didForceActionRetry = false;
           for (let step = 1; step <= maxSteps; step++) {
             if (hudBus.getSnapshot().generation !== genBefore) break;
             let obs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
@@ -2187,7 +2188,25 @@ export default {
             if (parsed.cleanText) replyText = parsed.cleanText;
             loopMessages.push({ role: 'assistant', content: brainRes.raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim() });
 
-            if (parsed.actions.length === 0) break;
+            if (parsed.actions.length === 0) {
+              // Guard against VLM imitating prior spoken replies ("好，点...") without emitting [[ACTION:...]]
+              const promisedAction = /(好[，,！!]|我来|帮你|这就|马上).{0,8}(点|按|播|暂停|滚|输|切|双击|右键)/.test(parsed.cleanText);
+              const userWantsAct = isCorrection || /(点一下|点过去|直接点|点播放|播放|暂停|继续放|继续播|双击|右键|滚)/.test(text);
+              if (cfg.mode === 'control' && wantsVisualOrAct && !didForceActionRetry && step < maxSteps && (promisedAction || userWantsAct)) {
+                didForceActionRetry = true;
+                console.log(`[see:loop] step=${step}->${step + 1} reason=missing_action_tag`);
+                hudBus.pushTrace({
+                  step: step + 1,
+                  kind: 'loop',
+                  summary: '口头答应但漏发 ACTION 标签，自动强制补发',
+                  ok: true,
+                });
+                stepFeedback = '你刚才只说了口语，漏掉了 [[ACTION:{...}]] 执行标签！请立刻根据截图输出真实操作：若是播放/暂停视频可直接用 [[ACTION:{"kind":"key","key":"space","label":"播放/暂停"}]] 或精确点击视频画面 [[ACTION:{"kind":"click","x":0.5,"y":0.5,"label":"视频播放"}]] 或编号 [[ACTION:{"kind":"mark","id":1,"label":"目标"}]]。';
+                await new Promise((r) => setTimeout(r, 60));
+                continue;
+              }
+              break;
+            }
             const act = parsed.actions[0];
             if (act.kind === 'done') break;
 
