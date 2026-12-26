@@ -12,6 +12,7 @@ import {
   createLiveHudBus,
   DEFAULT_LIVE_HUD_CONFIG,
   detectHumanPointerOverride,
+  isLikelySelfEcho,
   normalizeLoopbackEndpoint,
   sanitizeLiveHudConfig,
   UPSTREAM_ECOSYSTEM,
@@ -99,6 +100,10 @@ test('live-hud bus hard-blocks reticle in companion mode and supports barge-in i
   assert.equal(detectHumanPointerOverride({ x: 100, y: 100 }, { x: 110, y: 115 }, 42), false);
   assert.equal(detectHumanPointerOverride({ x: 200, y: 100 }, { x: 110, y: 115 }, 42), true);
   assert.equal(detectHumanPointerOverride({ x: 200, y: 100 }, null, 42), false);
+
+  assert.equal(isLikelySelfEcho('哪里不行。', ['怎么了？哪里不行？']), true);
+  assert.equal(isLikelySelfEcho('你都没告诉我哪里就行，我猜的呀。', ['你还没告诉我哪里不行呢，我猜着来？']), true);
+  assert.equal(isLikelySelfEcho('今天晚饭吃什么好呢', ['怎么了？哪里不行？']), false);
 
   const badFast = sanitizeLiveHudConfig({ fastBrainEndpoint: 'https://evil.example.com/v1' }, DEFAULT_LIVE_HUD_CONFIG);
   assert.equal(badFast.ok, false);

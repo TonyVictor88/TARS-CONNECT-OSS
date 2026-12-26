@@ -113,6 +113,36 @@ export function detectHumanPointerOverride(
   return dx * dx + dy * dy >= Math.max(12, thresholdPx) ** 2;
 }
 
+function normalizeEchoText(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+    .trim();
+}
+
+/**
+ * Pure safety-net detector filtering speaker-to-mic self-echoes.
+ * Checks substring containment and character bigram overlap against recent assistant replies.
+ */
+export function isLikelySelfEcho(userText: string, recentAssistantTexts: readonly string[]): boolean {
+  const u = normalizeEchoText(userText);
+  if (u.length < 3) return false;
+  for (const raw of recentAssistantTexts) {
+    const a = normalizeEchoText(raw);
+    if (a.length < 3) continue;
+    if (a.includes(u)) return true;
+    const uBi = new Set<string>();
+    for (let i = 0; i < u.length - 1; i++) uBi.add(u.slice(i, i + 2));
+    if (uBi.size === 0) continue;
+    let hits = 0;
+    for (const bg of uBi) {
+      if (a.includes(bg)) hits += 1;
+    }
+    if (hits / uBi.size >= 0.45) return true;
+  }
+  return false;
+}
+
 export interface UpstreamProjectRef {
   readonly id: string;
   readonly category: 'asr' | 'tts' | 'overlay';

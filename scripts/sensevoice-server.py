@@ -289,6 +289,8 @@ class AudioCaptureWorker:
         self.auto_barge_in = not is_loopback
         self.vad_threshold = 0.50
         self.speaker_playing = False
+        self.echo_cooldown_until = 0.0
+        self.need_vad_reset = False
         self.echo_ducking = True
         self.last_error: Optional[str] = None
         self.utterances = 0
@@ -370,13 +372,30 @@ class AudioCaptureWorker:
                     arr = arr.reshape(-1, ch).mean(axis=1)
                 mono16 = _resample_to_16k(arr, sr)
 
+                if self.need_vad_reset:
+                    self.need_vad_reset = False
+                    try:
+                        vad.reset()
+                    except Exception:
+                        pass
+                    speech_active = False
+
+                now = time.time()
+                # Hard half-duplex echo guard: mute mic VAD during speaker playback + 1.0s reverb tail
+                echo_muted = (
+                    (not self.is_loopback)
+                    and self.echo_ducking
+                    and (self.speaker_playing or now < self.echo_cooldown_until)
+                )
+                if echo_muted:
+                    speech_active = False
+                    while not vad.empty():
+                        vad.pop()
+                    continue
+
                 vad.accept_waveform(mono16.tolist())
-                rms = float(np.sqrt(np.mean(mono16 * mono16))) if mono16.size > 0 else 0.0
-                # Soft echo ducking: while TTS is playing through external speakers, require louder near-field speech
-                duck_blocked = (not self.is_loopback) and self.echo_ducking and self.speaker_playing and rms < 0.065
-                if self.auto_barge_in and vad.is_speech_detected() and not speech_active and not duck_blocked:
+                if self.auto_barge_in and vad.is_speech_detected() and not speech_active:
                     speech_active = True
-                    now = time.time()
                     if now - last_barge_ts > 0.85:
                         last_barge_ts = now
                         threading.Thread(
@@ -391,9 +410,6 @@ class AudioCaptureWorker:
                     seg = np.asarray(vad.front.samples, dtype=np.float32)
                     vad.pop()
                     if seg.size < int(TARGET_SR * 0.25):
-                        continue
-                    seg_rms = float(np.sqrt(np.mean(seg * seg)))
-                    if (not self.is_loopback) and self.echo_ducking and self.speaker_playing and seg_rms < 0.065:
                         continue
                     with self.rec_lock:
                         s = self.recognizer.create_stream()
@@ -523,8 +539,14 @@ def create_app(
 
         if "speaking" in body:
             s_val = bool(body["speaking"])
+            was_speaking = bool(state.get("speaking"))
             state["speaking"] = s_val
             mic_worker.speaker_playing = s_val
+            if s_val:
+                mic_worker.need_vad_reset = True
+            elif was_speaking:
+                mic_worker.echo_cooldown_until = time.time() + 1.0
+                mic_worker.need_vad_reset = True
 
         if "echoDucking" in body:
             e_val = bool(body["echoDucking"])

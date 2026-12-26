@@ -29,6 +29,7 @@ import { normalizePerceptEvent, validateActionIntent, type EmbodimentAction } fr
 import {
   createLiveHudBus,
   DEFAULT_LIVE_HUD_CONFIG,
+  isLikelySelfEcho,
   sanitizeLiveHudConfig,
   type LiveHudConfig,
   type LiveHudEvent,
@@ -1721,12 +1722,29 @@ export default {
           if (!text) return ctx.json(res, 400, { ok: false, error: 'text_empty' });
           const speaker = typeof body?.speaker === 'string' ? body.speaker.trim() : '你';
           const forwardToBrain = body?.forwardToBrain !== false;
+          const cfg = hudBus.getConfig();
+          // Layer 2 echo safety net: ignore mic captures matching recent assistant speech within 18s
+          if (forwardToBrain && cfg.echoDucking !== false && body?.fromMic !== false) {
+            const nowTs = Date.now();
+            const recentAsst = hudBus.getSnapshot().subtitles
+              .filter((s) => s.role === 'assistant' && nowTs - Number(s.ts || 0) <= 18_000)
+              .slice(-3)
+              .map((s) => s.text);
+            if (isLikelySelfEcho(text, recentAsst)) {
+              return ctx.json(res, 200, {
+                ok: true,
+                ignoredEcho: true,
+                userSubtitle: null,
+                assistantReply: null,
+                speechChunks: [],
+              });
+            }
+          }
           const userSubtitle = hudBus.pushSubtitle({ role: 'user', speaker, text });
           if (!forwardToBrain) {
             return ctx.json(res, 200, { ok: true, userSubtitle, assistantReply: null, speechChunks: [] });
           }
           const selfOrigin = resolveHudSelfOrigin(req);
-          const cfg = hudBus.getConfig();
           const genBefore = hudBus.getSnapshot().generation;
           let replyText = '';
           let brainError: string | null = null;
