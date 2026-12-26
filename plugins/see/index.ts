@@ -1376,6 +1376,50 @@ export default {
     let lastObservedScreens: ScreenInfo[] = [];
     let lastWindowHint: { hint: string; screenIdx?: number; ts: number } | null = null;
     const modelCache = new Map<string, { choice: DynamicModelChoice; expiresAt: number }>();
+    let personaCache: { slotId: string; name: string; personaText: string; recentMemories: string; memoryCount: number; expiresAt: number } | null = null;
+
+    const loadActivePersona = () => {
+      if (personaCache && personaCache.expiresAt > Date.now()) return personaCache;
+      const fallback = { slotId: '', name: '伙伴', personaText: '', recentMemories: '', memoryCount: 0, expiresAt: Date.now() + 15_000 };
+      try {
+        const activeSavePath = path.join(hudRepoRoot, 'runtime', 'active-save.json');
+        if (!existsSync(activeSavePath)) { personaCache = fallback; return fallback; }
+        const activeRaw = JSON.parse(readFileSync(activeSavePath, 'utf8')) as { slotId?: string };
+        const slotId = String(activeRaw?.slotId || '').trim();
+        if (!slotId || /[\\/]|\.\./.test(slotId)) { personaCache = fallback; return fallback; }
+        const saveDir = path.join(hudRepoRoot, 'user-data', 'saves', slotId);
+        let displayName = '伙伴';
+        const manifestPath = path.join(saveDir, 'save.manifest.json');
+        if (existsSync(manifestPath)) {
+          const mf = JSON.parse(readFileSync(manifestPath, 'utf8')) as { agentName?: string; displayName?: string };
+          const rawName = String(mf?.displayName || mf?.agentName || '').trim();
+          if (rawName) displayName = rawName.charAt(0).toUpperCase() + rawName.slice(1);
+        }
+        const personaPath = path.join(saveDir, 'L1-self', 'persona.md');
+        const personaText = existsSync(personaPath)
+          ? readFileSync(personaPath, 'utf8').trim().slice(0, 2200)
+          : '';
+        let recentMemories = '';
+        let memoryCount = 0;
+        const memPath = path.join(saveDir, 'L2-episodic', 'entries.json');
+        if (existsSync(memPath)) {
+          const entries = JSON.parse(readFileSync(memPath, 'utf8')) as Array<{ content?: string; scope?: string }>;
+          if (Array.isArray(entries)) {
+            memoryCount = entries.length;
+            const lines = entries
+              .filter((e) => e && typeof e.content === 'string' && e.content.trim().length > 0 && (!e.scope || e.scope === 'owner_private' || e.scope === 'self'))
+              .slice(-4)
+              .map((e) => `- ${String(e.content).replace(/\s+/g, ' ').trim().slice(0, 110)}`);
+            if (lines.length > 0) recentMemories = lines.join('\n');
+          }
+        }
+        personaCache = { slotId, name: displayName, personaText, recentMemories, memoryCount, expiresAt: Date.now() + 30_000 };
+        return personaCache;
+      } catch {
+        personaCache = fallback;
+        return fallback;
+      }
+    };
 
     const loadHudSession = (): void => {
       try {
@@ -1506,7 +1550,20 @@ export default {
           : probeHudEndpoint(effectiveTts.endpoint),
         getLiveHudOverlayStatus(),
       ]);
-      ctx.json(res, 200, { ok: true, ...snap, effectiveTts, overlay, probes: { asr: asrProbe, tts: ttsProbe } });
+      const activePersonaInfo = loadActivePersona();
+      ctx.json(res, 200, {
+        ok: true,
+        ...snap,
+        activePersona: {
+          slotId: activePersonaInfo.slotId || null,
+          name: activePersonaInfo.name,
+          hasPersona: activePersonaInfo.personaText.length > 0,
+          memoryCount: activePersonaInfo.memoryCount,
+        },
+        effectiveTts,
+        overlay,
+        probes: { asr: asrProbe, tts: ttsProbe },
+      });
     }, { readOnly: true, timeoutMs: 5000 });
 
     ctx.addRoute('GET', '/api/see/hud/audio-devices', async (_req, res) => {
@@ -2021,6 +2078,10 @@ export default {
           const recentSubs = hudBus.getSnapshot().subtitles
             .filter((s) => s.id !== userSubtitle?.id && (s.role === 'user' || s.role === 'assistant'))
             .slice(-16);
+          const activePersona = loadActivePersona();
+          const asstSpeaker = typeof body?.assistantSpeaker === 'string' && body.assistantSpeaker.trim()
+            ? body.assistantSpeaker.trim()
+            : activePersona.name;
 
           const buildSystemPrompt = (
             obs: Awaited<ReturnType<typeof observeDesktop>> | null,
@@ -2038,9 +2099,15 @@ export default {
               ? '鼠标操控（可看目标屏、点击/双击/右键/快捷键/滚动/输入）'
               : '伴随只读（可看目标屏并画 box/circle/arrow 指引，不可点击；若要求代点请先圈出并简短提醒切到「鼠标操控」）';
             const parts = [
-              `你是陪伴在用户桌面旁的 AI 伙伴（第 ${stepNum} 步）。当前模式：${modeLabel}。`,
+              activePersona.personaText
+                ? `【你的身份与人设（全端唯一真源，必须完全代入本人语气与性格）】\n${activePersona.personaText}\n（当前你在桌面悬浮陪伴模式下，请始终用你自己的口吻、关系感和情绪自然回应，绝不要像冷冰冰的客服或无感情的自动化工具。）`
+                : `你是陪伴在用户桌面旁的 ${activePersona.name}。请用自然亲切的口吻回应，不要像冷冰冰的工具。`,
+              activePersona.recentMemories
+                ? `【近期共同记忆】\n${activePersona.recentMemories}`
+                : '',
+              `【当前桌面状态（第 ${stepNum} 步）】当前模式：${modeLabel}。`,
               '你可以看到用户的全部多屏桌面（不只是 TARS-CONNECT 控制台），绝不要说“只能在当前界面/控制台操作”。',
-              '请用 1 句简短自然的中文口语回应（尽量不超过 24 字），不要用 Markdown/星号，不要在中英文或数字间加多余空格（写“B站视频”）。',
+              '回复风格：用你自己的口吻说 1–2 句自然口语（简短不啰嗦，尽量不超过 28 字），不要用 Markdown/星号，不要在中英文或数字间加多余空格（写“B站视频”）。',
               obs?.imageBase64
                 ? '截图已叠加青色 UIA 编号框 [1..N] 与 0.2/0.4/0.6/0.8 坐标标尺虚线；若存在红叉「上次」，代表上次点击的位置。'
                 : '',
@@ -2509,7 +2576,7 @@ export default {
           if (cfg.autoSpeakReplies === false) {
             const assistantSubtitle = hudBus.pushSubtitle({
               role: 'assistant',
-              speaker: typeof body?.assistantSpeaker === 'string' ? body.assistantSpeaker : '伙伴',
+              speaker: asstSpeaker,
               text: replyText,
             });
             saveHudSession();
@@ -2529,7 +2596,7 @@ export default {
             });
           }
           const enqueued = hudBus.enqueueAssistantSpeech(replyText, {
-            speaker: typeof body?.assistantSpeaker === 'string' ? body.assistantSpeaker : '伙伴',
+            speaker: asstSpeaker,
           });
           saveHudSession();
           ctx.json(res, 200, {
