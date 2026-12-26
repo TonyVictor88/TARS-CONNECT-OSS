@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Pure multi-backend TTS provider catalog & config sanitizer (zero global singletons, zero qq-bridge imports).
-// Allows hot-switching plugins/tts between Breeze TTS 2, ZipVoice-Distill (sherpa-onnx 0GB CPU),
-// Genie-TTS (GPT-SoVITS ONNX 0GB CPU), Qwen3-TTS-0.6B (~3GB streaming), and generic OpenAI-compatible TTS,
-// while reusing the existing refs.json + emotion_map.json reference audio archive.
+// Keeps only verified/usable backends: Qwen3-TTS (faster-qwen3-tts, 1.7B/0.6B hot-switch),
+// Breeze TTS 2 + LoRA, GPT-SoVITS v2Pro (multi-weight hot-switch), generic OpenAI-compatible
+// /v1/audio/speech, and offline placeholder.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,21 +10,28 @@ import { randomBytes } from 'node:crypto';
 import { normalizeLoopbackEndpoint } from './live-hud-bus.ts';
 
 export type TtsEngineId =
-  | 'breeze'
-  | 'zipvoice'
-  | 'genie-tts'
   | 'qwen3-tts'
+  | 'breeze'
+  | 'gpt-sovits'
   | 'openai-compat'
   | 'none';
+
+export interface TtsModelOption {
+  readonly id: string;
+  readonly label: string;
+}
 
 export interface TtsEngineSpec {
   readonly id: TtsEngineId;
   readonly name: string;
   readonly defaultEndpoint: string;
+  readonly defaultModel: string;
+  readonly models: readonly TtsModelOption[];
   readonly vramHint: string;
   readonly latencyHint: string;
   readonly supportsRefClone: boolean;
   readonly supportsInstruction: boolean;
+  readonly supportsModelSwitch: boolean;
   readonly repo: string | null;
   readonly license: string;
   readonly summary: string;
@@ -32,61 +39,72 @@ export interface TtsEngineSpec {
 
 export const TTS_ENGINE_CATALOG: readonly TtsEngineSpec[] = [
   {
-    id: 'zipvoice',
-    name: 'ZipVoice-Distill (sherpa-onnx)',
-    defaultEndpoint: 'http://127.0.0.1:9886',
-    vramHint: '0 GB GPU（纯 CPU ONNX）或 <1 GB GPU',
-    latencyHint: '123M 4 步蒸馏，较 F5-TTS 快 23–32×',
-    supportsRefClone: true,
-    supportsInstruction: false,
-    repo: 'https://github.com/k2-fsa/ZipVoice',
-    license: 'Apache-2.0',
-    summary: '零训练保音色首选：直接复用 refs.json 参考音与 emotion_map.json 分情绪池，纯 CPU 常驻不抢大模型显存。',
-  },
-  {
-    id: 'genie-tts',
-    name: 'Genie-TTS (GPT-SoVITS ONNX)',
-    defaultEndpoint: 'http://127.0.0.1:9887',
-    vramHint: '0 GB GPU（纯 CPU ONNX）',
-    latencyHint: '首包 ~0.3–0.6s，内置 FastAPI',
-    supportsRefClone: true,
-    supportsInstruction: false,
-    repo: 'https://github.com/High-Logic/Genie-TTS',
-    license: 'MIT',
-    summary: '固定角色音色上限：把 GPT-SoVITS v2Pro 微调权重导出为纯 CPU ONNX 常驻服务。',
-  },
-  {
     id: 'qwen3-tts',
-    name: 'Qwen3-TTS-0.6B (faster-qwen3-tts)',
+    name: 'Qwen3-TTS 1.7B/0.6B (faster-qwen3-tts)',
     defaultEndpoint: 'http://127.0.0.1:9888',
-    vramHint: '~2.7–4 GB GPU',
-    latencyHint: 'CUDA Graphs 真流式 TTFA <200ms',
+    defaultModel: 'qwen3-tts-1.7b-base',
+    models: [
+      { id: 'qwen3-tts-1.7b-base', label: 'qwen3-tts-1.7b-base（高质量 · ~4.5 GB）' },
+      { id: 'qwen3-tts-0.6b-base', label: 'qwen3-tts-0.6b-base（轻量低显存 · ~2.1 GB）' },
+    ],
+    vramHint: '~4.5 GB（1.7B）/ ~2.1 GB（0.6B）GPU',
+    latencyHint: 'CUDA Graphs + SDPA，1.7B 实测 1.3–2.3s/句（RTF ~0.6）',
     supportsRefClone: true,
     supportsInstruction: true,
+    supportsModelSwitch: true,
     repo: 'https://github.com/andimarafioti/faster-qwen3-tts',
     license: 'Apache-2.0',
-    summary: '富裕显存下的真流式高自然度方案，支持 3 秒零样本克隆与语气提示词。',
+    summary: '首选高自然度实时方案：支持 3 秒零样本克隆、多音字与中英混读准确咬字，可在页面内直接热切 1.7B / 0.6B 模型。',
   },
   {
     id: 'breeze',
     name: 'Breeze TTS 2 + LoRA',
     defaultEndpoint: 'http://127.0.0.1:9881',
+    defaultModel: 'breeze-r4-500',
+    models: [
+      { id: 'breeze-r4-500', label: 'breeze-r4-500（LoRA 高表现力配音）' },
+    ],
     vramHint: '~7.6 GB GPU（eager）',
     latencyHint: '单句 8–15s，支持内联事件 [笑]/[叹气]',
     supportsRefClone: true,
     supportsInstruction: true,
+    supportsModelSwitch: false,
     repo: 'https://github.com/breezeblue-ai/breeze-tts',
     license: 'Apache-2.0',
     summary: '高精配音与自然语言语气导演；显存占用高，建议按需拉起。',
   },
   {
+    id: 'gpt-sovits',
+    name: 'GPT-SoVITS v2Pro',
+    defaultEndpoint: 'http://127.0.0.1:9880',
+    defaultModel: 'default',
+    models: [
+      { id: 'default', label: 'default（启动服务端后自动扫描本地权重）' },
+    ],
+    vramHint: '~2.0 GB GPU（fp16）',
+    latencyHint: '单句 1.5–2.7s（RTF 0.6–1.1）',
+    supportsRefClone: true,
+    supportsInstruction: false,
+    supportsModelSwitch: true,
+    repo: 'https://github.com/RVC-Boss/GPT-SoVITS',
+    license: 'MIT',
+    summary: '复用本地已训练 GPT-SoVITS 微调权重，可配合 scripts/gpt-sovits-server.py 在页面内自动扫描并热切权重。',
+  },
+  {
     id: 'openai-compat',
     name: '通用 OpenAI 兼容 TTS',
     defaultEndpoint: 'http://127.0.0.1:9889',
+    defaultModel: 'tts-1',
+    models: [
+      { id: 'tts-1', label: 'tts-1（默认兼容）' },
+      { id: 'kokoro', label: 'kokoro' },
+      { id: 'piper', label: 'piper' },
+    ],
     vramHint: '视本地后端而定',
     latencyHint: '标准 /v1/audio/speech JSON 接口',
     supportsRefClone: false,
     supportsInstruction: false,
+    supportsModelSwitch: false,
     repo: null,
     license: 'Custom',
     summary: '对接任意本地 OpenAI /v1/audio/speech 兼容服务端（Kokoro / Piper / Edge 桥等）。',
@@ -95,10 +113,13 @@ export const TTS_ENGINE_CATALOG: readonly TtsEngineSpec[] = [
     id: 'none',
     name: '离线占位（禁用合成）',
     defaultEndpoint: '-',
+    defaultModel: 'none',
+    models: [{ id: 'none', label: 'none（不启用推理）' }],
     vramHint: '0 GB',
     latencyHint: '不启动推理',
     supportsRefClone: false,
     supportsInstruction: false,
+    supportsModelSwitch: false,
     repo: null,
     license: 'MIT',
     summary: '仅保留面板浏览，不发任何语音推理请求。',
@@ -118,13 +139,13 @@ export interface PersistedTtsEngineConfig {
   readonly model: string;
 }
 
-export function defaultEngineConfig(provider: TtsEngineId = 'breeze'): PersistedTtsEngineConfig {
-  const spec = getEngineSpec(provider) || getEngineSpec('breeze')!;
+export function defaultEngineConfig(provider: TtsEngineId = 'qwen3-tts'): PersistedTtsEngineConfig {
+  const spec = getEngineSpec(provider) || getEngineSpec('qwen3-tts')!;
   return {
     provider: spec.id,
     endpoint: spec.defaultEndpoint,
-    numSteps: spec.id === 'zipvoice' ? 4 : 8,
-    model: spec.id === 'openai-compat' ? 'tts-1' : spec.id,
+    numSteps: 8,
+    model: spec.defaultModel,
   };
 }
 
@@ -165,15 +186,18 @@ export function sanitizeTtsEngineConfig(
     if (!Number.isFinite(n)) return { ok: false, error: 'invalid_num_steps', field: 'numSteps' };
     numSteps = Math.max(2, Math.min(32, Math.round(n)));
   } else if (providerChanged) {
-    numSteps = provider === 'zipvoice' ? 4 : 8;
+    numSteps = 8;
   }
 
-  let model = base.model;
+  let model = providerChanged ? spec.defaultModel : base.model;
   if ('model' in input && input.model !== undefined) {
-    const m = String(input.model).trim().slice(0, 64);
-    model = m || spec.id;
-  } else if (providerChanged) {
-    model = provider === 'openai-compat' ? 'tts-1' : provider;
+    const m = String(input.model).trim().slice(0, 80);
+    if (m && !/^[a-zA-Z0-9._-]+$/.test(m)) {
+      return { ok: false, error: 'invalid_model', field: 'model' };
+    }
+    model = m || spec.defaultModel;
+  } else if (!model) {
+    model = spec.defaultModel;
   }
 
   return {
@@ -186,8 +210,8 @@ export function loadPersistedTtsEngine(filePath: string): PersistedTtsEngineConf
   try {
     if (!fs.existsSync(filePath)) return null;
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Record<string, unknown>;
-    const pRaw = String(raw?.provider || 'breeze').trim().toLowerCase() as TtsEngineId;
-    const base = defaultEngineConfig(VALID_ENGINE_IDS.has(pRaw) ? pRaw : 'breeze');
+    const pRaw = String(raw?.provider || 'qwen3-tts').trim().toLowerCase() as TtsEngineId;
+    const base = defaultEngineConfig(VALID_ENGINE_IDS.has(pRaw) ? pRaw : 'qwen3-tts');
     const checked = sanitizeTtsEngineConfig(raw, base);
     return checked.ok ? checked.config : null;
   } catch {

@@ -33,6 +33,12 @@ import {
   type LiveHudConfig,
   type LiveHudEvent,
 } from '../../server/core/live-hud-bus.ts';
+import { loadPersistedTtsEngine } from '../../server/core/tts-providers.ts';
+import {
+  getLiveHudOverlayStatus,
+  startLiveHudOverlay,
+  stopLiveHudOverlay,
+} from '../../server/data/local/live-hud-ops.ts';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
@@ -378,7 +384,29 @@ export default {
       try {
         const r = await seeWatch();
         const body: Record<string, unknown> = { ...r.body };
-        if (wantChat) body.chat = await fetchWatchChat();
+        if (wantChat) {
+          const watchChat = await fetchWatchChat();
+          body.chat = watchChat;
+          if (watchChat.available && Array.isArray(watchChat.messages)) {
+            if (!watchSeeded) {
+              for (const wm of watchChat.messages) {
+                const wid = String(wm.id || `${wm.at}:${wm.text.slice(0, 24)}`);
+                seenWatchIds.add(wid);
+              }
+              watchSeeded = true;
+            } else {
+              for (const wm of watchChat.messages) {
+                const wid = String(wm.id || `${wm.at}:${wm.text.slice(0, 24)}`);
+                if (seenWatchIds.has(wid)) continue;
+                seenWatchIds.add(wid);
+                if (seenWatchIds.size > 200) seenWatchIds.clear();
+                if (wm.role === 'assistant' && wm.text.trim() && hudBus.getConfig().autoMirrorWatch) {
+                  hudBus.enqueueAssistantSpeech(wm.text.trim(), { speaker: wm.speaker || 'VIVIAN' });
+                }
+              }
+            }
+          }
+        }
         if (wantDiary) {
           const diary = await fetchDiaryStatus(query.get('key'));
           body.diaryStatus = diary.status;
@@ -1224,15 +1252,42 @@ export default {
     /* ------------------------------------------------------------------ */
     const hudRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
     const hudConfigPath = path.join(hudRepoRoot, 'user-data', 'live-hud.json');
+    const ttsEngineConfigPath = path.join(hudRepoRoot, 'user-data', 'tts-engine.json');
+    const seenWatchIds = new Set<string>();
+    let watchSeeded = false;
     const readHudConfig = (): LiveHudConfig => {
       try {
         if (!existsSync(hudConfigPath)) return { ...DEFAULT_LIVE_HUD_CONFIG };
         const raw = JSON.parse(readFileSync(hudConfigPath, 'utf8')) as Record<string, unknown>;
-        const checked = sanitizeLiveHudConfig(raw, DEFAULT_LIVE_HUD_CONFIG);
+        const patched: Record<string, unknown> = { ...raw };
+        if (patched.ttsBackend === 'zipvoice-sherpa' || patched.ttsBackend === 'genie-tts') {
+          patched.ttsBackend = 'auto-tars-tts';
+        }
+        if (typeof patched.ttsEndpoint === 'string' && /:(9886|9887)(\/|$)/.test(patched.ttsEndpoint)) {
+          patched.ttsEndpoint = 'http://127.0.0.1:9888';
+        }
+        const checked = sanitizeLiveHudConfig(patched, DEFAULT_LIVE_HUD_CONFIG);
         return checked.ok ? checked.config : { ...DEFAULT_LIVE_HUD_CONFIG };
       } catch {
         return { ...DEFAULT_LIVE_HUD_CONFIG };
       }
+    };
+    const resolveEffectiveTts = (cfg: LiveHudConfig): { provider: string; model: string; endpoint: string } => {
+      if (cfg.ttsBackend === 'auto-tars-tts') {
+        const persisted = loadPersistedTtsEngine(ttsEngineConfigPath);
+        if (persisted && persisted.endpoint && persisted.endpoint !== '-') {
+          return {
+            provider: persisted.provider,
+            model: persisted.model,
+            endpoint: persisted.endpoint,
+          };
+        }
+      }
+      return {
+        provider: cfg.ttsBackend,
+        model: cfg.ttsBackend,
+        endpoint: cfg.ttsEndpoint,
+      };
     };
     const saveHudConfig = (cfg: LiveHudConfig): boolean => {
       const payload = JSON.stringify({ schema: 'tars-live-hud-v1', updatedAt: new Date().toISOString(), ...cfg }, null, 2);
@@ -1280,16 +1335,57 @@ export default {
 
     ctx.addRoute('GET', '/api/see/hud/state', async (_req, res) => {
       const snap = hudBus.getSnapshot();
-      const [asrProbe, ttsProbe] = await Promise.all([
+      const effectiveTts = resolveEffectiveTts(snap.config);
+      const [asrProbe, ttsProbe, overlay] = await Promise.all([
         snap.config.asrBackend === 'browser-webspeech'
           ? Promise.resolve({ reachable: true, status: 200, detail: 'browser_native' })
           : probeHudEndpoint(snap.config.asrEndpoint),
         snap.config.ttsBackend === 'browser-speech'
           ? Promise.resolve({ reachable: true, status: 200, detail: 'browser_native' })
-          : probeHudEndpoint(snap.config.ttsEndpoint),
+          : probeHudEndpoint(effectiveTts.endpoint),
+        getLiveHudOverlayStatus(),
       ]);
-      ctx.json(res, 200, { ok: true, ...snap, probes: { asr: asrProbe, tts: ttsProbe } });
+      ctx.json(res, 200, { ok: true, ...snap, effectiveTts, overlay, probes: { asr: asrProbe, tts: ttsProbe } });
     }, { readOnly: true, timeoutMs: 5000 });
+
+    ctx.addRoute('GET', '/api/see/hud/overlay/status', async (_req, res) => {
+      const overlay = await getLiveHudOverlayStatus();
+      ctx.json(res, 200, { ok: true, overlay });
+    }, { readOnly: true, timeoutMs: 4000 });
+
+    ctx.addRoute('POST', '/api/see/hud/overlay/open', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-overlay-open', 'open'],
+        actionFrom: 'pathTail',
+        handler: async () => {
+          const cfg = hudBus.getConfig();
+          const result = await startLiveHudOverlay({
+            origin: resolveHudSelfOrigin(req),
+            opacity: cfg.opacity,
+            clickThrough: cfg.clickThrough,
+            voice: cfg.ttsVoice,
+          });
+          const overlay = await getLiveHudOverlayStatus();
+          ctx.json(res, result.ok ? 200 : 500, { ...result, overlay });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 10_000, delegateTokenGate: true });
+
+    ctx.addRoute('POST', '/api/see/hud/overlay/close', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-overlay-close', 'close'],
+        actionFrom: 'pathTail',
+        handler: async () => {
+          const result = await stopLiveHudOverlay();
+          const overlay = await getLiveHudOverlayStatus();
+          ctx.json(res, result.ok ? 200 : 500, { ...result, overlay });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 10_000, delegateTokenGate: true });
 
     ctx.addRoute('GET', '/api/see/hud/stream', async (req, res) => {
       res.writeHead(200, {
@@ -1391,6 +1487,27 @@ export default {
           const genBefore = hudBus.getSnapshot().generation;
           let replyText = '';
           let brainError: string | null = null;
+          const fetchChatMessages = async (): Promise<Array<{ id?: string; role?: string; text?: string; at?: number | string }>> => {
+            const ctl = new AbortController();
+            const timer = setTimeout(() => ctl.abort(), 3000);
+            try {
+              const r = await fetch(`${selfOrigin}/api/chat/state?key=console:owner`, { method: 'GET', signal: ctl.signal });
+              if (!r.ok) return [];
+              const j = (await r.json().catch(() => ({}))) as { messages?: Array<{ id?: string; role?: string; text?: string; at?: number | string }> };
+              return Array.isArray(j.messages) ? j.messages : [];
+            } catch {
+              return [];
+            } finally {
+              clearTimeout(timer);
+            }
+          };
+          const beforeMsgs = await fetchChatMessages();
+          const beforeIds = new Set(
+            beforeMsgs
+              .filter((m) => m && m.role === 'assistant')
+              .map((m) => String(m.id || m.at || '')),
+          );
+          const beforeCount = beforeMsgs.length;
           try {
             const tokResp = await fetch(`${selfOrigin}/api/tokens`, {
               method: 'POST',
@@ -1407,10 +1524,29 @@ export default {
               body: JSON.stringify({ text, source: 'see-hud' }),
             });
             const chatJson = (await chatResp.json().catch(() => ({}))) as {
-              ok?: boolean; reply?: string; text?: string; assistant?: { text?: string }; error?: string;
+              ok?: boolean; reply?: string; text?: string; queued?: boolean; assistant?: { text?: string }; error?: string;
             };
             if (chatResp.ok && chatJson.ok !== false) {
               replyText = String(chatJson.reply || chatJson.assistant?.text || chatJson.text || '').trim();
+              if (!replyText && chatJson.queued === true) {
+                const deadline = Date.now() + 45_000;
+                while (Date.now() < deadline) {
+                  if (hudBus.getSnapshot().generation !== genBefore) break;
+                  await new Promise((r) => setTimeout(r, 500));
+                  const nowMsgs = await fetchChatMessages();
+                  for (let i = nowMsgs.length - 1; i >= 0; i--) {
+                    const m = nowMsgs[i];
+                    if (!m || m.role !== 'assistant') continue;
+                    const key = String(m.id || m.at || '');
+                    const isNew = (key && !beforeIds.has(key)) || i >= beforeCount;
+                    if (isNew && typeof m.text === 'string' && m.text.trim()) {
+                      replyText = m.text.trim();
+                      break;
+                    }
+                  }
+                  if (replyText) break;
+                }
+              }
             } else {
               brainError = String(chatJson.error || `chat_http_${chatResp.status}`);
             }

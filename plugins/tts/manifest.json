@@ -8,7 +8,7 @@
   "stage": "now",
   "order": 12,
   "icon": "layers",
-  "description": "多后端语音合成（ZipVoice-Distill 0GB CPU / Genie-TTS / Qwen3-TTS / Breeze TTS 2）· 复用 refs.json 音色档案 · 试听与引擎热切",
+  "description": "多后端语音合成（Qwen3-TTS 1.7B/0.6B · Breeze TTS 2 · GPT-SoVITS v2Pro · OpenAI 兼容）· 复用 refs.json 音色档案 · 模型热切换",
   "upstream": {
     "name": "Breeze TTS 2",
     "repo": "https://github.com/breezeblue-ai/breeze-tts",

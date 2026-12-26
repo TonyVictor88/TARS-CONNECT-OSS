@@ -6,6 +6,8 @@ import type { ServiceTarget } from '../config.ts';
 import { probeService } from '../probe.ts';
 import type { ProbeResult, ProbeState } from '../probe.ts';
 import { collectPluginServiceDecls } from '../plugins/runtime.ts';
+import { getEngineSpec, loadPersistedTtsEngine } from '../core/tts-providers.ts';
+import path from 'node:path';
 
 export type ServiceStatus = {
   id: string;
@@ -84,13 +86,40 @@ export function collectDynamicPluginTargets(existingIds: Set<string>): ServiceTa
   return out;
 }
 
+function resolveTtsTargetOverride(base: ServiceTarget): ServiceTarget | null {
+  try {
+    const repoRoot = process.env.TARS_REPO_ROOT ? path.resolve(process.env.TARS_REPO_ROOT) : process.cwd();
+    const cfg = loadPersistedTtsEngine(path.join(repoRoot, 'user-data', 'tts-engine.json'));
+    if (!cfg || cfg.provider === 'breeze') return null;
+    if (cfg.provider === 'none') {
+      return { ...base, label: 'TTS（已禁用）', port: 0 };
+    }
+    const parsed = new URL(cfg.endpoint);
+    const num = Number(parsed.port);
+    if (!Number.isInteger(num) || num <= 0 || num > 65535) return null;
+    const spec = getEngineSpec(cfg.provider);
+    return {
+      ...base,
+      label: spec ? spec.name : cfg.provider,
+      host: parsed.hostname || base.host,
+      port: num,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 并发探测全部目标（核心 TARGETS + 已挂载插件自声明动态目标），组装响应。
  * 任何单个探测失败都不影响其它服务，也不让接口 500。
  */
 export async function handleStatus(): Promise<StatusPayload> {
-  const existingIds = new Set(TARGETS.map((t) => t.id));
-  const targets = [...TARGETS, ...collectDynamicPluginTargets(existingIds)];
+  const baseTargets = TARGETS.map((t) => {
+    if (t.id !== 'tts') return t;
+    return resolveTtsTargetOverride(t) ?? t;
+  }).filter((t) => !(t.id === 'tts' && t.port === 0));
+  const existingIds = new Set(baseTargets.map((t) => t.id));
+  const targets = [...baseTargets, ...collectDynamicPluginTargets(existingIds)];
   const results: ServiceStatus[] = new Array(targets.length);
   const notes: (string | null)[] = new Array(targets.length).fill(null);
 

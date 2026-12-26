@@ -135,7 +135,7 @@ function createTtsHeaderBar(ui, ctx, onProbe) {
 
   const dot = w214El(ui, 'span', 'tts-led-dot');
   dot.style.cssText = 'width:8px;height:8px;border-radius:50%;display:inline-block;flex:0 0 auto;background:var(--warn);';
-  const label = w214El(ui, 'span', 'tts-head-label', 'TTS :9881 · 探测中…');
+  const label = w214El(ui, 'span', 'tts-head-label', 'TTS · 探测中…');
   left.append(dot, label);
 
   const actions = w214El(ui, 'div', 'tts-head-actions');
@@ -185,9 +185,10 @@ function createTtsHeaderBar(ui, ctx, onProbe) {
 
   return {
     el: bar,
-    setStatus(ok, detail) {
+    setStatus(ok, detail, activePort) {
+      const tag = activePort ? `TTS :${activePort}` : 'TTS';
       setLedDot(dot, ok ? 'ok' : 'bad');
-      label.textContent = ok ? `TTS :9881 · 在线${detail ? ' (' + detail + ')' : ''}` : `TTS :9881 · 离线${detail ? ' (' + detail + ')' : ''}`;
+      label.textContent = ok ? `${tag} · 在线${detail ? ' (' + detail + ')' : ''}` : `${tag} · 离线${detail ? ' (' + detail + ')' : ''}`;
     },
   };
 }
@@ -750,23 +751,44 @@ export default {
     st.headerBar = createTtsHeaderBar(ui, ctx, () => { void probeHealth(ctx, st, true); });
     root.appendChild(st.headerBar.el);
 
-    /* --- 轻量化多后端引擎热切块（ZipVoice 0GB CPU / Genie-TTS / Qwen3-TTS / Breeze） --- */
-    const engineBlock = makeBlock(ui, '推理引擎（轻量热切换）', { sub: '复用同一套 refs.json 音色档案 · 落盘 user-data/tts-engine.json' });
-    const engRow = ui.el('div');
-    engRow.style.display = 'flex';
-    engRow.style.flexWrap = 'wrap';
-    engRow.style.gap = '8px';
-    engRow.style.alignItems = 'flex-end';
+    /* --- 引擎与模型热切块（Qwen3-TTS 1.7B/0.6B / Breeze TTS 2 / OpenAI 兼容） --- */
+    const engineBlock = makeBlock(ui, '引擎与模型', { sub: '复用 refs.json · 热切落盘 user-data/tts-engine.json' });
+    const engRowTop = ui.el('div');
+    engRowTop.style.display = 'flex';
+    engRowTop.style.flexWrap = 'wrap';
+    engRowTop.style.gap = '10px';
+    engRowTop.style.alignItems = 'flex-end';
 
-    const engSelect = skin(ui.el('select'), { height: '30px' });
-    engSelect.style.minWidth = '230px';
-    const engUrlInput = skin(ui.el('input'), { height: '30px' });
+    const engRowBot = ui.el('div');
+    engRowBot.style.display = 'flex';
+    engRowBot.style.flexWrap = 'wrap';
+    engRowBot.style.gap = '10px';
+    engRowBot.style.alignItems = 'flex-end';
+    engRowBot.style.marginTop = '8px';
+
+    const selectSingleLine = (el) => {
+      el.style.width = '100%';
+      el.style.boxSizing = 'border-box';
+      el.style.height = '32px';
+      el.style.lineHeight = '28px';
+      el.style.whiteSpace = 'nowrap';
+      el.style.overflow = 'hidden';
+      el.style.textOverflow = 'ellipsis';
+      el.style.paddingTop = '0';
+      el.style.paddingBottom = '0';
+      return el;
+    };
+
+    const engSelect = selectSingleLine(skin(ui.el('select'), { height: '32px' }));
+    const engModelSelect = selectSingleLine(skin(ui.el('select'), { height: '32px' }));
+    const engUrlInput = skin(ui.el('input'), { height: '32px' });
     engUrlInput.type = 'text';
-    engUrlInput.placeholder = 'http://127.0.0.1:9886';
+    engUrlInput.placeholder = 'http://127.0.0.1:9888';
     engUrlInput.style.width = '100%';
     engUrlInput.style.boxSizing = 'border-box';
+    engUrlInput.style.height = '32px';
 
-    const engSpecLine = ui.el('div', null, '正在加载多后端引擎目录…');
+    const engSpecLine = ui.el('div', null, '正在加载引擎与模型目录…');
     engSpecLine.style.fontSize = '11.5px';
     engSpecLine.style.fontFamily = MONO;
     engSpecLine.style.color = DIM;
@@ -786,11 +808,44 @@ export default {
     engStatusLine.style.color = LED;
 
     let engineCatalog = [];
+    let discoveredModels = [];
+    let liveActiveProvider = '';
+    let liveActiveModel = '';
+
+    function populateModelOptions(selectedProvider, preferredModel) {
+      const spec = engineCatalog.find((item) => item.id === selectedProvider);
+      const useDiscovered =
+        selectedProvider === liveActiveProvider &&
+        Array.isArray(discoveredModels) &&
+        discoveredModels.length > 0;
+      const options = useDiscovered
+        ? discoveredModels
+        : spec && Array.isArray(spec.models) && spec.models.length > 0
+          ? spec.models
+          : [{ id: (spec && spec.defaultModel) || selectedProvider, label: (spec && spec.defaultModel) || selectedProvider }];
+
+      while (engModelSelect.firstChild) engModelSelect.removeChild(engModelSelect.firstChild);
+      for (const m of options) {
+        const suffix = useDiscovered && m.active ? ' [已载入]' : '';
+        const text = `${m.label || m.id}${suffix}`;
+        const opt = ui.el('option', null, text);
+        opt.value = m.id;
+        opt.title = text;
+        engModelSelect.appendChild(opt);
+      }
+      if (preferredModel && options.some((m) => m.id === preferredModel)) {
+        engModelSelect.value = preferredModel;
+      } else if (options.length > 0) {
+        engModelSelect.value = options[0].id;
+      }
+      engModelSelect.disabled = selectedProvider === 'none' || options.length === 0;
+    }
 
     function renderEngineSpec(selectedId) {
       const spec = engineCatalog.find((item) => item.id === selectedId);
       if (!spec) return;
-      engSpecLine.textContent = `${spec.vramHint} · ${spec.latencyHint} — ${spec.summary}`;
+      const modelHint = liveActiveModel && selectedId === liveActiveProvider ? `当前运行模型：${liveActiveModel} · ` : '';
+      engSpecLine.textContent = `${modelHint}${spec.vramHint} · ${spec.latencyHint} — ${spec.summary}`;
       if (spec.repo && /^https:\/\//.test(spec.repo)) {
         engLink.href = spec.repo;
         engLink.textContent = `上游项目（${spec.license}）→`;
@@ -803,41 +858,63 @@ export default {
     engSelect.addEventListener('change', () => {
       const spec = engineCatalog.find((item) => item.id === engSelect.value);
       if (spec && spec.defaultEndpoint) engUrlInput.value = spec.defaultEndpoint;
+      populateModelOptions(engSelect.value, spec ? spec.defaultModel : '');
       renderEngineSpec(engSelect.value);
     });
 
-    const engSaveBtn = pseudoButton(ui, '切换并保存引擎', 'opt-btn is-primary', () => {
-      engStatusLine.textContent = '正在热切换推理引擎…';
+    const engSaveBtn = pseudoButton(ui, '切换并保存', 'opt-btn is-primary', () => {
+      const targetProvider = engSelect.value;
+      const targetModel = engModelSelect.value || '';
+      engStatusLine.textContent = `正在切换至 ${targetProvider}${targetModel ? ' / ' + targetModel : ''}…`;
       void postWithWriteGate(ctx, {
         pluginId: PLUGIN_ID,
         family: 'tts',
         action: 'engine',
         url: '/api/tts/engine',
-        body: { provider: engSelect.value, endpoint: engUrlInput.value.trim() },
+        body: { provider: targetProvider, model: targetModel, endpoint: engUrlInput.value.trim() },
         buttonEl: engSaveBtn,
         lockKey: 'tts:engine-switch',
-        timeoutMs: 10_000,
+        timeoutMs: 95_000,
       }).then((res) => {
         if (!res.ok) {
           engStatusLine.textContent = '切换失败：' + humanize(res.error || 'unknown_error');
           return;
         }
-        const h = res.data && res.data.health;
-        engStatusLine.textContent = h && h.ready
-          ? `已切换至 ${engSelect.value}（在线 · ${h.detail || 'ok'}）`
-          : `已切换并保存 ${engSelect.value}（当前端点未启动：${(h && h.detail) || 'offline'}）`;
+        const d = res.data || {};
+        const h = d.health;
+        liveActiveProvider = (d.active && d.active.provider) || targetProvider;
+        liveActiveModel = d.activeModel || (d.active && d.active.model) || targetModel;
+        if (Array.isArray(d.discoveredModels)) discoveredModels = d.discoveredModels;
+        populateModelOptions(liveActiveProvider, liveActiveModel);
+        renderEngineSpec(liveActiveProvider);
+        if (d.switchError) {
+          engStatusLine.textContent = `已保存配置，但模型热切失败：${d.switchError}`;
+        } else if (d.switched) {
+          engStatusLine.textContent = `已热切模型为 ${liveActiveModel}（${d.switchMs || 0} ms · 在线）`;
+        } else if (h && h.ready) {
+          engStatusLine.textContent = `已切换至 ${liveActiveProvider} / ${liveActiveModel}（在线 · ${h.detail || 'ok'}）`;
+        } else {
+          engStatusLine.textContent = `已切换并保存 ${liveActiveProvider} / ${liveActiveModel}（当前端点未启动：${(h && h.detail) || 'offline'}）`;
+        }
         void probeHealth(ctx, st, true);
       });
     });
 
+    const engField = field(ui, '推理引擎', engSelect);
+    engField.style.flex = '1 1 260px';
+    engField.style.minWidth = '220px';
+    const engModelField = field(ui, '模型', engModelSelect);
+    engModelField.style.flex = '1 1 280px';
+    engModelField.style.minWidth = '220px';
+    engRowTop.append(engField, engModelField);
+
     const engUrlField = field(ui, '本机回环端点', engUrlInput);
-    engUrlField.style.flex = '1 1 220px';
-    engUrlField.style.minWidth = '210px';
-    engRow.append(
-      field(ui, '推理引擎', engSelect),
-      engUrlField,
-      engSaveBtn,
-    );
+    engUrlField.style.flex = '1 1 260px';
+    engUrlField.style.minWidth = '200px';
+    engSaveBtn.style.height = '32px';
+    engSaveBtn.style.flex = '0 0 auto';
+    engRowBot.append(engUrlField, engSaveBtn);
+
     const engMetaRow = ui.el('div');
     engMetaRow.style.display = 'flex';
     engMetaRow.style.alignItems = 'center';
@@ -845,22 +922,26 @@ export default {
     engMetaRow.style.gap = '10px';
     engMetaRow.style.flexWrap = 'wrap';
     engMetaRow.append(engLink, engStatusLine);
-    engineBlock.body.append(engRow, engSpecLine, engMetaRow);
+    engineBlock.body.append(engRowTop, engRowBot, engSpecLine, engMetaRow);
     root.appendChild(engineBlock.block);
 
     void ctx.api.get('/api/tts/engines').then((res) => {
       if (!res || res.ok === false || !Array.isArray(res.catalog)) return;
       engineCatalog = res.catalog;
+      discoveredModels = Array.isArray(res.discoveredModels) ? res.discoveredModels : [];
+      liveActiveProvider = (res.active && res.active.provider) || '';
+      liveActiveModel = res.activeModel || (res.active && res.active.model) || '';
       while (engSelect.firstChild) engSelect.removeChild(engSelect.firstChild);
       for (const spec of engineCatalog) {
         const opt = ui.el('option', null, `${spec.name}`);
         opt.value = spec.id;
         engSelect.appendChild(opt);
       }
-      if (res.active && res.active.provider) {
-        engSelect.value = res.active.provider;
-        engUrlInput.value = res.active.endpoint || '';
-        renderEngineSpec(res.active.provider);
+      if (liveActiveProvider) {
+        engSelect.value = liveActiveProvider;
+        engUrlInput.value = (res.active && res.active.endpoint) || '';
+        populateModelOptions(liveActiveProvider, liveActiveModel);
+        renderEngineSpec(liveActiveProvider);
       }
     }).catch((err) => {
       engSpecLine.textContent = '引擎目录暂不可用：' + String((err && err.message) || 'offline');
@@ -1210,7 +1291,7 @@ async function probeHealth(ctx, st, force) {
   st.svcSnapshot = { running, ready, ownership, pid, port, endpoint };
   applyServiceButtons(st);
 
-  if (st.headerBar) st.headerBar.setStatus(ready, detail || undefined);
+  if (st.headerBar) st.headerBar.setStatus(ready, detail || undefined, port);
 }
 
 /** 从 http://127.0.0.1:9881 这类端点提取端口；解析不出返回 null。 */

@@ -157,6 +157,21 @@
       "method": "POST",
       "path": "/api/see/hud/audio",
       "readOnly": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/see/hud/overlay/status",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/hud/overlay/open",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/hud/overlay/close",
+      "readOnly": false
     }
   ],
   "actions": [
@@ -301,6 +316,28 @@
       "path": "/api/see/hud/utterance",
       "method": "POST",
       "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "hud-overlay-open",
+      "family": "see",
+      "label": "打开桌面浮窗",
+      "path": "/api/see/hud/overlay/open",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "hud-overlay-close",
+      "family": "see",
+      "label": "关闭桌面浮窗",
+      "path": "/api/see/hud/overlay/close",
+      "method": "POST",
+      "style": "warn",
       "enableWhen": "always",
       "multi": "single",
       "body": {}

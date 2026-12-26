@@ -86,43 +86,55 @@ test('live-hud bus hard-blocks reticle in companion mode and supports barge-in i
   unsub();
 });
 
-test('live-hud upstream ecosystem includes sherpa-onnx, SenseVoice, ZipVoice, Genie-TTS, Qwen3-TTS', () => {
+test('live-hud upstream ecosystem includes overlay, ASR, and usable TTS projects', () => {
   const ids = new Set(UPSTREAM_ECOSYSTEM.map((p) => p.id));
-  for (const required of ['sherpa-onnx', 'sensevoice', 'whisper-cpp', 'zipvoice', 'genie-tts', 'qwen3-tts', 'dsh-orb']) {
+  for (const required of ['sherpa-onnx', 'sensevoice', 'whisper-cpp', 'qwen3-tts', 'gpt-sovits', 'dsh-orb', 'open-skydive', 'freefall', 'icode-dive', 'airi', 'open-llm-vtuber', 'groundear']) {
     assert.ok(ids.has(required), `missing ecosystem ref: ${required}`);
   }
+  assert.equal(ids.has('zipvoice'), false, 'retired zipvoice must be removed');
+  assert.equal(ids.has('genie-tts'), false, 'retired genie-tts must be removed');
   for (const item of UPSTREAM_ECOSYSTEM) {
     assert.match(item.repo, /^https:\/\/github\.com\//);
   }
 });
 
-test('tts-providers validates lightweight engines, loopback endpoints, and atomic persistence', () => {
+test('tts-providers validates usable engines, model switching, loopback endpoints, and atomic persistence', () => {
   const ids = new Set(TTS_ENGINE_CATALOG.map((e) => e.id));
-  for (const id of ['zipvoice', 'genie-tts', 'qwen3-tts', 'breeze', 'openai-compat', 'none']) {
-    assert.ok(ids.has(id), `missing TTS engine spec: ${id}`);
+  assert.deepEqual([...ids], ['qwen3-tts', 'breeze', 'gpt-sovits', 'openai-compat', 'none']);
+
+  const base = defaultEngineConfig('qwen3-tts');
+  assert.equal(base.provider, 'qwen3-tts');
+  assert.equal(base.model, 'qwen3-tts-1.7b-base');
+
+  const toLite = sanitizeTtsEngineConfig({ provider: 'qwen3-tts', model: 'qwen3-tts-0.6b-base' }, base);
+  assert.equal(toLite.ok, true);
+  if (toLite.ok) {
+    assert.equal(toLite.config.provider, 'qwen3-tts');
+    assert.equal(toLite.config.endpoint, 'http://127.0.0.1:9888');
+    assert.equal(toLite.config.model, 'qwen3-tts-0.6b-base');
   }
 
-  const base = defaultEngineConfig('breeze');
-  const toZip = sanitizeTtsEngineConfig({ provider: 'zipvoice' }, base);
-  assert.equal(toZip.ok, true);
-  if (toZip.ok) {
-    assert.equal(toZip.config.provider, 'zipvoice');
-    assert.equal(toZip.config.endpoint, 'http://127.0.0.1:9886');
-    assert.equal(toZip.config.numSteps, 4);
-  }
+  const badModel = sanitizeTtsEngineConfig({ provider: 'qwen3-tts', model: '../evil' }, base);
+  assert.equal(badModel.ok, false);
+  assert.equal(badModel.field, 'model');
 
-  const badExternal = sanitizeTtsEngineConfig({ provider: 'zipvoice', endpoint: 'https://evil.example.com:9886' }, base);
+  const badRemoved = sanitizeTtsEngineConfig({ provider: 'zipvoice' }, base);
+  assert.equal(badRemoved.ok, false);
+  assert.equal(badRemoved.field, 'provider');
+
+  const badExternal = sanitizeTtsEngineConfig({ provider: 'qwen3-tts', endpoint: 'https://evil.example.com:9888' }, base);
   assert.equal(badExternal.ok, false);
   assert.equal(badExternal.field, 'endpoint');
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-tts-eng-'));
   try {
     const file = path.join(tmpDir, 'tts-engine.json');
-    assert.equal(toZip.ok && savePersistedTtsEngineAtomic(file, toZip.config), true);
+    assert.equal(toLite.ok && savePersistedTtsEngineAtomic(file, toLite.config), true);
     const loaded = loadPersistedTtsEngine(file);
     assert.ok(loaded);
-    assert.equal(loaded.provider, 'zipvoice');
-    assert.equal(loaded.endpoint, 'http://127.0.0.1:9886');
+    assert.equal(loaded.provider, 'qwen3-tts');
+    assert.equal(loaded.model, 'qwen3-tts-0.6b-base');
+    assert.equal(loaded.endpoint, 'http://127.0.0.1:9888');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -154,9 +166,14 @@ test('live-hud is merged into plugins/see v2.0.0 (no duplicate plugin) and plugi
     'POST /api/see/hud/reticle',
     'POST /api/see/hud/utterance',
     'POST /api/see/hud/audio',
+    'GET /api/see/hud/overlay/status',
+    'POST /api/see/hud/overlay/open',
+    'POST /api/see/hud/overlay/close',
   ]) {
     assert.ok(seePaths.has(ep), `see manifest missing merged HUD route: ${ep}`);
   }
+  assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'live-hud-overlay.ps1')), true);
+  assert.equal(fs.existsSync(path.join(ROOT, 'server', 'data', 'local', 'live-hud-ops.ts')), true);
 
   const tts = byId.get('tts');
   assert.ok(tts, 'tts plugin must load');
@@ -171,5 +188,7 @@ test('live-hud is merged into plugins/see v2.0.0 (no duplicate plugin) and plugi
 
   const packSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'pack-release.mjs'), 'utf8');
   assert.doesNotMatch(packSrc, /'live-hud'/);
-  assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'zipvoice-server.py')), true);
+  assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'qwen3-tts-server.py')), true);
+  assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'gpt-sovits-server.py')), true);
+  assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'zipvoice-server.py')), false);
 });

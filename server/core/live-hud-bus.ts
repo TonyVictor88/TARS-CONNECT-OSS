@@ -21,10 +21,9 @@ export type LiveHudAsrBackend =
   | 'custom-http';
 export type LiveHudTtsBackend =
   | 'auto-tars-tts'
-  | 'zipvoice-sherpa'
-  | 'genie-tts'
   | 'qwen3-tts'
   | 'breeze'
+  | 'gpt-sovits'
   | 'browser-speech';
 
 export interface LiveHudConfig {
@@ -33,7 +32,11 @@ export interface LiveHudConfig {
   readonly asrEndpoint: string;
   readonly ttsBackend: LiveHudTtsBackend;
   readonly ttsEndpoint: string;
+  readonly ttsVoice: string;
   readonly companionLockNoInput: boolean;
+  readonly clickThrough: boolean;
+  readonly autoMirrorWatch: boolean;
+  readonly overlayAudioEnabled: boolean;
   readonly bargeInMs: number;
   readonly opacity: number;
   readonly showSpeakerLabel: boolean;
@@ -86,7 +89,7 @@ export const UPSTREAM_ECOSYSTEM: readonly UpstreamProjectRef[] = [
     license: 'Apache-2.0',
     vramHint: '0 GB GPU（纯 CPU ONNX）',
     latencyHint: '~70ms 端侧识别 / 极速离线',
-    role: '统一 CPU 语音运行时：一套 ONNX Runtime 同时承载 SenseVoice 语音识别与 ZipVoice 语音合成',
+    role: '统一 CPU 语音运行时：本地 ONNX Runtime 承载 SenseVoice / VAD 离线语音识别',
     defaultEndpoint: 'http://127.0.0.1:6006',
     applyKind: 'asr',
     applyBackend: 'sherpa-onnx-sensevoice',
@@ -118,43 +121,82 @@ export const UPSTREAM_ECOSYSTEM: readonly UpstreamProjectRef[] = [
     applyBackend: 'whisper-cpp',
   },
   {
-    id: 'zipvoice',
-    category: 'tts',
-    name: 'k2-fsa / ZipVoice-Distill',
-    repo: 'https://github.com/k2-fsa/ZipVoice',
-    license: 'Apache-2.0',
-    vramHint: '0 GB GPU（CPU ONNX）或 <1 GB GPU',
-    latencyHint: '123M 4 步流蒸馏，较 F5-TTS 快 23–32×',
-    role: '零训练保音色首选：直接复用 refs.json 4–7 秒参考音做中英零样本克隆，不抢本地大模型显存',
-    defaultEndpoint: 'http://127.0.0.1:9886',
-    applyKind: 'tts',
-    applyBackend: 'zipvoice-sherpa',
-  },
-  {
-    id: 'genie-tts',
-    category: 'tts',
-    name: 'High-Logic / Genie-TTS',
-    repo: 'https://github.com/High-Logic/Genie-TTS',
-    license: 'MIT',
-    vramHint: '0 GB GPU（CPU ONNX）',
-    latencyHint: '首包 ~0.3–0.6s，自带 FastAPI',
-    role: '固定角色音色上限：把 GPT-SoVITS v2Pro 微调权重导出为纯 CPU ONNX 常驻服务',
-    defaultEndpoint: 'http://127.0.0.1:9887',
-    applyKind: 'tts',
-    applyBackend: 'genie-tts',
-  },
-  {
     id: 'qwen3-tts',
     category: 'tts',
-    name: 'Qwen3-TTS-0.6B + faster-qwen3-tts',
+    name: 'Qwen3-TTS 1.7B/0.6B + faster-qwen3-tts',
     repo: 'https://github.com/andimarafioti/faster-qwen3-tts',
     license: 'Apache-2.0',
-    vramHint: '~2.7–4 GB GPU',
-    latencyHint: 'CUDA Graphs 真流式 TTFA <200ms',
-    role: '富裕显存下的实时双向流式上限，3 秒参考音零样本克隆',
+    vramHint: '~4.5 GB (1.7B) / ~2.1 GB (0.6B)',
+    latencyHint: 'CUDA Graphs + SDPA 1.3–2.3s/句',
+    role: '首选高自然度实时方案：3 秒零样本克隆、多音字与中英混读准确咬字',
     defaultEndpoint: 'http://127.0.0.1:9888',
     applyKind: 'tts',
     applyBackend: 'qwen3-tts',
+  },
+  {
+    id: 'gpt-sovits',
+    category: 'tts',
+    name: 'RVC-Boss / GPT-SoVITS v2Pro',
+    repo: 'https://github.com/RVC-Boss/GPT-SoVITS',
+    license: 'MIT',
+    vramHint: '~2.0 GB GPU',
+    latencyHint: '1.5–2.7s/句',
+    role: '复用本地微调权重，支持页面内自动扫描并热切权重',
+    defaultEndpoint: 'http://127.0.0.1:9880',
+    applyKind: 'tts',
+    applyBackend: 'gpt-sovits',
+  },
+  {
+    id: 'freefall',
+    category: 'overlay',
+    name: 'walidboulanouar / freefall',
+    repo: 'https://github.com/walidboulanouar/freefall',
+    license: 'MIT',
+    vramHint: '0 GB GPU',
+    latencyHint: '透明可折叠 HUD + 穿透标注层',
+    role: 'Skydive 风格透明可折叠控制栏与点击穿透标注浮层参考实现',
+    defaultEndpoint: null,
+    applyKind: null,
+    applyBackend: null,
+  },
+  {
+    id: 'icode-dive',
+    category: 'overlay',
+    name: 'icodehq / icode-dive',
+    repo: 'https://github.com/icodehq/icode-dive',
+    license: 'MIT',
+    vramHint: '0 GB GPU',
+    latencyHint: '逐屏穿透操作涟漪与准星轨迹',
+    role: '多屏点击穿透操作涟漪、拖拽路径与输入 HUD 参考架构',
+    defaultEndpoint: null,
+    applyKind: null,
+    applyBackend: null,
+  },
+  {
+    id: 'airi',
+    category: 'overlay',
+    name: 'moeru-ai / airi',
+    repo: 'https://github.com/moeru-ai/airi',
+    license: 'MIT',
+    vramHint: '视模型而定',
+    latencyHint: '自托管桌面虚拟伴侣与实时语音框架',
+    role: '桌面虚拟角色陪伴、实时语音对话与游戏陪玩开源生态参考',
+    defaultEndpoint: null,
+    applyKind: null,
+    applyBackend: null,
+  },
+  {
+    id: 'open-llm-vtuber',
+    category: 'overlay',
+    name: 'Open-LLM-VTuber / Open-LLM-VTuber',
+    repo: 'https://github.com/Open-LLM-VTuber/Open-LLM-VTuber',
+    license: 'MIT',
+    vramHint: '视模型而定',
+    latencyHint: '桌面透明悬浮宠物模式与全双工语音对话',
+    role: '透明桌面悬浮伴侣模式与可打断全双工语音交互参考',
+    defaultEndpoint: null,
+    applyKind: null,
+    applyBackend: null,
   },
   {
     id: 'dsh-orb',
@@ -206,10 +248,9 @@ const VALID_ASR = new Set<LiveHudAsrBackend>([
 ]);
 const VALID_TTS = new Set<LiveHudTtsBackend>([
   'auto-tars-tts',
-  'zipvoice-sherpa',
-  'genie-tts',
   'qwen3-tts',
   'breeze',
+  'gpt-sovits',
   'browser-speech',
 ]);
 const VALID_RETICLE = new Set<ReticleKind>(['click', 'double_click', 'arc_drag', 'type', 'scroll']);
@@ -219,8 +260,12 @@ export const DEFAULT_LIVE_HUD_CONFIG: LiveHudConfig = {
   asrBackend: 'sherpa-onnx-sensevoice',
   asrEndpoint: 'http://127.0.0.1:6006',
   ttsBackend: 'auto-tars-tts',
-  ttsEndpoint: 'http://127.0.0.1:9886',
+  ttsEndpoint: 'http://127.0.0.1:9888',
+  ttsVoice: 'daily_bright',
   companionLockNoInput: true,
+  clickThrough: false,
+  autoMirrorWatch: true,
+  overlayAudioEnabled: true,
   bargeInMs: 600,
   opacity: 0.88,
   showSpeakerLabel: true,
@@ -294,8 +339,23 @@ export function sanitizeLiveHudConfig(
     ttsEndpoint = checked.value;
   }
 
+  let ttsVoice = base.ttsVoice;
+  if ('ttsVoice' in input && input.ttsVoice !== undefined) {
+    const v = String(input.ttsVoice).trim().slice(0, 64);
+    if (v && !/^[a-zA-Z0-9._-]+$/.test(v)) {
+      return { ok: false, error: 'invalid_tts_voice', field: 'ttsVoice' };
+    }
+    ttsVoice = v || base.ttsVoice;
+  }
+
   const companionLockNoInput =
     typeof input.companionLockNoInput === 'boolean' ? input.companionLockNoInput : base.companionLockNoInput;
+  const clickThrough =
+    typeof input.clickThrough === 'boolean' ? input.clickThrough : base.clickThrough;
+  const autoMirrorWatch =
+    typeof input.autoMirrorWatch === 'boolean' ? input.autoMirrorWatch : base.autoMirrorWatch;
+  const overlayAudioEnabled =
+    typeof input.overlayAudioEnabled === 'boolean' ? input.overlayAudioEnabled : base.overlayAudioEnabled;
   const showSpeakerLabel =
     typeof input.showSpeakerLabel === 'boolean' ? input.showSpeakerLabel : base.showSpeakerLabel;
   const autoSpeakReplies =
@@ -323,7 +383,11 @@ export function sanitizeLiveHudConfig(
       asrEndpoint,
       ttsBackend,
       ttsEndpoint,
+      ttsVoice,
       companionLockNoInput,
+      clickThrough,
+      autoMirrorWatch,
+      overlayAudioEnabled,
       bargeInMs,
       opacity,
       showSpeakerLabel,

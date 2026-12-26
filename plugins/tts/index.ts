@@ -35,8 +35,57 @@ import {
   type TtsEngineId,
 } from '../../server/core/tts-providers.ts';
 
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const ENGINE_CFG_FILE = path.join(REPO_ROOT, 'user-data', 'tts-engine.json');
+
+function resolveDeclaredTtsService() {
+  const cfg = loadPersistedTtsEngine(ENGINE_CFG_FILE);
+  if (!cfg || cfg.provider === 'breeze') {
+    return {
+      label: 'Breeze TTS 2',
+      sub: 'Breeze TTS 2 · LoRA r4-500',
+      ports: [9881] as readonly number[],
+      locatePorts: [9881] as readonly number[],
+      cmdlineKeywords: ['breeze_infer.api'] as readonly string[],
+    };
+  }
+  if (cfg.provider === 'none') {
+    return {
+      label: 'TTS（已禁用）',
+      sub: '离线占位 · 未启用推理',
+      ports: [] as readonly number[],
+      locatePorts: [] as readonly number[],
+      cmdlineKeywords: [] as readonly string[],
+    };
+  }
+  let activePort = 9881;
+  try {
+    const parsed = new URL(cfg.endpoint);
+    const num = Number(parsed.port);
+    if (Number.isInteger(num) && num > 0 && num <= 65535) activePort = num;
+  } catch {
+    activePort = 9881;
+  }
+  const spec = getEngineSpec(cfg.provider);
+  const kw =
+    cfg.provider === 'qwen3-tts'
+      ? ['qwen3-tts-server.py']
+      : cfg.provider === 'gpt-sovits'
+        ? ['gpt-sovits-server.py']
+        : [cfg.provider];
+  return {
+    label: spec ? spec.name : cfg.provider,
+    sub: `${spec ? spec.name : cfg.provider} · :${activePort}`,
+    ports: [activePort] as readonly number[],
+    locatePorts: [activePort] as readonly number[],
+    cmdlineKeywords: kw as readonly string[],
+  };
+}
+
+const DECLARED_TTS_SERVICE = resolveDeclaredTtsService();
+
 export const pageMeta = {
-  sub: 'Breeze TTS 2 · LoRA r4-500',
+  sub: DECLARED_TTS_SERVICE.sub,
   icon: 'layers',
   stage: 'now',
   featureIds: [],
@@ -44,16 +93,15 @@ export const pageMeta = {
 
 /**
  * 本插件的受控服务声明（总控页由 /api/system/services 动态汇总，不再在 system-ops.ts 写死 tts 行）。
- * 生命周期走本插件自己的 /api/tts/start|stop|restart + server/data/local/tts-ops.ts；
- * customLifecycle=true 让 service-ops 不生成 spawn 规格，也不进入「全部启动 / 全部重启」批量。
+ * 根据 user-data/tts-engine.json 动态反映当前启用引擎与端口，避免切换引擎后侧边栏仍误报旧端口 :9881。
  */
 export const service = {
-  label: 'Breeze TTS 2',
+  label: DECLARED_TTS_SERVICE.label,
   root: 'tts',
   entry: 'tts-ops.ts',
-  ports: [9881],
-  locatePorts: [9881],
-  cmdlineKeywords: ['breeze_infer.api'],
+  ports: DECLARED_TTS_SERVICE.ports,
+  locatePorts: DECLARED_TTS_SERVICE.locatePorts,
+  cmdlineKeywords: DECLARED_TTS_SERVICE.cmdlineKeywords,
   mode: 'ondemand',
   includeInBatch: false,
   tokenAction: 'tts',
@@ -86,7 +134,6 @@ const MAX_BODY_BYTES = 32 * 1024;
 const FILE_ID_RE = /^tts-\d{8}-\d{6}-[0-9a-f]{4}$/;
 
 /** 参考音档案与情绪映射的默认位置：支持 env 覆盖，缺省基于 repo root 的同级 voice-lab 解析（无盘符硬编码）。 */
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const VOICE_LAB_ROOT = (process.env.TARS_VOICE_LAB_DIR ?? '').trim() || path.resolve(REPO_ROOT, '..', 'voice-lab');
 const DEFAULT_REFS_PATH =
   (process.env.TARS_TTS_REFS_PATH ?? '').trim() ||
@@ -379,79 +426,66 @@ async function probeLightweightHealth(endpoint: string, fallbackPath?: string): 
   return { ready: false, detail: 'unreachable' };
 }
 
-/** ZipVoice-Distill (sherpa-onnx) provider：0GB CPU / <1GB GPU，复用 refs.json 零样本克隆。 */
-function makeZipVoiceProvider(endpoint: string, numSteps: number): Provider {
-  return {
-    id: 'zipvoice',
-    endpoint,
-    health: () => probeLightweightHealth(endpoint),
-    async synth(input: SynthInput): Promise<SynthOutput> {
-      const refBuf = readFileSync(input.refPath);
-      const form = new FormData();
-      form.set('text', input.text);
-      form.set('ref_text', input.refText || '');
-      form.set('speed', String(input.speed ?? 1.0));
-      form.set('num_steps', String(numSteps || 4));
-      form.append(
-        'ref_audio',
-        new Blob([new Uint8Array(refBuf)], { type: 'audio/wav' }),
-        path.basename(input.refPath),
-      );
-      let resp: Response;
-      try {
-        resp = await fetchWithTimeout(endpoint + '/v1/audio/speech', { method: 'POST', body: form }, 90_000);
-      } catch (err) {
-        const e = err as { name?: string; message?: string };
-        throw new EngineError(e?.name === 'AbortError' ? 'engine_timeout' : 'engine_error', String(e?.message || err));
-      }
-      if (!resp.ok) {
-        const rawText = (await resp.text().catch(() => '')).slice(0, 300).replace(/\s+/g, ' ');
-        throw new EngineError(resp.status >= 500 ? 'engine_error' : 'engine_rejected', `engine_http_${resp.status}${rawText ? ': ' + rawText : ''}`);
-      }
-      return decodeAudioPayload(Buffer.from(await resp.arrayBuffer()), optStr(resp.headers.get('x-sample-rate')));
-    },
-  };
+/** 探活并拉取引擎支持热切的模型列表（支持 /models 的服务端如 faster-qwen3-tts）。 */
+type DiscoveredModel = { id: string; label: string; sizeMb?: number; active?: boolean };
+
+async function fetchRemoteModels(endpoint: string): Promise<{ active: string | null; models: DiscoveredModel[] }> {
+  if (!endpoint || endpoint === '-') return { active: null, models: [] };
+  try {
+    const r = await fetchWithTimeout(endpoint + '/models', { method: 'GET' }, HEALTH_TIMEOUT_MS);
+    if (!r.ok) return { active: null, models: [] };
+    const j = (await r.json().catch(() => ({}))) as { active?: string; models?: unknown[] };
+    const list = Array.isArray(j.models)
+      ? j.models
+          .map((item): DiscoveredModel | null => {
+            if (!item || typeof item !== 'object') return null;
+            const rec = item as Record<string, unknown>;
+            const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+            if (!id) return null;
+            const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : id;
+            const sizeMb = typeof rec.sizeMb === 'number' && Number.isFinite(rec.sizeMb) ? rec.sizeMb : undefined;
+            const active = rec.active === true;
+            return { id, label, sizeMb, active };
+          })
+          .filter((x): x is DiscoveredModel => x !== null)
+      : [];
+    return { active: typeof j.active === 'string' ? j.active : null, models: list };
+  } catch {
+    return { active: null, models: [] };
+  }
 }
 
-/** Genie-TTS (GPT-SoVITS ONNX CPU) provider：JSON /tts，复用参考音路径与文本。 */
-function makeGenieTtsProvider(endpoint: string): Provider {
-  return {
-    id: 'genie-tts',
-    endpoint,
-    health: () => probeLightweightHealth(endpoint, '/'),
-    async synth(input: SynthInput): Promise<SynthOutput> {
-      let resp: Response;
-      try {
-        resp = await fetchWithTimeout(
-          endpoint + '/tts',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              text: input.text,
-              ref_audio_path: input.refPath,
-              prompt_text: input.refText || '',
-              ref_text: input.refText || '',
-              speed: input.speed ?? 1.0,
-              character_name: input.voiceId || DEFAULT_VOICE,
-            }),
-          },
-          90_000,
-        );
-      } catch (err) {
-        const e = err as { name?: string; message?: string };
-        throw new EngineError(e?.name === 'AbortError' ? 'engine_timeout' : 'engine_error', String(e?.message || err));
-      }
-      if (!resp.ok) {
-        const rawText = (await resp.text().catch(() => '')).slice(0, 300).replace(/\s+/g, ' ');
-        throw new EngineError(resp.status >= 500 ? 'engine_error' : 'engine_rejected', `engine_http_${resp.status}${rawText ? ': ' + rawText : ''}`);
-      }
-      return decodeAudioPayload(Buffer.from(await resp.arrayBuffer()), optStr(resp.headers.get('x-sample-rate')), 32000);
-    },
-  };
+async function switchRemoteModel(
+  endpoint: string,
+  model: string,
+): Promise<{ ok: boolean; switched: boolean; active?: string; loadMs?: number; error?: string }> {
+  try {
+    const r = await fetchWithTimeout(
+      endpoint + '/v1/models/switch',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model }),
+      },
+      90_000,
+    );
+    const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!r.ok) {
+      return { ok: false, switched: false, error: String(j.detail || j.error || `http_${r.status}`) };
+    }
+    return {
+      ok: true,
+      switched: j.switched === true,
+      active: typeof j.active === 'string' ? j.active : model,
+      loadMs: typeof j.loadMs === 'number' ? j.loadMs : undefined,
+    };
+  } catch (err) {
+    const e = err as { name?: string; message?: string };
+    return { ok: false, switched: false, error: e?.name === 'AbortError' ? 'switch_timeout' : String(e?.message || err) };
+  }
 }
 
-/** Qwen3-TTS-0.6B (faster-qwen3-tts) provider：multipart /v1/audio/speech。 */
+/** Qwen3-TTS 1.7B/0.6B (faster-qwen3-tts) provider：multipart /v1/audio/speech。 */
 function makeQwen3TtsProvider(endpoint: string): Provider {
   return {
     id: 'qwen3-tts',
@@ -522,16 +556,47 @@ function makeOpenAiCompatProvider(endpoint: string, model: string): Provider {
   };
 }
 
+/** GPT-SoVITS v2Pro provider：multipart /v1/audio/speech（配合 scripts/gpt-sovits-server.py，支持权重热切）。 */
+function makeGptSovitsProvider(endpoint: string): Provider {
+  return {
+    id: 'gpt-sovits',
+    endpoint,
+    health: () => probeLightweightHealth(endpoint, '/'),
+    async synth(input: SynthInput): Promise<SynthOutput> {
+      const refBuf = readFileSync(input.refPath);
+      const form = new FormData();
+      form.set('text', input.text);
+      form.set('ref_text', input.refText || '');
+      form.set('speed', String(input.speed ?? 1.0));
+      form.append(
+        'ref_audio',
+        new Blob([new Uint8Array(refBuf)], { type: 'audio/wav' }),
+        path.basename(input.refPath),
+      );
+      let resp: Response;
+      try {
+        resp = await fetchWithTimeout(endpoint + '/v1/audio/speech', { method: 'POST', body: form }, 90_000);
+      } catch (err) {
+        const e = err as { name?: string; message?: string };
+        throw new EngineError(e?.name === 'AbortError' ? 'engine_timeout' : 'engine_error', String(e?.message || err));
+      }
+      if (!resp.ok) {
+        const rawText = (await resp.text().catch(() => '')).slice(0, 300).replace(/\s+/g, ' ');
+        throw new EngineError(resp.status >= 500 ? 'engine_error' : 'engine_rejected', `engine_http_${resp.status}${rawText ? ': ' + rawText : ''}`);
+      }
+      return decodeAudioPayload(Buffer.from(await resp.arrayBuffer()), optStr(resp.headers.get('x-sample-rate')), 32000);
+    },
+  };
+}
+
 function buildProviderFromConfig(cfg: PersistedTtsEngineConfig): Provider {
   switch (cfg.provider) {
     case 'none':
       return makeNoneProvider();
-    case 'zipvoice':
-      return makeZipVoiceProvider(cfg.endpoint, cfg.numSteps);
-    case 'genie-tts':
-      return makeGenieTtsProvider(cfg.endpoint);
     case 'qwen3-tts':
       return makeQwen3TtsProvider(cfg.endpoint);
+    case 'gpt-sovits':
+      return makeGptSovitsProvider(cfg.endpoint);
     case 'openai-compat':
       return makeOpenAiCompatProvider(cfg.endpoint, cfg.model);
     case 'breeze':
@@ -886,13 +951,7 @@ export default {
       ...baseEngineCfg,
       endpoint: envEndpoint || baseEngineCfg.endpoint,
     };
-    let provider: Provider =
-      !persistedEngineCfg && envProviderRaw === 'gpt-sovits'
-        ? makePlaceholderProvider(
-            'gpt-sovits',
-            (process.env.TARS_TTS_SOVITS_ENDPOINT || 'http://127.0.0.1:9881').replace(/\/+$/, ''),
-          )
-        : buildProviderFromConfig(activeEngineCfg);
+    let provider: Provider = buildProviderFromConfig(activeEngineCfg);
 
     try {
       mkdirSync(outDir, { recursive: true });
@@ -918,16 +977,25 @@ export default {
       'GET',
       '/api/tts/engines',
       async (_req: IncomingMessage, res: ServerResponse) => {
-        const h = await provider.health();
+        const supportsRemoteModels =
+          activeEngineCfg.provider === 'qwen3-tts' || activeEngineCfg.provider === 'gpt-sovits';
+        const [h, remote] = await Promise.all([
+          provider.health(),
+          supportsRemoteModels
+            ? fetchRemoteModels(activeEngineCfg.endpoint)
+            : Promise.resolve({ active: null, models: [] as DiscoveredModel[] }),
+        ]);
         ctx.json(res, 200, {
           ok: true,
           active: activeEngineCfg,
+          activeModel: remote.active || activeEngineCfg.model,
+          discoveredModels: remote.models,
           health: h,
           catalog: TTS_ENGINE_CATALOG,
           configPath: 'user-data/tts-engine.json',
         });
       },
-      { readOnly: true, timeoutMs: 6000 },
+      { readOnly: true, timeoutMs: 8000 },
     );
 
     ctx.addRoute(
@@ -948,17 +1016,50 @@ export default {
             activeEngineCfg = sanitized.config;
             provider = buildProviderFromConfig(activeEngineCfg);
             const persisted = savePersistedTtsEngineAtomic(engineConfigPath, activeEngineCfg);
+
+            let switched = false;
+            let switchMs = 0;
+            let switchError: string | null = null;
+            let remoteModels: DiscoveredModel[] = [];
+            let activeModel: string = activeEngineCfg.model;
+
+            if (activeEngineCfg.provider === 'qwen3-tts' || activeEngineCfg.provider === 'gpt-sovits') {
+              const probe = await fetchRemoteModels(activeEngineCfg.endpoint);
+              remoteModels = probe.models;
+              if (probe.active) activeModel = probe.active;
+              if (
+                probe.models.some((m) => m.id === activeEngineCfg.model) &&
+                probe.active !== activeEngineCfg.model
+              ) {
+                const sw = await switchRemoteModel(activeEngineCfg.endpoint, activeEngineCfg.model);
+                if (sw.ok) {
+                  switched = sw.switched;
+                  switchMs = sw.loadMs || 0;
+                  activeModel = sw.active || activeEngineCfg.model;
+                  const refreshed = await fetchRemoteModels(activeEngineCfg.endpoint);
+                  remoteModels = refreshed.models;
+                } else {
+                  switchError = sw.error || 'switch_failed';
+                }
+              }
+            }
+
             const health = await provider.health();
             ctx.json(res, 200, {
               ok: true,
               active: activeEngineCfg,
+              activeModel,
+              discoveredModels: remoteModels,
               persisted,
+              switched,
+              switchMs,
+              switchError,
               health,
             });
           },
         });
       },
-      { readOnly: false, timeoutMs: 8000, delegateTokenGate: true },
+      { readOnly: false, timeoutMs: 95_000, delegateTokenGate: true },
     );
 
     /* --- health ---------------------------------------------------- */
