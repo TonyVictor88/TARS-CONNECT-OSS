@@ -221,6 +221,7 @@ def _build_vad(vad_model_path: Optional[Path], threshold: float, min_silence: fl
 _NOISE_HALLUCINATIONS = {
     "yeah", "yep", "yes", "yup", "ok", "okay", "co", "go", "oh", "ah", "uh", "um", "hm", "hmm", "mm",
     "thank", "thanks", "thankyou", "bye", "huh", "woo", "wow", "sigh", "hey", "uhhuh", "aha", "mmm", "hmph",
+    "the", "and", "you", "for", "are", "but", "not", "all", "can", "had", "was", "one", "our", "out",
     "嗯", "啊", "哦", "呃", "唉", "哼", "嘛", "唔", "呜", "嘶", "哈",
 }
 
@@ -228,6 +229,9 @@ _NOISE_HALLUCINATIONS = {
 def _is_noise_hallucination(text: str) -> bool:
     cleaned = re.sub(r"[\s\.,!?;:。，！？；：、·\"'()\[\]]+", "", str(text or "")).lower()
     if len(cleaned) < 2:
+        return True
+    # Pure ASCII words under 3 letters (e.g. "It.", "Co.", "Ok.", "Is.") are almost always ambient noise spikes
+    if len(cleaned) <= 2 and re.fullmatch(r"[a-z]+", cleaned):
         return True
     return cleaned in _NOISE_HALLUCINATIONS
 

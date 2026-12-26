@@ -991,10 +991,10 @@ $uiTimer.Add_Tick({
         $script:vcLastSeq = [int]$state.CursorSeq
         $script:vcTargetX = $rx; $script:vcTargetY = $ry
         $script:vcIsControl = -not $isDrawOnly
-        $script:vcActiveUntil = $nowUtc.AddSeconds(6.5)
+        $script:vcActiveUntil = $nowUtc.AddSeconds(8.0)
         $script:vcOpacity = 1.0
         if ($ret.kind -in @('click', 'double_click', 'arc_drag', 'circle', 'box', 'highlight')) { $script:vcRippleStart = $nowUtc }
-        $cursorLabel.Text = if ($ret.label) { [string]$ret.label } else { [string]$ret.kind }
+        $cursorLabel.Text = if ($ret.label) { [string]$ret.label } else { '' }
       }
     } else {
       $retCanvas.Children.Clear()
@@ -1004,36 +1004,32 @@ $uiTimer.Add_Tick({
     $state.PendingReticle = $null
   }
 
-  # Persistent AI Virtual Cursor + Thinking Shimmer Ring
-  $vcAlwaysOn = ($state.Mode -eq 'control') -and [bool]$state.VirtualCursorEnabled
-  if ($vcAlwaysOn) {
-    $script:vcIsControl = $true
-    if ($cursorLabel.Text -eq '') { $cursorLabel.Text = 'AI 鼠标' }
-  }
-  $vcActive = [bool]$state.VirtualCursorEnabled -and ($vcAlwaysOn -or $agentBusy -or ($nowUtc -lt $vcActiveUntil))
-  if ($vcActive -or $vcOpacity -gt 0.02) {
+  # Persistent AI Virtual Cursor: thinking/observing status lives on the Status Orb, NOT on the cursor.
+  # After 8s without moving/clicking, the cursor slowly fades away so it never lingers distractingly.
+  $vcActive = [bool]$state.VirtualCursorEnabled -and ($nowUtc -lt $vcActiveUntil)
+  if ($vcActive -or $vcOpacity -gt 0.015) {
     $dx = $vcTargetX - $vcCurX; $dy = $vcTargetY - $vcCurY
     if ([Math]::Abs($dx) -gt 0.4 -or [Math]::Abs($dy) -gt 0.4) {
       $script:vcCurX += $dx * 0.24; $script:vcCurY += $dy * 0.24
     } else {
       $script:vcCurX = $vcTargetX; $script:vcCurY = $vcTargetY
     }
-    $script:vcOpacity = if ($vcActive) { [Math]::Min(1.0, $vcOpacity + 0.18) } else { [Math]::Max(0.0, $vcOpacity - 0.08) }
-    $cBrush = if ([string]$state.AgentStatus -eq 'retrying') { $brushBad } elseif ($vcIsControl -or [string]$state.AgentStatus -eq 'acting') { $brushWarn } else { $brushCyan }
+    # Smooth fast fade-in (~0.18s), gentle slow fade-out (~1.3s) when idle
+    $script:vcOpacity = if ($vcActive) { [Math]::Min(1.0, $vcOpacity + 0.18) } else { [Math]::Max(0.0, $vcOpacity - 0.025) }
+    $cBrush = if ($vcIsControl -or [string]$state.AgentStatus -eq 'acting') { $brushWarn } else { $brushCyan }
     $cursorArrow.Stroke = $cBrush; $cursorBadge.BorderBrush = $cBrush; $cursorLabel.Foreground = $cBrush
     $cursorArrow.Opacity = $vcOpacity
     [System.Windows.Controls.Canvas]::SetLeft($cursorArrow, $vcCurX)
     [System.Windows.Controls.Canvas]::SetTop($cursorArrow, $vcCurY)
-    if ($agentBusy) {
-      $cursorLabel.Text = if ($state.AgentStatusLabel) { [string]$state.AgentStatusLabel } else { '思考中…' }
-    }
-    $showBadge = ($cursorLabel.Text -ne '' -or $agentBusy) -and ($vcOpacity -gt 0.1)
+    # Only show concise target label (e.g. "播放"), never "思考中/看屏中" on the cursor
+    $showBadge = ($cursorLabel.Text -ne '') -and ($vcOpacity -gt 0.15)
     $cursorBadge.Opacity = if ($showBadge) { $vcOpacity } else { 0.0 }
     if ($showBadge) {
       [System.Windows.Controls.Canvas]::SetLeft($cursorBadge, $vcCurX + 16)
       [System.Windows.Controls.Canvas]::SetTop($cursorBadge, $vcCurY + 14)
     }
-    if ($agentBusy) {
+    # Pulse halo only while actively executing a click/target action
+    if ([string]$state.AgentStatus -eq 'acting' -and $vcActive) {
       $pulse = 0.5 + 0.5 * [Math]::Sin($nowUtc.Ticks / 1200000.0)
       $ssz = 26.0 + ($pulse * 18.0)
       $shimmerRing.Width = $ssz; $shimmerRing.Height = $ssz; $shimmerRing.Stroke = $cBrush

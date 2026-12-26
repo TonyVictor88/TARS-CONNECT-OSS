@@ -2198,6 +2198,7 @@ export default {
             let stepChanged: boolean | undefined;
             let stepDiff = 0;
             let stepSummary = '';
+            let spokenSummary = '';
             let stepOk = false;
 
             if (act.kind === 'key' && cfg.mode === 'control' && act.key) {
@@ -2207,6 +2208,12 @@ export default {
               stepChanged = dr.changed;
               stepDiff = Number(dr.diffRatio ?? 0);
               stepSummary = `按键 ${act.key} (${label})`;
+              const keyPhrase: Record<string, string> = {
+                space: '帮你按了空格', enter: '帮你按了回车', esc: '帮你按了退出键',
+                left: '往回快退了一点', right: '往后快进了一点', m: '帮你切换了静音',
+                f: '帮你切换了全屏', k: '帮你切换了播放状态', pageup: '向上翻了一页', pagedown: '向下翻了一页',
+              };
+              spokenSummary = keyPhrase[act.key] || '好，帮你按好了';
               executedAction = { kind: 'key', key: act.key, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
               recordAction({ kind: `key:${act.key}`, label, localX: 0.5, localY: 0.5, vsX: 0.5, vsY: 0.5, ok: stepOk, changed: dr.changed, ts: Date.now() });
               console.log(`[see:action] step=${step} key=${act.key} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
@@ -2216,6 +2223,7 @@ export default {
               stepChanged = dr.changed;
               stepDiff = Number(dr.diffRatio ?? 0);
               stepSummary = `组合键 ${act.combo} (${label})`;
+              spokenSummary = '好，帮你操作好了';
               executedAction = { kind: 'hotkey', combo: act.combo, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
               recordAction({ kind: `hotkey:${act.combo}`, label, localX: 0.5, localY: 0.5, vsX: 0.5, vsY: 0.5, ok: stepOk, changed: dr.changed, ts: Date.now() });
               console.log(`[see:action] step=${step} hotkey=${act.combo} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
@@ -2225,6 +2233,7 @@ export default {
               stepChanged = dr.changed;
               stepDiff = Number(dr.diffRatio ?? 0);
               stepSummary = `输入文本(${act.text.length}字${act.submit ? '+回车' : ''})`;
+              spokenSummary = act.submit ? '好，帮你输好并发送了' : '好，帮你输好了';
               executedAction = { kind: 'type', length: act.text.length, submit: act.submit === true, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
               recordAction({ kind: 'type', label, localX: 0.5, localY: 0.5, vsX: 0.5, vsY: 0.5, ok: stepOk, changed: dr.changed, ts: Date.now() });
               console.log(`[see:action] step=${step} type len=${act.text.length} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
@@ -2236,6 +2245,7 @@ export default {
               stepChanged = dr.changed;
               stepDiff = Number(dr.diffRatio ?? 0);
               stepSummary = `滚动 ${delta}`;
+              spokenSummary = delta < 0 ? '好，往下滚了一点' : '好，往上滚了一点';
               executedAction = { kind: 'scroll', delta, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
               recordAction({ kind: 'scroll', label, localX: 0.5, localY: 0.5, vsX: centerMapped.vsX, vsY: centerMapped.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
               console.log(`[see:action] step=${step} scroll=${delta} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
@@ -2259,6 +2269,7 @@ export default {
                   stepChanged = dr.changed;
                   stepDiff = Number(dr.diffRatio ?? 0);
                   stepSummary = `编号点击 #${targetMark.id}「${targetMark.name}」(${method})`;
+                  spokenSummary = targetMark.name ? `好，帮你点了${targetMark.name}` : '好，帮你点了';
                   executedAction = { kind: 'mark', id: targetMark.id, method, localX: targetMark.cx, localY: targetMark.cy, x: targetMark.vsX, y: targetMark.vsY, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
                   recordAction({ kind: 'mark', label: targetMark.name, localX: targetMark.cx, localY: targetMark.cy, vsX: targetMark.vsX, vsY: targetMark.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
                   console.log(`[see:action] step=${step} mark=#${targetMark.id} method=${method} local=(${targetMark.cx.toFixed(3)},${targetMark.cy.toFixed(3)}) ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
@@ -2278,6 +2289,7 @@ export default {
               stepChanged = dr.changed;
               stepDiff = Number(dr.diffRatio ?? 0);
               stepSummary = `微调点击 (${nx.toFixed(2)},${ny.toFixed(2)})`;
+              spokenSummary = '好，挪过去再点了一下';
               executedAction = { kind: 'nudge', localX: nx, localY: ny, x: mapped.vsX, y: mapped.vsY, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
               recordAction({ kind: 'nudge', label, localX: nx, localY: ny, vsX: mapped.vsX, vsY: mapped.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
               console.log(`[see:action] step=${step} nudge local=(${nx.toFixed(3)},${ny.toFixed(3)}) ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
@@ -2335,6 +2347,12 @@ export default {
                   stepChanged = dr.changed;
                   stepDiff = Number(dr.diffRatio ?? 0);
                   stepSummary = `${act.kind} (${targetNx.toFixed(2)},${targetNy.toFixed(2)})「${label}」`;
+                  const cleanSpokenLbl = /^[a-z]+$/i.test(label) ? '' : label;
+                  spokenSummary = act.kind === 'dclick'
+                    ? (cleanSpokenLbl ? `好，双击了${cleanSpokenLbl}` : '好，帮你双击了')
+                    : act.kind === 'rclick'
+                      ? (cleanSpokenLbl ? `好，右键点了${cleanSpokenLbl}` : '好，右键点开了')
+                      : (cleanSpokenLbl ? `好，帮你点了${cleanSpokenLbl}` : '好，帮你点了一下');
                   executedAction = { kind: act.kind, localX: targetNx, localY: targetNy, x: finalMapped.vsX, y: finalMapped.vsY, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
                   recordAction({ kind: act.kind, label, localX: targetNx, localY: targetNy, vsX: finalMapped.vsX, vsY: finalMapped.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
                   console.log(`[see:action] step=${step} ${act.kind} local=(${targetNx.toFixed(3)},${targetNy.toFixed(3)}) vs=(${finalMapped.vsX.toFixed(3)},${finalMapped.vsY.toFixed(3)}) ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
@@ -2353,7 +2371,7 @@ export default {
             if (executedAction) {
               executedActionsLog.push(executedAction);
               if (!replyText) {
-                replyText = stepSummary ? `好，${stepSummary}` : '好，已操作';
+                replyText = spokenSummary || '好，我弄好了';
               }
               hudBus.pushTrace({
                 step,
