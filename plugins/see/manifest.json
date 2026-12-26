@@ -172,6 +172,11 @@
       "method": "POST",
       "path": "/api/see/hud/overlay/close",
       "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/hud/recap",
+      "readOnly": false
     }
   ],
   "actions": [
@@ -338,6 +343,17 @@
       "path": "/api/see/hud/overlay/close",
       "method": "POST",
       "style": "warn",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "hud-recap",
+      "family": "see",
+      "label": "沉淀复盘记忆",
+      "path": "/api/see/hud/recap",
+      "method": "POST",
+      "style": "ghost",
       "enableWhen": "always",
       "multi": "single",
       "body": {}

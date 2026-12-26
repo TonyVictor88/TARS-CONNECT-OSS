@@ -3394,12 +3394,39 @@ function buildLiveHudDock(ui, ctx, state) {
       setNote(msgEl, false, String(res.error || '浮窗操作失败'));
       return;
     }
+    const recapNote = res.data && res.data.recap && res.data.recap.written
+      ? (res.data.recap.bridgeWritten ? '，并已沉淀本轮复盘至私有存档与 QQ 私聊工作记忆。' : '，并已沉淀本轮复盘至当前存档私有记忆。')
+      : '。';
     setNote(
       msgEl,
       true,
       hudState.overlay.running
         ? `桌面透明置顶浮窗已开启（PID ${hudState.overlay.pid || '-'}），可用 Alt+Shift+H 显隐、Alt+Shift+L 穿透。`
-        : '桌面透明浮窗已关闭。',
+        : `桌面透明浮窗已关闭${recapNote}`,
+    );
+  }
+
+  async function triggerManualRecap() {
+    setNote(msgEl, null, '正在沉淀本轮陪伴复盘…');
+    const res = await postWithWriteGate(ctx, {
+      pluginId: 'see', family: 'see', action: 'hud-recap',
+      url: '/api/see/hud/recap', body: { trigger: 'manual' }, timeoutMs: 12_000,
+    });
+    if (!res.ok) {
+      setNote(msgEl, false, String(res.error || '复盘沉淀失败'));
+      return;
+    }
+    const d = res.data || {};
+    if (!d.written) {
+      setNote(msgEl, true, '本轮暂无新的互动字幕需要沉淀。');
+      return;
+    }
+    setNote(
+      msgEl,
+      true,
+      d.bridgeWritten
+        ? `已沉淀 ${d.count || 0} 条互动复盘至私有存档 + QQ 私聊工作记忆（回 QQ 私聊可直接续聊）。`
+        : `已沉淀 ${d.count || 0} 条互动复盘至当前存档私有记忆。`,
     );
   }
 
@@ -3575,6 +3602,7 @@ function buildLiveHudDock(ui, ctx, state) {
     lockBtn,
     pseudoButton(ui, '伴随只读', 'see-obs-btn is-ghost', () => { void doHudMode('companion'); }),
     pseudoButton(ui, '准星操控', 'see-obs-btn is-ghost', () => { void doHudMode('control'); }),
+    pseudoButton(ui, '沉淀复盘', 'see-obs-btn is-ghost', () => { void triggerManualRecap(); }),
     pseudoButton(ui, '语音打断 (600ms)', 'see-obs-btn is-danger', () => { void doHudInterrupt(); }),
     popoutBtn,
   );

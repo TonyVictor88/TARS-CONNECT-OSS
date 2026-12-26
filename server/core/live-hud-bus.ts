@@ -404,6 +404,97 @@ export type LiveHudEvent =
   | { readonly type: 'reticle'; readonly reticle: ReticleAction | null; readonly ts: number }
   | { readonly type: 'config'; readonly config: LiveHudConfig; readonly ts: number };
 
+export type LiveHudRecapTrigger = 'overlay_close' | 'watch_stop' | 'play_stop' | 'manual';
+
+export interface CompanionRecap {
+  readonly summary: string;
+  readonly shortLine: string;
+  readonly count: number;
+  readonly userCount: number;
+  readonly assistantCount: number;
+  readonly lastId: string;
+  readonly mode: LiveHudMode;
+  readonly trigger: LiveHudRecapTrigger;
+  readonly ts: number;
+}
+
+const MODE_LABEL_ZH: Record<LiveHudMode, string> = {
+  companion: '伴随只读',
+  control: '准星操控',
+  passive: '静默旁观',
+};
+
+function clipQuote(raw: string, maxChars: number): string {
+  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, Math.max(4, maxChars - 1))}…`;
+}
+
+function formatShortStamp(ts: number): string {
+  const d = new Date(ts);
+  const p = (n: number) => (n < 10 ? `0${n}` : String(n));
+  return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/**
+ * Pure deterministic companion-session recap compressor (zero LLM cost, works offline).
+ * Summarizes real user/assistant subtitles after `afterId` into:
+ *   - `summary` (<= 220 chars): persistent save/self-memory note
+ *   - `shortLine` (<= 115 chars): immediate QQ-private working-memory line (owner_private)
+ */
+export function buildCompanionRecap(input: {
+  subtitles: readonly SubtitleItem[];
+  mode: LiveHudMode;
+  trigger: LiveHudRecapTrigger;
+  afterId?: string | null;
+  now?: number;
+}): CompanionRecap | null {
+  const list = Array.isArray(input.subtitles) ? input.subtitles : [];
+  let startIdx = 0;
+  if (input.afterId) {
+    const idx = list.findIndex((item) => item.id === input.afterId);
+    if (idx >= 0) startIdx = idx + 1;
+  }
+  const fresh = list
+    .slice(startIdx)
+    .filter((item) => (item.role === 'user' || item.role === 'assistant') && String(item.text || '').trim().length > 0);
+  if (fresh.length === 0) return null;
+
+  const userLines = fresh.filter((item) => item.role === 'user');
+  const assistantLines = fresh.filter((item) => item.role === 'assistant');
+  const ts = typeof input.now === 'number' && Number.isFinite(input.now) ? input.now : Date.now();
+  const modeLabel = MODE_LABEL_ZH[input.mode] || input.mode;
+  const stamp = formatShortStamp(ts);
+
+  const pickSnippets = (items: readonly SubtitleItem[], maxItems: number, maxLen: number): string => {
+    const picked = items.slice(-maxItems).map((it) => `「${clipQuote(it.text, maxLen)}」`);
+    return picked.join('');
+  };
+
+  const parts: string[] = [];
+  if (userLines.length > 0) parts.push(`你聊到${pickSnippets(userLines, 2, 26)}`);
+  if (assistantLines.length > 0) parts.push(`伙伴回应${pickSnippets(assistantLines, 2, 32)}`);
+  const summaryRaw = `[陪伴复盘·${stamp}·${modeLabel}] 共${fresh.length}条互动：${parts.join('；')}。`;
+  const summary = clipQuote(summaryRaw, 220);
+
+  const shortParts: string[] = [];
+  if (userLines.length > 0) shortParts.push(`你提了「${clipQuote(userLines[userLines.length - 1].text, 24)}」`);
+  if (assistantLines.length > 0) shortParts.push(`我回了「${clipQuote(assistantLines[assistantLines.length - 1].text, 28)}」`);
+  const shortLine = clipQuote(`陪伴复盘(${modeLabel})：${shortParts.join('；')}`, 115);
+
+  return {
+    summary,
+    shortLine,
+    count: fresh.length,
+    userCount: userLines.length,
+    assistantCount: assistantLines.length,
+    lastId: fresh[fresh.length - 1].id,
+    mode: input.mode,
+    trigger: input.trigger,
+    ts,
+  };
+}
+
 export function createLiveHudBus(
   initialConfig: Partial<LiveHudConfig> = {},
   now: () => number = () => Date.now(),
@@ -415,6 +506,7 @@ export function createLiveHudBus(
   const subtitles: SubtitleItem[] = [];
   const listeners = new Set<(ev: LiveHudEvent) => void>();
   let activeReticle: ReticleAction | null = null;
+  let lastRecapSubtitleId: string | null = null;
   let seq = 0;
 
   function emit(ev: LiveHudEvent): void {
@@ -563,6 +655,20 @@ export function createLiveHudBus(
     };
   }
 
+  function consumePendingRecap(trigger: LiveHudRecapTrigger = 'manual'): CompanionRecap | null {
+    const recap = buildCompanionRecap({
+      subtitles,
+      mode: config.mode,
+      trigger,
+      afterId: lastRecapSubtitleId,
+      now: now(),
+    });
+    if (recap) {
+      lastRecapSubtitleId = recap.lastId;
+    }
+    return recap;
+  }
+
   function getSnapshot() {
     return {
       config,
@@ -571,6 +677,7 @@ export function createLiveHudBus(
       activeReticle,
       subtitles: subtitles.slice(-maxSubtitles),
       subscribers: listeners.size,
+      lastRecapSubtitleId,
       ecosystem: UPSTREAM_ECOSYSTEM,
     };
   }
@@ -586,6 +693,7 @@ export function createLiveHudBus(
     evaluatePartialSpeech,
     interrupt,
     subscribe,
+    consumePendingRecap,
     nextSpeechChunk: () => speechQueue.next(),
   };
 }

@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  buildCompanionRecap,
   createLiveHudBus,
   DEFAULT_LIVE_HUD_CONFIG,
   normalizeLoopbackEndpoint,
@@ -84,6 +85,39 @@ test('live-hud bus hard-blocks reticle in companion mode and supports barge-in i
   assert.ok(events.some((e) => e.type === 'interrupt' && e.generation === 1));
 
   unsub();
+});
+
+test('live-hud companion recap compresses new subtitles once and respects watermark deduplication', () => {
+  const bus = createLiveHudBus({ mode: 'companion' }, () => 1766743500000);
+  assert.equal(bus.consumePendingRecap('overlay_close'), null);
+
+  bus.pushSubtitle({ role: 'system', speaker: '系统', text: '仅系统提示不应触发复盘' });
+  assert.equal(bus.consumePendingRecap('overlay_close'), null);
+
+  bus.pushSubtitle({ role: 'user', speaker: '你', text: '这部科幻电影的反转太绝了' });
+  bus.enqueueAssistantSpeech('我也没想到主角其实是克隆体，结局后劲真大。', { speaker: '伙伴' });
+
+  const first = bus.consumePendingRecap('overlay_close');
+  assert.ok(first);
+  assert.equal(first.count, 2);
+  assert.equal(first.userCount, 1);
+  assert.equal(first.assistantCount, 1);
+  assert.ok(first.summary.includes('陪伴复盘'));
+  assert.ok(first.summary.includes('科幻电影'));
+  assert.ok(first.shortLine.length <= 115);
+
+  // Calling again without new subtitles must not duplicate memory writes
+  assert.equal(bus.consumePendingRecap('manual'), null);
+
+  // New subtitle after watermark produces fresh recap
+  bus.pushSubtitle({ role: 'user', speaker: '你', text: '明天再接着看第二部' });
+  const second = bus.consumePendingRecap('manual');
+  assert.ok(second);
+  assert.equal(second.count, 1);
+  assert.ok(second.summary.includes('第二部'));
+
+  const direct = buildCompanionRecap({ subtitles: [], mode: 'control', trigger: 'play_stop' });
+  assert.equal(direct, null);
 });
 
 test('live-hud upstream ecosystem includes overlay, ASR, and usable TTS projects', () => {
@@ -169,6 +203,7 @@ test('live-hud is merged into plugins/see v2.0.0 (no duplicate plugin) and plugi
     'GET /api/see/hud/overlay/status',
     'POST /api/see/hud/overlay/open',
     'POST /api/see/hud/overlay/close',
+    'POST /api/see/hud/recap',
   ]) {
     assert.ok(seePaths.has(ep), `see manifest missing merged HUD route: ${ep}`);
   }

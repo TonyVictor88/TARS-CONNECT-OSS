@@ -32,6 +32,7 @@ import {
   sanitizeLiveHudConfig,
   type LiveHudConfig,
   type LiveHudEvent,
+  type LiveHudRecapTrigger,
 } from '../../server/core/live-hud-bus.ts';
 import { loadPersistedTtsEngine } from '../../server/core/tts-providers.ts';
 import {
@@ -1158,8 +1159,9 @@ export default {
       stopCompanionLoop();
       await lumine.setMode('watch_only', { reason: 'play_stop' });
       const r = await companion.stopPlay(targetState);
-      ctx.json(res, 200, r);
-    }, { readOnly: false, jsonBody: true, timeoutMs: 8000 });
+      const recap = await persistCompanionRecap(resolveHudSelfOrigin(req), 'play_stop');
+      ctx.json(res, 200, { ...r, recap });
+    }, { readOnly: false, jsonBody: true, timeoutMs: 12_000 });
 
     ctx.addRoute('POST', '/api/see/play/resume', async (req, res) => {
       const body = ((req as unknown as { body?: Record<string, unknown> }).body) ?? {};
@@ -1373,6 +1375,100 @@ export default {
       });
     }, { readOnly: false, timeoutMs: 10_000, delegateTokenGate: true });
 
+    const persistCompanionRecap = async (
+      selfOrigin: string,
+      trigger: LiveHudRecapTrigger,
+    ): Promise<{
+      written: boolean;
+      reason?: string;
+      summary?: string;
+      count?: number;
+      saveWritten?: boolean;
+      bridgeWritten?: boolean;
+      bridgeSelfMemory?: boolean;
+    }> => {
+      const recap = hudBus.consumePendingRecap(trigger);
+      if (!recap) return { written: false, reason: 'no_new_subtitles' };
+
+      let saveWritten = false;
+      try {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 4000);
+        const r = await fetch(`${selfOrigin}/api/saves/remember`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            scope: 'private',
+            content: recap.summary,
+            tags: ['companion', 'recap', recap.mode],
+            source: 'see-hud',
+          }),
+          signal: ctl.signal,
+        });
+        clearTimeout(timer);
+        saveWritten = r.ok;
+      } catch {
+        saveWritten = false;
+      }
+
+      let bridgeWritten = false;
+      let bridgeSelfMemory = false;
+      try {
+        const br = await bridgeApi<{ ok?: boolean; selfMemorySaved?: boolean }>('/api/socialV2/working-memory', {
+          method: 'POST',
+          timeoutMs: 3000,
+          body: {
+            room: 'console:watch',
+            kind: 'reflect',
+            actor: '我',
+            summary: recap.shortLine,
+            longNote: recap.summary,
+            visibility: 'owner_private',
+          },
+        });
+        bridgeWritten = br?.ok === true;
+        bridgeSelfMemory = br?.selfMemorySaved === true;
+      } catch {
+        bridgeWritten = false;
+      }
+
+      if (saveWritten || bridgeWritten) {
+        hudBus.pushSubtitle({
+          role: 'system',
+          speaker: '系统',
+          text: bridgeWritten
+            ? '已沉淀本轮陪伴复盘至私有存档与 QQ 私聊工作记忆，回 QQ 私聊也能直接聊。'
+            : '已沉淀本轮陪伴复盘至当前存档私有记忆。',
+        });
+      }
+      return {
+        written: saveWritten || bridgeWritten,
+        summary: recap.summary,
+        count: recap.count,
+        saveWritten,
+        bridgeWritten,
+        bridgeSelfMemory,
+      };
+    };
+
+    ctx.addRoute('POST', '/api/see/hud/recap', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-recap', 'recap'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const trigRaw = typeof body?.trigger === 'string' ? body.trigger.trim() : 'manual';
+          const trigger: LiveHudRecapTrigger =
+            trigRaw === 'overlay_close' || trigRaw === 'watch_stop' || trigRaw === 'play_stop'
+              ? trigRaw
+              : 'manual';
+          const recap = await persistCompanionRecap(resolveHudSelfOrigin(req), trigger);
+          ctx.json(res, 200, { ok: true, ...recap });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 10_000, delegateTokenGate: true });
+
     ctx.addRoute('POST', '/api/see/hud/overlay/close', async (req, res) => {
       await handleWrite(req, res, {
         pluginId: 'see',
@@ -1381,11 +1477,12 @@ export default {
         actionFrom: 'pathTail',
         handler: async () => {
           const result = await stopLiveHudOverlay();
+          const recap = await persistCompanionRecap(resolveHudSelfOrigin(req), 'overlay_close');
           const overlay = await getLiveHudOverlayStatus();
-          ctx.json(res, result.ok ? 200 : 500, { ...result, overlay });
+          ctx.json(res, result.ok ? 200 : 500, { ...result, recap, overlay });
         },
       });
-    }, { readOnly: false, timeoutMs: 10_000, delegateTokenGate: true });
+    }, { readOnly: false, timeoutMs: 12_000, delegateTokenGate: true });
 
     ctx.addRoute('GET', '/api/see/hud/stream', async (req, res) => {
       res.writeHead(200, {

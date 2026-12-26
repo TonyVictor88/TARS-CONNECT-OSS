@@ -157,7 +157,8 @@ import {
   auditAndCleanSelfMemory,
   compactSelfMemory,
   detectMemoryAnomalies,
-  normalizeMemoryAuditKey
+  normalizeMemoryAuditKey,
+  upsertSelfMemory
 } from './self-memory-store.mjs';
 // VIVIAN 三件套（任务板/闹钟/笔记本）：存储与规则在纯模块里，桥只挂路由、定时器与唤醒通道。
 import { createVivianSelf, buildDailyBrief, matchNotesForText, formatAutoNotesPrompt } from './vivian-self.mjs';
@@ -25438,6 +25439,62 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           }
           log(`[spark-feedback] room=${targetKey} theme=${themeKey} decision=${decision}`);
           sendJson({ ok: true, roomKey: targetKey, themeKey, decision, feedback: fb });
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/socialV2/working-memory') {
+          // 控制台私有写入口：把桌面陪伴复盘同步进主人私有工作记忆（4h 立即进入 QQ 私聊上下文）与自记忆，
+          // 强制 visibility=owner_private，绝不放行外勤 agent-token，绝不外泄到群聊。
+          if (req.headers['x-agent-token']) { sendJson({ ok: false, error: '该接口仅控制台可用' }, 403); return; }
+          let body = {};
+          try {
+            body = await readBody();
+          } catch (err) {
+            sendJson({ ok: false, error: 'invalid_json', detail: String(err?.message || err).slice(0, 120) }, 400);
+            return;
+          }
+          const summary = typeof body?.summary === 'string' ? body.summary.trim().slice(0, 120) : '';
+          if (!summary) { sendJson({ ok: false, error: 'summary_empty' }, 400); return; }
+          const roomRaw = typeof body?.room === 'string' ? body.room.trim() : 'console:watch';
+          const safeRoom = (roomRaw === 'console:watch' || roomRaw === 'console:owner' || roomRaw.startsWith('private:'))
+            ? roomRaw
+            : 'console:watch';
+          const allowedKinds = new Set(['reflect', 'finish', 'out', 'in', 'patrol']);
+          const kind = typeof body?.kind === 'string' && allowedKinds.has(body.kind.trim()) ? body.kind.trim() : 'reflect';
+          const actor = typeof body?.actor === 'string' && body.actor.trim() ? body.actor.trim().slice(0, 24) : '我';
+          const wmRes = noteWorkingMemoryV2({
+            room: safeRoom,
+            kind,
+            actor,
+            summary,
+            visibility: 'owner_private',
+            at: Date.now(),
+          });
+          saveSocialV2State();
+          let selfMemorySaved = false;
+          let selfMemoryError = null;
+          const longNote = typeof body?.longNote === 'string' ? body.longNote.trim().slice(0, 280) : '';
+          if (longNote && typeof upsertSelfMemory === 'function') {
+            try {
+              upsertSelfMemory({
+                category: 'companion',
+                text: longNote,
+                pinned: false,
+                tags: ['companion', 'recap'],
+                ownerQQ: String(cfg.ownerQQ ?? '').trim(),
+              });
+              selfMemorySaved = true;
+            } catch (err) {
+              selfMemoryError = String(err?.code || err?.message || 'self_memory_rejected');
+            }
+          }
+          sendJson({
+            ok: true,
+            room: safeRoom,
+            visibility: 'owner_private',
+            workingMemory: wmRes,
+            selfMemorySaved,
+            ...(selfMemoryError ? { selfMemoryError } : {}),
+          });
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/socialV2/working-memory') {
