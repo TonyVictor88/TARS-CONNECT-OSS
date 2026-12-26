@@ -10,11 +10,21 @@ import { fileURLToPath } from 'node:url';
 const PS_EXE =
   process.env.TARS_PWSH || 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 
+export interface ScreenRect {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface ScreenCaptureResult {
   readonly ok: boolean;
+  readonly scope?: 'active' | 'full';
   readonly mime?: string;
   readonly width?: number;
   readonly height?: number;
+  readonly rect?: ScreenRect;
+  readonly vs?: ScreenRect;
   readonly imageBase64?: string;
   readonly error?: string;
 }
@@ -65,10 +75,17 @@ function runScript<T>(args: string[], timeoutMs = 5000): Promise<T> {
   });
 }
 
-export function captureScreenJpeg(maxWidth = 960, quality = 62): Promise<ScreenCaptureResult> {
+export function captureScreenJpeg(
+  maxWidth = 1024,
+  quality = 72,
+  scope: 'active' | 'full' = 'active',
+): Promise<ScreenCaptureResult> {
   const w = Math.max(320, Math.min(1280, Math.round(maxWidth)));
   const q = Math.max(30, Math.min(85, Math.round(quality)));
-  return runScript<ScreenCaptureResult>(['-Mode', 'capture', '-MaxWidth', String(w), '-Quality', String(q)], 5000);
+  return runScript<ScreenCaptureResult>(
+    ['-Mode', 'capture', '-MaxWidth', String(w), '-Quality', String(q), '-Scope', scope],
+    5000,
+  );
 }
 
 export function performDesktopClick(

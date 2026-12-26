@@ -10,8 +10,10 @@ param(
   [string]$Mode,
   [double]$X = 0.5,
   [double]$Y = 0.5,
-  [int]$MaxWidth = 960,
-  [int]$Quality = 62
+  [int]$MaxWidth = 1024,
+  [int]$Quality = 72,
+  [ValidateSet('active', 'full')]
+  [string]$Scope = 'active'
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -25,6 +27,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class TarsActWin {
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
@@ -35,9 +38,22 @@ public static class TarsActWin {
 
   $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
   if ($Mode -eq 'capture') {
-    $bmp = New-Object System.Drawing.Bitmap($vs.Width, $vs.Height)
+    $capBounds = $vs
+    if ($Scope -eq 'active') {
+      try {
+        $fg = [TarsActWin]::GetForegroundWindow()
+        if ($fg -ne [IntPtr]::Zero) {
+          $capBounds = [System.Windows.Forms.Screen]::FromHandle($fg).Bounds
+        } else {
+          $capBounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        }
+      } catch {
+        $capBounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+      }
+    }
+    $bmp = New-Object System.Drawing.Bitmap($capBounds.Width, $capBounds.Height)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.CopyFromScreen($vs.Left, $vs.Top, 0, 0, $bmp.Size)
+    $g.CopyFromScreen($capBounds.Left, $capBounds.Top, 0, 0, $bmp.Size)
     $g.Dispose()
 
     $targetW = [Math]::Min($bmp.Width, [Math]::Max(320, $MaxWidth))
@@ -57,7 +73,16 @@ public static class TarsActWin {
     $scaled.Dispose()
     $b64 = [Convert]::ToBase64String($ms.ToArray())
     $ms.Dispose()
-    Write-Output (@{ ok = $true; width = $targetW; height = $targetH; mime = 'image/jpeg'; imageBase64 = $b64 } | ConvertTo-Json -Compress)
+    Write-Output (@{
+      ok = $true
+      scope = $Scope
+      width = $targetW
+      height = $targetH
+      mime = 'image/jpeg'
+      rect = @{ left = $capBounds.Left; top = $capBounds.Top; width = $capBounds.Width; height = $capBounds.Height }
+      vs = @{ left = $vs.Left; top = $vs.Top; width = $vs.Width; height = $vs.Height }
+      imageBase64 = $b64
+    } | ConvertTo-Json -Compress)
     exit 0
   }
 
@@ -69,21 +94,21 @@ public static class TarsActWin {
   $orig = New-Object TarsActWin+POINT
   $hasOrig = [TarsActWin]::GetCursorPos([ref]$orig)
 
-  # Instant click at target + immediate restore so the user's own mouse is never stolen.
-  # Visual motion across monitors is rendered by the independent AI virtual cursor overlay.
+  # Click at target with enough settle time for Chrome/Electron hit-testing,
+  # then immediately restore the user's own mouse position so it isn't stolen.
   [void][TarsActWin]::SetCursorPos($px, $py)
-  Start-Sleep -Milliseconds 12
+  Start-Sleep -Milliseconds 25
   [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
-  Start-Sleep -Milliseconds 18
+  Start-Sleep -Milliseconds 30
   [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
   if ($Mode -eq 'dclick') {
-    Start-Sleep -Milliseconds 45
+    Start-Sleep -Milliseconds 50
     [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 18
+    Start-Sleep -Milliseconds 30
     [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
   }
   if ($hasOrig) {
-    Start-Sleep -Milliseconds 12
+    Start-Sleep -Milliseconds 55
     [void][TarsActWin]::SetCursorPos($orig.X, $orig.Y)
   }
   Write-Output (@{ ok = $true; mode = $Mode; x = $nx; y = $ny; px = $px; py = $py } | ConvertTo-Json -Compress)

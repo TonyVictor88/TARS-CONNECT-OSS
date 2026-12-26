@@ -1756,19 +1756,27 @@ export default {
           const wantsVisualOrAct = /(屏幕|画面|看到|看见|看得到|看得见|看下|看看|帮我看|上面|这个|这里|那儿|窗口|浏览器|视频|游戏|按钮|点一下|点击|帮我点|双击|圈出来|框出来|在哪|怎么点|操作|桌面)/.test(text);
           let screenContext = '';
           let screenImageB64 = '';
+          let capRect: { left: number; top: number; width: number; height: number } | null = null;
+          let capVs: { left: number; top: number; width: number; height: number } | null = null;
           if (cfg.attachWatchContext !== false) {
             if (wantsVisualOrAct) {
               const [cap, uia] = await Promise.all([
-                captureScreenJpeg(800, 58).catch(() => null),
+                captureScreenJpeg(1024, 72, 'active').catch(() => null),
                 getForegroundUiaTree(20).catch(() => null),
               ]);
-              if (cap && cap.ok && cap.imageBase64) screenImageB64 = cap.imageBase64;
+              if (cap && cap.ok && cap.imageBase64) {
+                screenImageB64 = cap.imageBase64;
+                if (cap.rect && cap.vs && cap.vs.width > 0 && cap.vs.height > 0) {
+                  capRect = cap.rect;
+                  capVs = cap.vs;
+                }
+              }
               if (uia && uia.ok && uia.window) {
                 const els = (uia.items || [])
-                  .slice(0, 12)
-                  .map((it) => `${it.type}:${it.name}@(${it.x},${it.y})`)
+                  .slice(0, 10)
+                  .map((it) => `${it.type}:${it.name}`)
                   .join(' | ');
-                screenContext = `前台窗口：${uia.window.title}${els ? `\n可见控件：${els}` : ''}`.slice(0, 520);
+                screenContext = `前台窗口：${uia.window.title}${els ? `\n部分控件：${els}` : ''}`.slice(0, 420);
               }
             } else {
               try {
@@ -1810,7 +1818,7 @@ export default {
             '你可以看到用户的整个桌面（不只是 TARS-CONNECT 控制台），绝不要说“只能在当前界面/控制台操作”。',
             '请用 1 句简短自然的中文口语直接回应（尽量不超过 24 字），不要使用 Markdown 或星号。',
             screenImageB64
-              ? '你已直接收到用户此刻的屏幕截图和前台控件坐标，请直接根据画面回答，绝不要说看不到屏幕或让用户截图。'
+              ? '你已收到用户当前前台所在屏幕的高清无黑边截图，请严格按此截图上的相对比例（左上角 0,0 到右下角 1,1）输出目标位置，绝不要说看不到屏幕或让用户截图。'
               : '',
             cfg.mode === 'control'
               ? '若用户要点击、播放、暂停或操作某个按钮/位置，必须在句尾附加 [[ACTION:{"kind":"click","x":0.42,"y":0.68,"label":"播放"}]]（x/y 为 0-1 相对屏幕坐标，也可改用 dclick/box/circle/arrow）。不要只说“我帮你点”却漏掉标签。'
@@ -1878,15 +1886,20 @@ export default {
               try {
                 const act = JSON.parse(actMatch[1]) as { kind?: string; x?: number; y?: number; toX?: number; toY?: number; w?: number; h?: number; label?: string };
                 const kind = String(act.kind || '').trim();
-                const ax = Number(act.x);
-                const ay = Number(act.y);
-                if (Number.isFinite(ax) && Number.isFinite(ay)) {
+                const rawX = Number(act.x);
+                const rawY = Number(act.y);
+                if (Number.isFinite(rawX) && Number.isFinite(rawY)) {
+                  const nx = Math.max(0, Math.min(1, rawX));
+                  const ny = Math.max(0, Math.min(1, rawY));
+                  // Map normalized coords on the captured active monitor back to full multi-monitor VirtualScreen
+                  const ax = capRect && capVs ? (capRect.left + nx * capRect.width - capVs.left) / capVs.width : nx;
+                  const ay = capRect && capVs ? (capRect.top + ny * capRect.height - capVs.top) / capVs.height : ny;
                   if (kind === 'click' || kind === 'dclick') {
                     if (cfg.mode === 'control') {
                       hudBus.setReticle({ kind: kind === 'dclick' ? 'double_click' : 'click', x: ax, y: ay, label: act.label || kind });
                       const dr = await performDesktopClick(kind, ax, ay);
-                      executedAction = { kind, x: ax, y: ay, ok: dr.ok };
-                      console.log(`[see:action] ${kind} (${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''} ok=${dr.ok}`);
+                      executedAction = { kind, localX: nx, localY: ny, x: ax, y: ay, ok: dr.ok };
+                      console.log(`[see:action] ${kind} local=(${nx.toFixed(3)},${ny.toFixed(3)}) vs=(${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''} ok=${dr.ok}`);
                     } else {
                       hudBus.setReticle({ kind: 'circle', x: ax, y: ay, w: 0.08, label: act.label || '目标' });
                       executedAction = { kind: 'circle_fallback', x: ax, y: ay, ok: true, reason: 'companion_mode' };
