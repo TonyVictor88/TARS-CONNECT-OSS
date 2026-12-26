@@ -1978,7 +1978,8 @@ export default {
           const wantsVisualOrAct = /(屏幕|画面|看到|看见|看得到|看得见|看下|看看|帮我看|上面|这个|这里|那儿|窗口|浏览器|视频|游戏|按钮|点一下|点击|帮我点|双击|右键|圈出来|框出来|在哪|怎么点|操作|桌面|继续|播放|暂停|再点|重试|再试|不行|不对|偏了|歪了|错了|重来|往左|往右|往上|往下|那边|旁边|打开|关掉|关闭|切换|滚动|下滑|上滑|翻页|静音|全屏|快进|输入|搜索|搜一下|打字|左屏|右屏|下屏|主屏|b站|bilibili|chrome|edge|没点|重新定位|放就行|播就行|动一下|点了没|真看到)/i.test(text);
           const isCorrection = /(偏了|歪了|错了|不对|不行|没点到|没点下去|没点过去|没反应|重试|再试|再点|重来|重新定位|往左|往右|往上|往下|点了没)/.test(text);
           const isMultiStep = /(然后|接着|再帮我|先.*再|打开.*并|搜.*点|搜索|帮我找|步骤|计划)/.test(text);
-          const needsThinking = isCorrection || isMultiStep || /(为什么|总结)/.test(text);
+          // Computer-use & vision turns MUST think (never NO-THINK) so coordinates, window targeting, and [[ACTION]] stay reliable
+          const needsThinking = cfg.mode === 'control' || wantsVisualOrAct || isCorrection || isMultiStep || /(为什么|总结)/.test(text);
 
           const primaryBase = (cfg.fastBrainEndpoint || 'http://127.0.0.1:8080/v1').replace(/\/+$/, '');
           const fallbackBase = 'http://127.0.0.1:8085/v1';
@@ -2007,7 +2008,7 @@ export default {
             messages: Array<{ role: string; content: unknown }>,
             withVision: boolean,
             thinkMode: boolean,
-          ): Promise<{ raw: string; model: string; ms: number } | null> => {
+          ): Promise<{ raw: string; reasoning: string; model: string; ms: number } | null> => {
             const cands: Array<{ base: string; model: string; enableThinking: boolean; maxTokens: number }> = [];
             if (withVision) {
               if (primaryModels.visionModel) {
@@ -2015,7 +2016,7 @@ export default {
                   base: primaryBase,
                   model: primaryModels.visionModel,
                   enableThinking: thinkMode,
-                  maxTokens: thinkMode ? 480 : 220,
+                  maxTokens: thinkMode ? 1024 : 240,
                 });
               }
               if (fallbackModels.visionModel) {
@@ -2023,29 +2024,29 @@ export default {
                   base: fallbackBase,
                   model: fallbackModels.visionModel,
                   enableThinking: false,
-                  maxTokens: 220,
+                  maxTokens: 240,
                 });
               }
             } else {
               const pModel = thinkMode
-                ? (primaryModels.thinkChatModel || primaryModels.fastChatModel || cfg.fastBrainModel)
+                ? (primaryModels.thinkChatModel || primaryModels.visionModel || cfg.fastBrainModel)
                 : (primaryModels.fastChatModel || primaryModels.visionModel || cfg.fastBrainModel);
               if (pModel) {
-                cands.push({ base: primaryBase, model: pModel, enableThinking: thinkMode, maxTokens: thinkMode ? 480 : 180 });
+                cands.push({ base: primaryBase, model: pModel, enableThinking: thinkMode, maxTokens: thinkMode ? 1024 : 220 });
               }
               if (fallbackModels.fastChatModel || fallbackModels.visionModel) {
                 cands.push({
                   base: fallbackBase,
                   model: fallbackModels.fastChatModel || fallbackModels.visionModel || '',
                   enableThinking: false,
-                  maxTokens: 180,
+                  maxTokens: 220,
                 });
               }
             }
             for (const cand of cands) {
               if (!cand.model || hudBus.getSnapshot().generation !== genBefore) break;
               const ctl = new AbortController();
-              const timer = setTimeout(() => ctl.abort(), withVision ? 16_000 : 10_000);
+              const timer = setTimeout(() => ctl.abort(), cand.enableThinking ? 24_000 : (withVision ? 16_000 : 10_000));
               const t0 = Date.now();
               try {
                 const r = await fetch(`${cand.base}/chat/completions`, {
@@ -2055,20 +2056,22 @@ export default {
                     model: cand.model,
                     messages,
                     max_tokens: cand.maxTokens,
-                    temperature: thinkMode ? 0.5 : 0.6,
+                    temperature: thinkMode ? 0.5 : 0.65,
                     chat_template_kwargs: { enable_thinking: cand.enableThinking },
                   }),
                   signal: ctl.signal,
                 });
                 if (r.ok) {
                   const j = (await r.json().catch(() => ({}))) as {
-                    choices?: Array<{ message?: { content?: string } }>;
+                    choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
                   };
-                  const raw = String(j?.choices?.[0]?.message?.content || '').trim();
+                  const msgObj = j?.choices?.[0]?.message;
+                  const raw = String(msgObj?.content || '').trim();
+                  const reasoning = String(msgObj?.reasoning_content || '').replace(/\s+/g, ' ').trim();
                   if (raw) {
                     const ms = Date.now() - t0;
-                    console.log(`[see:brain] model=${cand.model} vision=${withVision} think=${cand.enableThinking} ms=${ms}`);
-                    return { raw, model: cand.model, ms };
+                    console.log(`[see:brain] model=${cand.model} vision=${withVision} think=${cand.enableThinking} reasonLen=${reasoning.length} ms=${ms}`);
+                    return { raw, reasoning, model: cand.model, ms };
                   }
                 }
               } catch {
@@ -2250,6 +2253,7 @@ export default {
             }
             brainLane = 'local-fast';
             const parsed = parseHudReplyAndActions(brainRes.raw);
+            const combinedThink = [brainRes.reasoning, parsed.thinking].filter(Boolean).join(' ').slice(0, 400);
             hudBus.pushTrace({
               step,
               kind: 'brain',
@@ -2258,7 +2262,7 @@ export default {
               summary: parsed.actions.length > 0
                 ? `${brainRes.model} (${brainRes.ms}ms) → ${parsed.actions[0].kind}${parsed.actions[0].id ? ` #${parsed.actions[0].id}` : parsed.actions[0].key ? ` ${parsed.actions[0].key}` : ''}`
                 : `${brainRes.model} (${brainRes.ms}ms) → 纯回复`,
-              ...(parsed.thinking ? { think: parsed.thinking } : {}),
+              ...(combinedThink ? { think: combinedThink } : {}),
               ok: true,
             });
             if (parsed.cleanText) replyText = parsed.cleanText;

@@ -373,7 +373,7 @@ export const DEFAULT_LIVE_HUD_CONFIG: LiveHudConfig = {
   micListening: false,
   loopbackListening: false,
   fastBrainEndpoint: 'http://127.0.0.1:8080/v1',
-  fastBrainModel: 'LMC CHAT NO-THINK',
+  fastBrainModel: 'LMC CHAT LITE',
   cuaBackend: 'builtin-som',
   cuaEndpoint: '',
   attachWatchContext: true,
@@ -681,7 +681,9 @@ export function pickDynamicModels(payload: unknown): DynamicModelChoice {
     .filter((m) => typeof m.thinking_budget === 'number')
     .sort((a, b) => Number(a.thinking_budget) - Number(b.thinking_budget));
   const noThink = byBudgetAsc.find((m) => Number(m.thinking_budget) === 0);
-  const lightThink = byBudgetAsc.find((m) => Number(m.thinking_budget) > 0 && Number(m.thinking_budget) <= 1024);
+  const lightThink =
+    byBudgetAsc.find((m) => Number(m.thinking_budget) >= 400 && Number(m.thinking_budget) <= 1024) ||
+    byBudgetAsc.find((m) => Number(m.thinking_budget) > 0 && Number(m.thinking_budget) <= 2048);
   const idMatch = (re: RegExp) => pool.find((m) => re.test(String(m.id))) || null;
 
   const fastChat =
