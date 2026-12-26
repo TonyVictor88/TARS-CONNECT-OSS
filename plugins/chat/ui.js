@@ -110,6 +110,14 @@ const CTRL_CSS = `
   border-top: 1px solid rgba(var(--led-rgb), .28);
   background: var(--surface, var(--bg));
 }
+.chat-stream-viewport {
+  min-height: 360px;
+  height: clamp(360px, calc(100vh - 300px), 760px);
+  max-height: none;
+}
+.chat-composer .opt-btn.is-ghost {
+  border: 1px solid var(--line-strong);
+}
 .chat-composer .chat-composer-input {
   background: var(--bg);
   border: 1px solid rgba(var(--led-rgb), .46);
@@ -485,9 +493,15 @@ async function decorateOutgoing(st, text) {
 }
 
 function renderState(st, payload) {
-  st.modelValue.textContent = modelText(payload.model);
+  const mText = modelText(payload.model);
+  st.modelValue.textContent = mText;
   st.portsValue.textContent = portText(payload);
-  st.effortValue.textContent = effortText(payload.model);
+  const eText = effortText(payload.model);
+  st.effortValue.textContent = eText;
+  if (st.ctrlSubEl) {
+    const dshTag = payload.dshUp === true ? 'DSH 在线' : (payload.lmcUp === true ? 'LMC 在线' : 'Lite/离线');
+    st.ctrlSubEl.textContent = mText + ' · ' + eText + ' · ' + dshTag;
+  }
   const effort = payload.model && typeof payload.model.reasoningEffort === 'string' ? payload.model.reasoningEffort : '';
   st.effortButtons.forEach((btn, index) => {
     const on = EFFORTS[index] === effort;
@@ -745,6 +759,7 @@ export default {
       streamHandle: null,
       statusText: null,
       modelValue: null,
+      ctrlSubEl: null,
       portsValue: null,
       lmcModelsExtra: null,
       effortValue: null,
@@ -770,15 +785,19 @@ export default {
     const control = makeBlock(ui, '模型与会话控制', { sub: '线上云端 / 本地 LMC · 控制面板' });
     const ctrlPanel = ui.el('div', 'chat-ctrl-panel');
     control.body.appendChild(ctrlPanel);
-    let ctrlCollapsed = typeof window !== 'undefined' && (window.innerWidth <= 900 || window.innerHeight <= 700);
-    control.body.style.display = ctrlCollapsed ? 'none' : '';
+    /* 默认收起顶部控制区，把主视口高度留给直聊流与输入框；折叠态标题栏实时展示当前模型与链路摘要。 */
+    let ctrlCollapsed = true;
+    control.body.style.display = 'none';
     const ctrlHead = control.block.querySelector('.block-head');
     if (ctrlHead) {
-      const ctrlToggle = pseudoButton(ui, ctrlCollapsed ? '展开控制面板' : '收起控制面板', 'tool-btn', () => {
+      st.ctrlSubEl = ctrlHead.querySelector('.block-sub');
+      const ctrlToggle = pseudoButton(ui, '展开', 'help-section-arrow', () => {
         ctrlCollapsed = !ctrlCollapsed;
         control.body.style.display = ctrlCollapsed ? 'none' : '';
-        ctrlToggle.textContent = ctrlCollapsed ? '展开控制面板' : '收起控制面板';
+        ctrlToggle.textContent = ctrlCollapsed ? '展开' : '收起';
+        ctrlToggle.setAttribute('aria-expanded', ctrlCollapsed ? 'false' : 'true');
       });
+      ctrlToggle.setAttribute('aria-expanded', 'false');
       ctrlToggle.style.marginLeft = 'auto';
       ctrlHead.appendChild(ctrlToggle);
     }
@@ -834,7 +853,7 @@ export default {
     const scope = ui.el('div', 'tui-scope');
     const frame = ui.el('div', 'tlx-frame');
 
-    const viewport = ui.el('div', 'tlx-viewport');
+    const viewport = ui.el('div', 'tlx-viewport chat-stream-viewport');
     viewport.style.webkitOverflowScrolling = 'touch';
     const streamEl = ui.el('div', 'tlx-stream');
     streamEl.tabIndex = 0;
