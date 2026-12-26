@@ -303,7 +303,12 @@ function buildPersonaBlock(ui, ctx, initial) {
     setResult(result, (applyAndCompact ? '保存并压缩中…' : '保存中…'), null);
     let res;
     try {
-      res = await postWithToken(ctx, PERSONA_CORE_PATH, { content, applyAndCompact: applyAndCompact === true });
+      res = await postWithToken(ctx, PERSONA_CORE_PATH, {
+        content,
+        applyAndCompact: applyAndCompact === true,
+        ...(state.loaded && state.loaded.slotId ? { expectedSlotId: state.loaded.slotId } : {}),
+        ...(state.loaded && state.loaded.revision ? { expectedRevision: state.loaded.revision } : {}),
+      });
     } catch (err) {
       res = { ok: false, error: err && err.message ? err.message : 'invoke_failed' };
     } finally {

@@ -2626,6 +2626,7 @@ export default {
 
     root.appendChild(buildFeedSection(ui, state));
     root.appendChild(buildCompanionPlayPanel(ui, state));
+    root.appendChild(buildLiveHudDock(ui, ctx, state));
 
     refresh(state);
     refreshCompanionPlay(state);
@@ -2650,6 +2651,7 @@ export default {
       if (st) {
         stopPolling(st);
         stopLumineStream(st);
+        stopHudStream(st);
         unbindLumineHotkeys(st);
         if (st.livePreview) st.livePreview.stop();
       }
@@ -3190,4 +3192,333 @@ function refreshGuideStrip(state, vm) {
     const srcName = (vm && vm.status && vm.status.sourceName) ? vm.status.sourceName : '屏幕/窗口';
     setNote(hint, null, `下一步：确认上方「${srcName}」预览清晰后，点击下方「② 开始陪伴」`);
   }
+}
+
+/* ================================================================== */
+/* Skydive 伴随字幕浮窗 & 双工语音（原 plugins/live-hud 已并入本页）     */
+/* ================================================================== */
+
+function stopHudStream(state) {
+  if (state && state.hudEs) {
+    try { state.hudEs.close(); } catch { /* ignore */ }
+    state.hudEs = null;
+  }
+  if (state && state.hudAudioEl) {
+    try {
+      state.hudAudioEl.pause();
+      state.hudAudioEl.currentTime = 0;
+    } catch { /* ignore */ }
+  }
+  if (state && state.hudSpeechRec) {
+    try { state.hudSpeechRec.stop(); } catch { /* ignore */ }
+    state.hudSpeechRec = null;
+  }
+}
+
+function buildLiveHudDock(ui, ctx, state) {
+  const HUD_MODE_LABEL = { companion: '伴随只读', control: '准星操控', passive: '静默旁观' };
+  const HUD_CAT_LABEL = { asr: 'CPU 识别', tts: '轻量合成', overlay: '浮窗/采集' };
+  const wrap = ui.el('section', 'see-obs-banner see-live-hud-dock');
+  wrap.style.display = 'flex';
+  wrap.style.flexDirection = 'column';
+  wrap.style.gap = '10px';
+  wrap.style.padding = '12px 14px';
+  wrap.style.marginTop = '10px';
+  wrap.style.border = '1px solid var(--line)';
+  wrap.style.background = 'var(--bg-2)';
+
+  const head = ui.el('div');
+  head.style.display = 'flex';
+  head.style.alignItems = 'center';
+  head.style.justifyContent = 'space-between';
+  head.style.gap = '8px';
+  head.style.flexWrap = 'wrap';
+
+  const title = ui.el('strong', null, '实时伴随字幕浮窗 & 轻量化双工语音（已合并 live-hud）');
+  title.style.fontSize = '13px';
+  title.style.color = 'var(--fg)';
+
+  const badgeRow = ui.el('div');
+  badgeRow.style.display = 'flex';
+  badgeRow.style.gap = '10px';
+  badgeRow.style.flexWrap = 'wrap';
+  badgeRow.style.fontFamily = 'var(--font-mono)';
+  badgeRow.style.fontSize = '11.5px';
+  const modeBadge = ui.el('span', null, '模式：加载中…');
+  const asrBadge = ui.el('span', null, 'ASR：探测中…');
+  const ttsBadge = ui.el('span', null, 'TTS：探测中…');
+  badgeRow.append(modeBadge, asrBadge, ttsBadge);
+  head.append(title, badgeRow);
+
+  const msgEl = ui.el('div', 'see-obs-note', '');
+  const feed = ui.el('div', 'see-hud-feed');
+  feed.style.minHeight = '100px';
+  feed.style.maxHeight = '190px';
+  feed.style.overflowY = 'auto';
+  feed.style.padding = '8px';
+  feed.style.border = '1px solid var(--line)';
+  feed.style.background = 'var(--bg)';
+  feed.style.display = 'flex';
+  feed.style.flexDirection = 'column';
+  feed.style.gap = '4px';
+
+  const audioEl = ui.el('audio');
+  audioEl.controls = false;
+  audioEl.style.display = 'none';
+  state.hudAudioEl = audioEl;
+
+  const hudState = { config: null, subtitles: [], ecosystem: [], probes: {}, generation: 0, miniHud: null };
+
+  const stopLocalAudio = () => {
+    try { audioEl.pause(); audioEl.currentTime = 0; } catch { /* ignore */ }
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      try { window.speechSynthesis.cancel(); } catch { /* ignore */ }
+    }
+  };
+
+  const renderFeed = () => {
+    feed.replaceChildren();
+    if (!hudState.subtitles.length) {
+      const empty = ui.el('div', 'see-obs-note', '暂无伴随字幕。可在此输入或开启浏览器语音识别，与上方陪看/陪玩共享一键打断。');
+      feed.appendChild(empty);
+    } else {
+      for (const item of hudState.subtitles.slice(-30)) {
+        const row = ui.el('div');
+        row.style.fontSize = '12px';
+        row.style.lineHeight = '1.45';
+        const who = ui.el('span', null, `[${item.speaker || item.role}] `);
+        who.style.fontFamily = 'var(--font-mono)';
+        who.style.color = item.role === 'assistant' ? 'var(--led-hi)' : item.role === 'user' ? 'var(--ok)' : 'var(--warn)';
+        row.append(who, ui.el('span', null, String(item.text || '')));
+        feed.appendChild(row);
+      }
+      feed.scrollTop = feed.scrollHeight;
+    }
+    if (hudState.miniHud && hudState.miniHud.win && !hudState.miniHud.win.closed) {
+      hudState.miniHud.render(hudState.subtitles);
+    }
+  };
+
+  const renderMeta = () => {
+    const c = hudState.config;
+    if (!c) return;
+    modeBadge.textContent = `模式：${HUD_MODE_LABEL[c.mode] || c.mode}`;
+    modeBadge.style.color = c.mode === 'control' ? 'var(--warn)' : 'var(--led-hi)';
+    const asrOk = Boolean(hudState.probes.asr && hudState.probes.asr.reachable);
+    asrBadge.textContent = `ASR(${c.asrBackend})：${asrOk ? '就绪' : '待启动'}`;
+    asrBadge.style.color = asrOk ? 'var(--ok)' : 'var(--fg-2)';
+    const ttsOk = Boolean(hudState.probes.tts && hudState.probes.tts.reachable);
+    ttsBadge.textContent = `TTS(${c.ttsBackend})：${ttsOk ? '就绪' : '待命'}`;
+    ttsBadge.style.color = ttsOk ? 'var(--ok)' : 'var(--fg-2)';
+  };
+
+  const doHudInterrupt = async () => {
+    stopLocalAudio();
+    const res = await postWithWriteGate(ctx, {
+      pluginId: 'see', family: 'see', action: 'hud-interrupt',
+      url: '/api/see/hud/interrupt', body: { reason: 'hud_barge_in' },
+    });
+    setNote(msgEl, res.ok, res.ok ? `已触发语音打断（代次 #${res.data && res.data.generation != null ? res.data.generation : '?'}）` : String(res.error || '打断失败'));
+  };
+
+  const doHudMode = async (m) => {
+    const res = await postWithWriteGate(ctx, {
+      pluginId: 'see', family: 'see', action: 'hud-mode',
+      url: '/api/see/hud/mode', body: { mode: m },
+    });
+    if (res.ok && res.data && res.data.config) {
+      hudState.config = res.data.config;
+      renderMeta();
+    }
+    setNote(msgEl, res.ok, res.ok ? `浮窗模式已切至：${HUD_MODE_LABEL[m] || m}` : String(res.error || '切换失败'));
+  };
+
+  const speakFirst = async (chunks) => {
+    if (!hudState.config || !hudState.config.autoSpeakReplies || !Array.isArray(chunks) || !chunks.length) return;
+    const text = String(chunks[0].text || '').trim();
+    if (!text) return;
+    if (hudState.config.ttsBackend === 'browser-speech' && window.speechSynthesis) {
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = 'zh-CN';
+        window.speechSynthesis.speak(u);
+      } catch { /* ignore */ }
+      return;
+    }
+    const r = await postWithWriteGate(ctx, {
+      pluginId: 'tts', family: 'tts', action: 'synth',
+      url: '/api/tts/synth', body: { text }, timeoutMs: 30_000,
+    });
+    if (r.ok && r.data && r.data.id) {
+      audioEl.src = '/api/tts/audio?id=' + encodeURIComponent(String(r.data.id));
+      try { await audioEl.play(); } catch { /* autoplay blocked */ }
+    }
+  };
+
+  const sendUtterance = async (text) => {
+    setNote(msgEl, null, '正在发送伴随字幕至当前主脑…');
+    const res = await postWithWriteGate(ctx, {
+      pluginId: 'see', family: 'see', action: 'hud-utterance',
+      url: '/api/see/hud/utterance', body: { text, forwardToBrain: true }, timeoutMs: 120_000,
+    });
+    if (!res.ok) {
+      setNote(msgEl, false, String(res.error || '发送失败'));
+      return;
+    }
+    setNote(msgEl, true, res.data && res.data.interrupted ? '本轮回复已被打断。' : '伴随字幕已同步。');
+    if (res.data && Array.isArray(res.data.speechChunks) && res.data.speechChunks.length) {
+      void speakFirst(res.data.speechChunks);
+    }
+  };
+
+  const openPopout = () => {
+    const win = window.open('', 'tars_see_live_hud', 'width=520,height=300,menubar=no,toolbar=no,location=no,status=no');
+    if (!win) {
+      setNote(msgEl, false, '浏览器拦截了弹窗，请允许本机弹窗后重试。');
+      return;
+    }
+    const doc = win.document;
+    doc.title = 'TARS · 实时伴随浮窗';
+    doc.head.replaceChildren();
+    doc.body.replaceChildren();
+    const css = doc.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = '/styles.css';
+    doc.head.appendChild(css);
+    doc.body.style.cssText = 'margin:0;padding:10px;background:var(--bg);color:var(--fg);display:flex;flex-direction:column;height:100vh;box-sizing:border-box;gap:8px;';
+    const top = doc.createElement('div');
+    top.style.cssText = 'display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:6px;';
+    const lbl = doc.createElement('span');
+    lbl.textContent = 'LIVE HUD · 实时伴随字幕';
+    lbl.style.cssText = 'font-family:var(--font-mono);font-size:12px;color:var(--led-hi);';
+    const bStop = doc.createElement('button');
+    bStop.type = 'button';
+    bStop.textContent = '一键打断';
+    bStop.style.cssText = 'border:1px solid var(--bad);background:transparent;color:var(--bad);font-family:var(--font-mono);font-size:11px;padding:3px 8px;cursor:pointer;';
+    bStop.addEventListener('click', () => { void doHudInterrupt(); });
+    top.append(lbl, bStop);
+    const box = doc.createElement('div');
+    box.style.cssText = 'flex:1 1 auto;overflow-y:auto;border:1px solid var(--line);background:var(--bg-2);padding:8px;display:flex;flex-direction:column;gap:4px;';
+    doc.body.append(top, box);
+    const render = (items) => {
+      box.replaceChildren();
+      for (const it of (items || []).slice(-14)) {
+        const line = doc.createElement('div');
+        line.style.fontSize = '12.5px';
+        const w = doc.createElement('span');
+        w.textContent = `[${it.speaker || it.role}] `;
+        w.style.color = it.role === 'assistant' ? 'var(--led-hi)' : 'var(--ok)';
+        line.append(w, doc.createTextNode(String(it.text || '')));
+        box.appendChild(line);
+      }
+      box.scrollTop = box.scrollHeight;
+    };
+    render(hudState.subtitles);
+    hudState.miniHud = { win, render };
+    setNote(msgEl, true, '已弹出独立伴随字幕浮窗。');
+  };
+
+  const ctrlRow = ui.el('div');
+  ctrlRow.style.display = 'flex';
+  ctrlRow.style.gap = '6px';
+  ctrlRow.style.flexWrap = 'wrap';
+  ctrlRow.append(
+    pseudoButton(ui, '伴随只读', 'see-obs-btn is-primary', () => { void doHudMode('companion'); }),
+    pseudoButton(ui, '准星操控', 'see-obs-btn is-ghost', () => { void doHudMode('control'); }),
+    pseudoButton(ui, '语音打断 (600ms)', 'see-obs-btn is-danger', () => { void doHudInterrupt(); }),
+    pseudoButton(ui, '弹出独立字幕窗', 'see-obs-btn is-ghost', openPopout),
+  );
+
+  const sendRow = ui.el('div');
+  sendRow.style.display = 'flex';
+  sendRow.style.gap = '6px';
+  sendRow.style.flexWrap = 'wrap';
+  const inp = ui.el('input');
+  inp.type = 'text';
+  inp.placeholder = '输入伴随字幕 / 对话，回车发给主脑并播报首句…';
+  inp.style.cssText = 'flex:1 1 260px;padding:5px 8px;border:1px solid var(--line-strong);background:var(--bg);color:var(--fg);font-family:var(--font-mono);font-size:12px;';
+  const sendNow = () => {
+    const v = inp.value.trim();
+    if (!v) return;
+    inp.value = '';
+    void sendUtterance(v);
+  };
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendNow(); });
+  const pttBtn = pseudoButton(ui, '语音输入', 'see-obs-btn is-ghost', () => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { setNote(msgEl, false, '当前浏览器不支持 Web Speech API，请改用输入框或本机 sherpa-onnx'); return; }
+    if (state.hudSpeechRec) { try { state.hudSpeechRec.stop(); } catch { /* ignore */ } state.hudSpeechRec = null; return; }
+    const rec = new SR();
+    rec.lang = 'zh-CN';
+    rec.interimResults = false;
+    rec.onresult = (ev) => { const t = ev && ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : ''; if (t.trim()) void sendUtterance(t.trim()); };
+    rec.onend = () => { state.hudSpeechRec = null; };
+    state.hudSpeechRec = rec;
+    try { rec.start(); setNote(msgEl, null, '正在聆听…'); } catch { state.hudSpeechRec = null; }
+  });
+  sendRow.append(inp, pttBtn, pseudoButton(ui, '发送字幕', 'see-obs-btn is-primary', sendNow));
+
+  const ecoGrid = ui.el('div');
+  ecoGrid.style.display = 'grid';
+  ecoGrid.style.gridTemplateColumns = 'repeat(auto-fit, minmax(220px, 1fr))';
+  ecoGrid.style.gap = '6px';
+
+  const renderEco = () => {
+    ecoGrid.replaceChildren();
+    for (const p of hudState.ecosystem.slice(0, 6)) {
+      const card = ui.el('div');
+      card.style.cssText = 'border:1px solid var(--line);background:var(--bg);padding:7px 9px;display:flex;flex-direction:column;gap:3px;font-size:11.5px;';
+      const t = ui.el('div', null, `${p.name} · ${HUD_CAT_LABEL[p.category] || p.category}`);
+      t.style.color = 'var(--fg)';
+      t.style.fontWeight = '600';
+      const s = ui.el('div', null, `${p.vramHint} · ${p.latencyHint}`);
+      s.style.color = 'var(--ok)';
+      s.style.fontFamily = 'var(--font-mono)';
+      s.style.fontSize = '10.5px';
+      const a = ui.el('a', 'see-jump-chat', '上游仓库 →');
+      try {
+        const u = new URL(String(p.repo || ''));
+        if (u.protocol === 'https:') { a.href = u.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+      } catch { /* ignore invalid url */ }
+      card.append(t, s, a);
+      ecoGrid.appendChild(card);
+    }
+  };
+
+  wrap.append(head, ctrlRow, feed, sendRow, msgEl, audioEl, ecoGrid);
+
+  void ctx.api.get('/api/see/hud/state').then((res) => {
+    if (!res || res.ok === false) return;
+    hudState.config = res.config || null;
+    hudState.subtitles = Array.isArray(res.subtitles) ? res.subtitles : [];
+    hudState.ecosystem = Array.isArray(res.ecosystem) ? res.ecosystem : [];
+    hudState.probes = res.probes || {};
+    hudState.generation = Number(res.generation || 0);
+    renderMeta();
+    renderFeed();
+    renderEco();
+  }).catch(() => { setNote(msgEl, false, '伴随浮窗接口暂不可达'); });
+
+  if (typeof EventSource !== 'undefined') {
+    try {
+      const es = new EventSource('/api/see/hud/stream');
+      state.hudEs = es;
+      es.addEventListener('subtitle', (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data && data.item) { hudState.subtitles.push(data.item); renderFeed(); }
+        } catch { /* ignore */ }
+      });
+      es.addEventListener('interrupt', () => { stopLocalAudio(); });
+      es.addEventListener('mode', (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (hudState.config && data && data.mode) { hudState.config = { ...hudState.config, mode: data.mode }; renderMeta(); }
+        } catch { /* ignore */ }
+      });
+    } catch { /* ignore SSE error */ }
+  }
+
+  return wrap;
 }

@@ -27,6 +27,7 @@
  *  - DSH 令牌只从环境变量 / 本机 qq-bridge 配置读取，永不进响应体、不落日志；
  *  - 压缩调用只发本机回环，不留任何外部出口。
  */
+import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile, readdir, stat, mkdir, rename, rm } from 'node:fs/promises';
 import { openSync, fsyncSync, closeSync, writeSync, readFileSync } from 'node:fs';
@@ -314,7 +315,13 @@ export interface PersonaReadResult {
   content: string;
   bytes: number;
   updatedAt: string | null;
+  slotId?: string;
+  source?: string;
+  targetPath?: string;
+  activePath?: string;
+  revision?: string;
   snapshots: PersonaSnapshotInfo[];
+  legacySnapshots?: PersonaSnapshotInfo[];
   maxBytes: number;
   keep: number;
   error?: string;
@@ -325,10 +332,17 @@ export interface PersonaSaveResult {
   bytes: number;
   updatedAt: string | null;
   snapshot: string | null;
+  slotId?: string;
+  targetPath?: string;
+  revision?: string;
   /** 本次保存是否人设已落盘（压缩失败不影响）。 */
   saved: boolean;
   compact: CompactSummary;
   error?: string;
+  activeSlotId?: string;
+  expectedSlotId?: string;
+  expectedRevision?: string;
+  currentRevision?: string;
 }
 
 export interface PersonaRollbackResult {
@@ -336,15 +350,31 @@ export interface PersonaRollbackResult {
   restoredFrom: string;
   bytes: number;
   updatedAt: string | null;
+  slotId?: string;
+  targetPath?: string;
+  revision?: string;
   /** 回滚前当前版本的备份快照名。 */
   snapshot: string | null;
   error?: string;
+  activeSlotId?: string;
+  expectedSlotId?: string;
+  expectedRevision?: string;
+  currentRevision?: string;
 }
 
 export interface PersonaOps {
   read(): Promise<PersonaReadResult>;
-  save(content: unknown, opts?: { applyAndCompact?: boolean }): Promise<PersonaSaveResult>;
-  rollback(snapshotName: unknown): Promise<PersonaRollbackResult>;
+  save(content: unknown, opts?: {
+    applyAndCompact?: boolean;
+    expectedSlotId?: string;
+    expectedRevision?: string;
+    writeTarget?: 'slot' | 'legacy_dsh';
+  }): Promise<PersonaSaveResult>;
+  rollback(snapshotName: unknown, opts?: {
+    expectedSlotId?: string;
+    expectedRevision?: string;
+    importLegacy?: boolean;
+  }): Promise<PersonaRollbackResult>;
 }
 
 /** 列快照：目录不存在按空列表处理，不报错。 */
@@ -440,61 +470,129 @@ export async function compactIdleSessions(
   return summary;
 }
 
+function personaRevision(content: string, exists: boolean): string {
+  if (!exists || content === '') return 'empty';
+  return createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 16);
+}
+
 /** 构造人设读写编排（依赖可注入，单测用临时目录 + 假压缩器）。 */
 export function createPersonaOps(deps: PersonaOpsDeps = {}): PersonaOps {
-  const resolveDefaultPersonaPath = (): string => {
-    const ownership = resolvePersonaCoreOwnership(REPO_ROOT);
-    return join(REPO_ROOT, ownership.activeRelativePath);
-  };
-  const getPersonaPath = (): string => deps.personaPath ?? resolveDefaultPersonaPath();
-  const historyDir = deps.historyDir ?? PERSONA_HISTORY_DEFAULT_DIR;
+  const isInjectedPath = deps.personaPath !== undefined;
+  const isInjectedHistory = deps.historyDir !== undefined;
   const keep = deps.keep ?? PERSONA_SNAPSHOT_KEEP;
   const now = deps.now ?? (() => new Date());
 
+  const resolveContext = (writeTarget?: 'slot' | 'legacy_dsh') => {
+    if (isInjectedPath) {
+      return {
+        slotId: 'default',
+        source: 'injected',
+        readPath: deps.personaPath!,
+        writePath: deps.personaPath!,
+        targetPath: deps.personaPath!,
+        activePath: deps.personaPath!,
+        historyDir: isInjectedHistory ? deps.historyDir! : PERSONA_HISTORY_DEFAULT_DIR,
+        legacyHistoryDir: null as string | null,
+      };
+    }
+    const ownership = resolvePersonaCoreOwnership(REPO_ROOT);
+    const slotAbs = join(REPO_ROOT, ownership.slotRelativePath);
+    const activeAbs = join(REPO_ROOT, ownership.activeRelativePath);
+    const useLegacyWrite = writeTarget === 'legacy_dsh';
+    return {
+      slotId: ownership.slotId,
+      source: ownership.source,
+      readPath: activeAbs,
+      // 413-01: 保存默认只写当前槽自己的 L1-self/persona.md，绝不静默改写共享旧 DSH 文件。
+      writePath: useLegacyWrite ? PERSONA_CORE_DEFAULT_PATH : slotAbs,
+      targetPath: useLegacyWrite ? 'vivian/plugins/dsh-superagent-vivian/prompts/vivian-persona-core.md' : ownership.slotRelativePath,
+      activePath: ownership.activeRelativePath,
+      historyDir: isInjectedHistory
+        ? deps.historyDir!
+        : join(REPO_ROOT, 'user-data', 'saves', ownership.slotId, 'L1-self', 'history'),
+      legacyHistoryDir: isInjectedHistory ? null : PERSONA_HISTORY_DEFAULT_DIR,
+    };
+  };
+
   const ops: PersonaOps = {
     async read(): Promise<PersonaReadResult> {
-      const personaPath = getPersonaPath();
+      const ctx = resolveContext();
       let content = '';
       let exists = false;
       let updatedAt: string | null = null;
       try {
-        content = await readFile(personaPath, 'utf8');
+        content = await readFile(ctx.readPath, 'utf8');
         exists = true;
-        updatedAt = (await stat(personaPath)).mtime.toISOString();
+        updatedAt = (await stat(ctx.readPath)).mtime.toISOString();
       } catch {
         exists = false;
       }
-      const snapshots = await listSnapshotFiles(historyDir);
+      const snapshots = await listSnapshotFiles(ctx.historyDir);
+      const legacySnapshots = ctx.legacyHistoryDir ? await listSnapshotFiles(ctx.legacyHistoryDir) : [];
       return {
         ok: true,
         exists,
         content,
         bytes: Buffer.byteLength(content, 'utf8'),
         updatedAt,
+        slotId: ctx.slotId,
+        source: ctx.source,
+        targetPath: ctx.targetPath,
+        activePath: ctx.activePath,
+        revision: personaRevision(content, exists),
         snapshots,
+        ...(legacySnapshots.length > 0 ? { legacySnapshots } : {}),
         maxBytes: PERSONA_CONTENT_MAX_BYTES,
         keep,
       };
     },
 
-    async save(content: unknown, opts: { applyAndCompact?: boolean } = {}): Promise<PersonaSaveResult> {
-      const personaPath = getPersonaPath();
+    async save(content: unknown, opts: {
+      applyAndCompact?: boolean;
+      expectedSlotId?: string;
+      expectedRevision?: string;
+      writeTarget?: 'slot' | 'legacy_dsh';
+    } = {}): Promise<PersonaSaveResult> {
+      const ctx = resolveContext(opts.writeTarget);
       const compactEmpty: CompactSummary = { attempted: false, compacted: [], skippedBusy: [], failed: [] };
       const check = checkPersonaContent(content);
       if (!check.ok) {
         return { ok: false, bytes: check.bytes, updatedAt: null, snapshot: null, saved: false, compact: compactEmpty, error: check.error };
       }
+
+      if (opts.expectedSlotId && opts.expectedSlotId !== ctx.slotId) {
+        return {
+          ok: false, bytes: check.bytes, updatedAt: null, snapshot: null, saved: false, compact: compactEmpty,
+          error: 'slot_mismatch', activeSlotId: ctx.slotId, expectedSlotId: opts.expectedSlotId,
+        };
+      }
+      let currentContent = '';
+      let currentExists = false;
+      try {
+        currentContent = await readFile(ctx.readPath, 'utf8');
+        currentExists = true;
+      } catch {
+        currentExists = false;
+      }
+      const currentRevision = personaRevision(currentContent, currentExists);
+      if (opts.expectedRevision && opts.expectedRevision !== currentRevision) {
+        return {
+          ok: false, bytes: check.bytes, updatedAt: null, snapshot: null, saved: false, compact: compactEmpty,
+          error: 'revision_conflict', activeSlotId: ctx.slotId, expectedRevision: opts.expectedRevision, currentRevision,
+        };
+      }
+
       const at = now();
       let snapshot: string | null = null;
       try {
-        snapshot = await backupPersona(personaPath, historyDir, at, keep);
-        await atomicWriteFile(personaPath, check.text);
+        snapshot = await backupPersona(ctx.writePath, ctx.historyDir, at, keep);
+        await atomicWriteFile(ctx.writePath, check.text);
       } catch {
         return { ok: false, bytes: check.bytes, updatedAt: null, snapshot, saved: false, compact: compactEmpty, error: 'persist_failed' };
       }
       let updatedAt: string | null = null;
       try {
-        updatedAt = (await stat(personaPath)).mtime.toISOString();
+        updatedAt = (await stat(ctx.writePath)).mtime.toISOString();
       } catch {
         updatedAt = at.toISOString();
       }
@@ -505,15 +603,46 @@ export function createPersonaOps(deps: PersonaOpsDeps = {}): PersonaOps {
           dshTarget: deps.dshTarget,
         })
         : compactEmpty;
-      return { ok: true, bytes: check.bytes, updatedAt, snapshot, saved: true, compact };
+      return {
+        ok: true,
+        bytes: check.bytes,
+        updatedAt,
+        snapshot,
+        slotId: ctx.slotId,
+        targetPath: ctx.targetPath,
+        revision: personaRevision(check.text, true),
+        saved: true,
+        compact,
+      };
     },
 
-    async rollback(snapshotName: unknown): Promise<PersonaRollbackResult> {
-      const personaPath = getPersonaPath();
-      const empty = (error: string): PersonaRollbackResult =>
-        ({ ok: false, restoredFrom: '', bytes: 0, updatedAt: null, snapshot: null, error });
+    async rollback(snapshotName: unknown, opts: {
+      expectedSlotId?: string;
+      expectedRevision?: string;
+      importLegacy?: boolean;
+    } = {}): Promise<PersonaRollbackResult> {
+      const ctx = resolveContext('slot');
+      const empty = (error: string, extra: Partial<PersonaRollbackResult> = {}): PersonaRollbackResult =>
+        ({ ok: false, restoredFrom: '', bytes: 0, updatedAt: null, snapshot: null, error, ...extra });
       if (!isValidSnapshotName(snapshotName)) return empty('invalid_snapshot');
-      const source = resolveSnapshotPath(historyDir, snapshotName);
+      if (opts.expectedSlotId && opts.expectedSlotId !== ctx.slotId) {
+        return empty('slot_mismatch', { activeSlotId: ctx.slotId, expectedSlotId: opts.expectedSlotId });
+      }
+      let currentContent = '';
+      let currentExists = false;
+      try {
+        currentContent = await readFile(ctx.readPath, 'utf8');
+        currentExists = true;
+      } catch {
+        currentExists = false;
+      }
+      const currentRevision = personaRevision(currentContent, currentExists);
+      if (opts.expectedRevision && opts.expectedRevision !== currentRevision) {
+        return empty('revision_conflict', { activeSlotId: ctx.slotId, expectedRevision: opts.expectedRevision, currentRevision });
+      }
+
+      const sourceDir = opts.importLegacy === true && ctx.legacyHistoryDir ? ctx.legacyHistoryDir : ctx.historyDir;
+      const source = resolveSnapshotPath(sourceDir, snapshotName);
       if (source === null) return empty('invalid_snapshot');
 
       let text: string;
@@ -529,18 +658,27 @@ export function createPersonaOps(deps: PersonaOpsDeps = {}): PersonaOps {
       let snapshot: string | null = null;
       try {
         // 回滚前先备份当前版本，避免回滚本身不可逆。
-        snapshot = await backupPersona(personaPath, historyDir, at, keep);
-        await atomicWriteFile(personaPath, text);
+        snapshot = await backupPersona(ctx.writePath, ctx.historyDir, at, keep);
+        await atomicWriteFile(ctx.writePath, text);
       } catch {
         return empty('persist_failed');
       }
       let updatedAt: string | null = null;
       try {
-        updatedAt = (await stat(personaPath)).mtime.toISOString();
+        updatedAt = (await stat(ctx.writePath)).mtime.toISOString();
       } catch {
         updatedAt = at.toISOString();
       }
-      return { ok: true, restoredFrom: snapshotName, bytes, updatedAt, snapshot };
+      return {
+        ok: true,
+        restoredFrom: snapshotName,
+        bytes,
+        updatedAt,
+        slotId: ctx.slotId,
+        targetPath: ctx.targetPath,
+        revision: personaRevision(text, true),
+        snapshot,
+      };
     },
   };
   return ops;
@@ -610,9 +748,15 @@ export async function handlePersonaCore(
       writeBusy = true;
       try {
         const applyAndCompact = body.applyAndCompact === true;
-        const result = await opsFor().save(check.text, { applyAndCompact });
+        const expectedSlotId = typeof body.expectedSlotId === 'string' && body.expectedSlotId.trim() ? body.expectedSlotId.trim() : undefined;
+        const expectedRevision = typeof body.expectedRevision === 'string' && body.expectedRevision.trim()
+          ? body.expectedRevision.trim()
+          : (typeof body.baseRevision === 'string' && body.baseRevision.trim() ? body.baseRevision.trim() : undefined);
+        const writeTarget = body.writeTarget === 'legacy_dsh' ? 'legacy_dsh' : 'slot';
+        const result = await opsFor().save(check.text, { applyAndCompact, expectedSlotId, expectedRevision, writeTarget });
         if (!result.ok) {
-          sendJson(res, 500, { ok: false, error: result.error ?? 'persist_failed' });
+          const status = result.error === 'slot_mismatch' || result.error === 'revision_conflict' ? 409 : 500;
+          sendJson(res, status, result);
           return;
         }
         sendJson(res, 200, result);
@@ -651,10 +795,21 @@ export async function handlePersonaRollback(
       }
       writeBusy = true;
       try {
-        const result = await opsFor().rollback(body.snapshotName);
+        const expectedSlotId = typeof body.expectedSlotId === 'string' && body.expectedSlotId.trim() ? body.expectedSlotId.trim() : undefined;
+        const expectedRevision = typeof body.expectedRevision === 'string' && body.expectedRevision.trim()
+          ? body.expectedRevision.trim()
+          : (typeof body.baseRevision === 'string' && body.baseRevision.trim() ? body.baseRevision.trim() : undefined);
+        const importLegacy = body.importLegacy === true;
+        const result = await opsFor().rollback(body.snapshotName, { expectedSlotId, expectedRevision, importLegacy });
         if (!result.ok) {
-          const status = result.error === 'snapshot_not_found' ? 404 : result.error === 'invalid_snapshot' ? 400 : 500;
-          sendJson(res, status, { ok: false, error: result.error ?? 'rollback_failed' });
+          const status = result.error === 'snapshot_not_found'
+            ? 404
+            : result.error === 'invalid_snapshot'
+              ? 400
+              : result.error === 'slot_mismatch' || result.error === 'revision_conflict'
+                ? 409
+                : 500;
+          sendJson(res, status, result);
           return;
         }
         sendJson(res, 200, result);

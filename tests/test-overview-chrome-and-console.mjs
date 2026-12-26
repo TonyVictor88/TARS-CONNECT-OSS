@@ -121,6 +121,7 @@ test('overview: deriveOverviewHero & resolveOption3Topology cover Full and Core/
     brains: liteBrains,
     entity: { ok: true, active: { slotId: 'default' } },
     inboxPending: 0,
+    chatState: { mode: 'lite', liteConfigured: true, brainAvailable: true, activeBrainId: 'openai-compat' },
   });
   assert.equal(heroLite.mode, 'lite');
   assert.equal(heroLite.verdictState, 'ok');

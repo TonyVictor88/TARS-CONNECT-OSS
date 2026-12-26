@@ -135,9 +135,10 @@ test('overview dynamic topology lays out arbitrary multi-adapter / multi-actuato
   assert.ok(topo.edges.some((e) => e.from === 'telegram-bridge' && e.to === 'entity-hub'));
   assert.ok(topo.edges.some((e) => e.from === 'entity-hub' && e.to === 'whisper-asr'));
 
-  // detectInstallMode recognizes a custom adapter plugin as full mode even without bridge/snowluma
-  assert.equal(sandbox.detectInstallMode({ items: [{ id: 'telegram-bridge', enabled: true, topologyRole: 'adapter' }] }), 'full');
-  assert.equal(sandbox.detectInstallMode({ items: [{ id: 'telegram-bridge', enabled: false, topologyRole: 'adapter' }] }), 'core');
+  // 413-04: non-QQ adapter plugins stay in core mode (no phantom QQ bridge repair); actual QQ plugins trigger full mode.
+  assert.equal(sandbox.detectInstallMode({ items: [{ id: 'telegram-bridge', enabled: true, topologyRole: 'adapter' }] }), 'core');
+  assert.equal(sandbox.detectInstallMode({ items: [{ id: 'bridge', enabled: true, topologyRole: 'adapter' }] }), 'full');
+  assert.equal(sandbox.detectInstallMode({ items: [{ id: 'bridge', enabled: false, topologyRole: 'adapter' }] }), 'core');
 });
 
 test('plugin-chrome respects self-declared chrome.hide and chrome.nativeServiceBar flags', async () => {

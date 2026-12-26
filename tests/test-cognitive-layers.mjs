@@ -54,8 +54,8 @@ test('resolvePersonaCoreOwnership detects legacy DSH fallback vs TARS slot owner
     setActiveSlotAtomic(root, 'demo');
     saveEntityConfigAtomic(root, 'demo', { displayName: 'Demo' });
 
-    // Stub in slot + substantive file in legacy DSH -> warns needsMigration.
-    fs.writeFileSync(slotPersona, '# stub\n短');
+    // Marked template stub in slot + substantive file in legacy DSH -> warns needsMigration.
+    fs.writeFileSync(slotPersona, '<!-- tars-persona-template -->\n# stub\n短');
     fs.writeFileSync(legacyPersona, '核心人物卡内容。'.repeat(20));
     const before = resolvePersonaCoreOwnership(root);
     assert.equal(before.source, 'legacy_dsh_fallback');

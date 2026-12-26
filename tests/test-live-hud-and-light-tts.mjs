@@ -128,7 +128,7 @@ test('tts-providers validates lightweight engines, loopback endpoints, and atomi
   }
 });
 
-test('plugins/live-hud & plugins/tts pass plugin loader with dynamic nav/topology/upstream declarations', () => {
+test('live-hud is merged into plugins/see v2.0.0 (no duplicate plugin) and plugins/tts exposes multi-backend routes', () => {
   const res = loadPlugins();
   assert.equal(res.ok, true);
   assert.equal(
@@ -138,12 +138,25 @@ test('plugins/live-hud & plugins/tts pass plugin loader with dynamic nav/topolog
   );
 
   const byId = new Map(res.items.map((p) => [p.id, p]));
-  const hud = byId.get('live-hud');
-  assert.ok(hud, 'live-hud plugin must load');
-  assert.equal(hud.navCategory, 'daily');
-  assert.equal(hud.topologyRole, 'actuator');
-  assert.equal(hud.updatePolicy, 'external_managed');
-  assert.equal(hud.upstream?.repo, 'https://github.com/k2-fsa/sherpa-onnx');
+  assert.equal(byId.has('live-hud'), false, 'standalone plugins/live-hud must be retired');
+
+  const see = byId.get('see');
+  assert.ok(see, 'see plugin must load');
+  assert.equal(see.version, '2.0.0');
+  const seeManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugins', 'see', 'manifest.json'), 'utf8'));
+  const seePaths = new Set((seeManifest.routes || []).map((r) => `${r.method} ${r.path}`));
+  for (const ep of [
+    'GET /api/see/hud/state',
+    'GET /api/see/hud/stream',
+    'POST /api/see/hud/config',
+    'POST /api/see/hud/mode',
+    'POST /api/see/hud/interrupt',
+    'POST /api/see/hud/reticle',
+    'POST /api/see/hud/utterance',
+    'POST /api/see/hud/audio',
+  ]) {
+    assert.ok(seePaths.has(ep), `see manifest missing merged HUD route: ${ep}`);
+  }
 
   const tts = byId.get('tts');
   assert.ok(tts, 'tts plugin must load');
@@ -153,9 +166,10 @@ test('plugins/live-hud & plugins/tts pass plugin loader with dynamic nav/topolog
   assert.ok(ttsPaths.has('POST /api/tts/engine'));
 
   const reg = JSON.parse(fs.readFileSync(path.join(ROOT, 'registry', 'index.json'), 'utf8'));
-  assert.ok(reg.plugins.some((p) => p.id === 'live-hud' && p.core === true));
+  assert.equal(reg.plugins.some((p) => p.id === 'live-hud'), false);
+  assert.ok(reg.plugins.some((p) => p.id === 'see' && p.version === '2.0.0'));
 
   const packSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'pack-release.mjs'), 'utf8');
-  assert.match(packSrc, /'live-hud'/);
+  assert.doesNotMatch(packSrc, /'live-hud'/);
   assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'zipvoice-server.py')), true);
 });

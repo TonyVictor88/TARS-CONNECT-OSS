@@ -285,7 +285,7 @@ export class TarsSaveBus {
     fs.mkdirSync(path.join(dir, 'snapshots'), { recursive: true });
 
     const now = Date.now();
-    const defaultPersona = input.personaText ?? `# ${agentName}\n\n## 身份\n本地优先的 AI 伙伴。\n`;
+    const defaultPersona = input.personaText ?? `<!-- tars-persona-template -->\n# ${agentName}\n\n## 身份\n本地优先的 AI 伙伴。\n`;
     writeAtomic(path.join(dir, 'L1-self', 'persona.md'), defaultPersona);
     writeAtomic(path.join(dir, 'L2-episodic', 'entries.json'), '[]\n');
     writeAtomic(path.join(dir, 'L3-social', 'notes.json'), JSON.stringify({ roomImpressions: {}, slang: {} }, null, 2) + '\n');

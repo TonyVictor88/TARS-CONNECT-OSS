@@ -76,16 +76,16 @@
     },
     {
       "id": "see",
-      "name": "实时陪看（See）",
+      "name": "自主陪伴（含伴随浮窗）",
       "category": "senses",
-      "version": "1.1.0",
+      "version": "2.0.0",
       "tier": 2,
       "core": false,
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "api:register:post", "legacy:proxy:get", "privacy:screen-read", "ui:render"],
       "installMode": "bundled",
       "riskTier": "high",
-      "description": "只读看屏与字幕陪看、帧差去重与事件黑板回溯。"
+      "description": "自主陪伴：四源陪看 + Skydive 伴随字幕浮窗/双工语音（sherpa-onnx SenseVoice + ZipVoice）+ 5Hz/30Hz 自主陪玩与一键急停。"
     },
     {
       "id": "wd-tagger",
@@ -99,19 +99,6 @@
       "installMode": "bundled",
       "riskTier": "medium",
       "description": "本地图像标签识别 Sidecar（按需下载 ONNX 模型）。"
-    },
-    {
-      "id": "live-hud",
-      "name": "实时伴随浮窗",
-      "category": "actuators",
-      "version": "0.1.0",
-      "tier": 1,
-      "core": true,
-      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
-      "permissions": ["api:register:get", "api:register:post", "ui:render"],
-      "installMode": "direct",
-      "riskTier": "medium",
-      "description": "Skydive 风格实时伴随字幕浮窗与双工语音交互：集成 sherpa-onnx（SenseVoice CPU 识别 + ZipVoice 轻量克隆）与 600ms 一键打断。"
     },
     {
       "id": "tts",

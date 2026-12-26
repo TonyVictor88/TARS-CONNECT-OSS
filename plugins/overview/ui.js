@@ -738,6 +738,20 @@ function deriveOverviewHero({ services, summary, plSum, brains, entity, inboxPen
     verdictState = 'down';
     title = '面板后端探测中断 · 只读安全模式';
     badge = 'OFFLINE';
+  } else if (chatState && chatState.selectionError) {
+    verdictState = 'down';
+    title = '大脑选择配置损坏 · 请重新选择大脑';
+    badge = mode === 'lite' ? 'CORE · 需重选大脑' : 'FULL · 需重选大脑';
+  } else if (mode === 'lite' && !chatState) {
+    verdictState = 'degraded';
+    title = '正在探测大脑与通道状态…';
+    badge = 'CORE · 探测中';
+  } else if (mode === 'lite' && chatState.brainAvailable !== true) {
+    verdictState = 'degraded';
+    title = chatState.liteConfigured === false
+      ? '尚未配置对话模型 · 请先完成引导配置'
+      : '当前大脑不可用 · 暂无法对话';
+    badge = 'CORE · 待配置';
   } else if (liteActive && mode === 'lite') {
     verdictState = 'ok';
     title = 'Lite 无桥直连就绪 · Web 对话与记忆可用';
@@ -776,17 +790,25 @@ function deriveOverviewHero({ services, summary, plSum, brains, entity, inboxPen
   const pendingCount = Number.isFinite(Number(inboxPending)) ? Math.max(0, Number(inboxPending)) : 0;
 
   const firstDown = residentDown.find((s) => s.id === 'bridge' || s.id === 'snowluma' || s.id === 'dsh-web') || residentDown[0] || null;
-  const primaryAction = firstDown
-    ? {
-      kind: 'heal',
-      serviceId: firstDown.id,
-      label: '一键拉起缺口（' + String(firstDown.label || firstDown.id).replace(/（.*?）/g, '').trim() + '）',
-    }
-    : {
-      kind: 'nav',
-      hash: '#chat',
-      label: mode === 'lite' ? '进入 Lite 直聊' : '进入直聊',
-    };
+  const primaryAction = chatState && chatState.selectionError
+    ? { kind: 'nav', hash: '#chat', label: '前往重选大脑' }
+    : (mode === 'lite' && chatState && chatState.brainAvailable !== true)
+      ? {
+        kind: 'nav',
+        hash: chatState.liteConfigured === false ? '#help/quick' : '#chat',
+        label: chatState.liteConfigured === false ? '打开配置引导' : '检查大脑状态',
+      }
+      : firstDown
+        ? {
+          kind: 'heal',
+          serviceId: firstDown.id,
+          label: '一键拉起缺口（' + String(firstDown.label || firstDown.id).replace(/（.*?）/g, '').trim() + '）',
+        }
+        : {
+          kind: 'nav',
+          hash: '#chat',
+          label: mode === 'lite' ? '进入 Lite 直聊' : '进入直聊',
+        };
 
   return {
     mode,
@@ -808,14 +830,13 @@ function isCoreVariantFromPlugins(plSum) {
 
 function detectInstallMode(pl) {
   if (!pl || !Array.isArray(pl.items)) return null;
-  const hasChannelPlugin = pl.items.some((p) => {
+  // 413-04: 仅当真正的 QQ 通道插件（bridge / snowluma）已启用时才判定为 full，
+  // 第三方非 QQ adapter 插件不应让总览误报或建议一键拉起 QQ 桥。
+  const hasQqChannelPlugin = pl.items.some((p) => {
     if (!p || p.enabled === false) return false;
-    return p.topologyRole === 'adapter'
-      || p.topologyRole === 'runtime'
-      || p.id === 'bridge'
-      || p.id === 'snowluma';
+    return p.id === 'bridge' || p.id === 'snowluma';
   });
-  return hasChannelPlugin ? 'full' : 'core';
+  return hasQqChannelPlugin ? 'full' : 'core';
 }
 
 function buildSvgEl(tag, attrs) {

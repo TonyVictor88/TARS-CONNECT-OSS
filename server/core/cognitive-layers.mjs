@@ -152,10 +152,24 @@ export function compileSystemPromptFromEnvelope(envelope, fallbackPrompt = '') {
   return sections.join('\n\n').trim();
 }
 
+export const PERSONA_TEMPLATE_MARKER = '<!-- tars-persona-template -->';
+const AUTO_STUB_RE = /^#\s+[^\r\n]+\r?\n+\s*##\s*身份\r?\n+本地优先的 AI 伙伴[。.]?\s*$/;
+
+/**
+ * Return true only for empty content or an auto-generated placeholder stub.
+ * Any explicit user-saved non-empty short persona card returns false (substantive).
+ */
+export function isPersonaTemplatePlaceholder(rawText) {
+  const trimmed = String(rawText ?? '').trim();
+  if (!trimmed) return true;
+  if (trimmed.includes(PERSONA_TEMPLATE_MARKER)) return true;
+  return AUTO_STUB_RE.test(trimmed);
+}
+
 /**
  * Resolve which file currently serves as the Persona Core source of truth.
  * Priority:
- *   1) Active TARS Entity Slot: user-data/saves/<slotId>/L1-self/persona.md (if present & substantive)
+ *   1) Active TARS Entity Slot: user-data/saves/<slotId>/L1-self/persona.md (if non-placeholder)
  *   2) Legacy DSH mirror: vivian/plugins/dsh-superagent-vivian/prompts/vivian-persona-core.md
  *   3) Active slot path even if empty/stub (so new installs create persona in TARS, never in DSH).
  */
@@ -171,21 +185,25 @@ export function resolvePersonaCoreOwnership(repoRoot, opts = {}) {
     'vivian-persona-core.md',
   );
 
-  let slotChars = 0;
-  let legacyChars = 0;
+  let slotRaw = '';
+  let legacyRaw = '';
   try {
-    if (fs.existsSync(slotPersonaPath)) slotChars = fs.readFileSync(slotPersonaPath, 'utf8').length;
+    if (fs.existsSync(slotPersonaPath)) slotRaw = fs.readFileSync(slotPersonaPath, 'utf8');
   } catch {
-    slotChars = 0;
+    slotRaw = '';
   }
   try {
-    if (fs.existsSync(legacyDshPath)) legacyChars = fs.readFileSync(legacyDshPath, 'utf8').length;
+    if (fs.existsSync(legacyDshPath)) legacyRaw = fs.readFileSync(legacyDshPath, 'utf8');
   } catch {
-    legacyChars = 0;
+    legacyRaw = '';
   }
 
-  // A stub <= 60 chars while a substantive legacy DSH persona exists flags a migration opportunity.
-  const needsMigration = slotChars <= 60 && legacyChars > 60;
+  const slotChars = slotRaw.length;
+  const legacyChars = legacyRaw.length;
+  const slotIsPlaceholder = isPersonaTemplatePlaceholder(slotRaw);
+  const legacyHasBody = !isPersonaTemplatePlaceholder(legacyRaw);
+
+  const needsMigration = slotIsPlaceholder && legacyHasBody;
   const source = needsMigration ? 'legacy_dsh_fallback' : 'entity_slot';
   return {
     slotId,
@@ -215,7 +233,7 @@ export function loadBrainSystemPromptForSlot(repoRoot, opts = {}) {
   } catch {
     rawPersona = '';
   }
-  const hasSubstantivePersona = rawPersona.length > 60;
+  const hasSubstantivePersona = rawPersona.length > 0 && !isPersonaTemplatePlaceholder(rawPersona);
   const personaText = hasSubstantivePersona
     ? rawPersona
     : (opts.fallbackPrompt ? '' : rawPersona);

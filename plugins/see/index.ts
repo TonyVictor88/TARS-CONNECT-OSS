@@ -26,6 +26,15 @@ import {
 import { bridgeApi } from '../../server/data/local/bridge-client.ts';
 import { createLumineController, parseTakeoverMode, type DualGpuSnapshot, type LumineRawEvent } from './lumine-controller.ts';
 import { normalizePerceptEvent, validateActionIntent, type EmbodimentAction } from '../../server/data/local/embodiment-bus.ts';
+import {
+  createLiveHudBus,
+  DEFAULT_LIVE_HUD_CONFIG,
+  sanitizeLiveHudConfig,
+  type LiveHudConfig,
+  type LiveHudEvent,
+} from '../../server/core/live-hud-bus.ts';
+import { handleWrite } from '../../server/plugins/write-gate.ts';
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
 export function guardSeeControlAction(
   action: EmbodimentAction,
@@ -1208,5 +1217,271 @@ export default {
         ctx.json(res, 502, { ok: false, error: reason.detail });
       }
     }, { readOnly: false, jsonBody: true, timeoutMs: 8000 });
+
+    /* ------------------------------------------------------------------ */
+    /* Live HUD（Skydive 风格实时伴随字幕浮窗 / 双工语音 / 600ms 统一打断） */
+    /* 原独立 plugins/live-hud 已并入本插件（自主陪伴 v2.0.0），消除底层冲突。 */
+    /* ------------------------------------------------------------------ */
+    const hudRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const hudConfigPath = path.join(hudRepoRoot, 'user-data', 'live-hud.json');
+    const readHudConfig = (): LiveHudConfig => {
+      try {
+        if (!existsSync(hudConfigPath)) return { ...DEFAULT_LIVE_HUD_CONFIG };
+        const raw = JSON.parse(readFileSync(hudConfigPath, 'utf8')) as Record<string, unknown>;
+        const checked = sanitizeLiveHudConfig(raw, DEFAULT_LIVE_HUD_CONFIG);
+        return checked.ok ? checked.config : { ...DEFAULT_LIVE_HUD_CONFIG };
+      } catch {
+        return { ...DEFAULT_LIVE_HUD_CONFIG };
+      }
+    };
+    const saveHudConfig = (cfg: LiveHudConfig): boolean => {
+      const payload = JSON.stringify({ schema: 'tars-live-hud-v1', updatedAt: new Date().toISOString(), ...cfg }, null, 2);
+      const tmp = `${hudConfigPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
+      try {
+        mkdirSync(path.dirname(hudConfigPath), { recursive: true });
+        writeFileSync(tmp, payload, 'utf8');
+        renameSync(tmp, hudConfigPath);
+        return true;
+      } catch {
+        try {
+          if (existsSync(tmp)) rmSync(tmp, { force: true });
+        } catch {
+          /* ignore cleanup */
+        }
+        return false;
+      }
+    };
+    const probeHudEndpoint = async (baseUrl: string): Promise<{ reachable: boolean; status: number | null; detail: string }> => {
+      if (!baseUrl) return { reachable: false, status: null, detail: 'unconfigured' };
+      for (const suffix of ['/health', '/']) {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 1200);
+        try {
+          const r = await fetch(`${baseUrl}${suffix}`, { method: 'GET', signal: ctl.signal });
+          clearTimeout(timer);
+          if (r.ok) return { reachable: true, status: r.status, detail: `ok (${r.status})` };
+          if (suffix === '/health' && r.status === 404) continue;
+          return { reachable: false, status: r.status, detail: `http_${r.status}` };
+        } catch (err) {
+          clearTimeout(timer);
+          if (suffix === '/health') continue;
+          const e = err as { name?: string };
+          return { reachable: false, status: null, detail: e?.name === 'AbortError' ? 'timeout' : 'offline' };
+        }
+      }
+      return { reachable: false, status: null, detail: 'offline' };
+    };
+    const resolveHudSelfOrigin = (req: { headers?: Record<string, unknown> }): string => {
+      const host = String(req.headers?.host || '127.0.0.1:3210').trim();
+      const safeHost = /^(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i.test(host) ? host : '127.0.0.1:3210';
+      return `http://${safeHost}`;
+    };
+    const hudBus = createLiveHudBus(readHudConfig());
+
+    ctx.addRoute('GET', '/api/see/hud/state', async (_req, res) => {
+      const snap = hudBus.getSnapshot();
+      const [asrProbe, ttsProbe] = await Promise.all([
+        snap.config.asrBackend === 'browser-webspeech'
+          ? Promise.resolve({ reachable: true, status: 200, detail: 'browser_native' })
+          : probeHudEndpoint(snap.config.asrEndpoint),
+        snap.config.ttsBackend === 'browser-speech'
+          ? Promise.resolve({ reachable: true, status: 200, detail: 'browser_native' })
+          : probeHudEndpoint(snap.config.ttsEndpoint),
+      ]);
+      ctx.json(res, 200, { ok: true, ...snap, probes: { asr: asrProbe, tts: ttsProbe } });
+    }, { readOnly: true, timeoutMs: 5000 });
+
+    ctx.addRoute('GET', '/api/see/hud/stream', async (req, res) => {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      const sendEvent = (name: string, payload: unknown) => {
+        try { res.write(`event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`); } catch { /* client closed */ }
+      };
+      sendEvent('init', hudBus.getSnapshot());
+      const unsub = hudBus.subscribe((ev: LiveHudEvent) => sendEvent(ev.type, ev));
+      const heartbeat = setInterval(() => {
+        try { res.write(': ping\n\n'); } catch { /* closed */ }
+      }, 25_000);
+      req.on('close', () => { clearInterval(heartbeat); unsub(); });
+    }, { readOnly: true, timeoutMs: 0 });
+
+    ctx.addRoute('POST', '/api/see/hud/config', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-config', 'config'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const updated = hudBus.updateConfig(body || {});
+          if (!updated.ok) return ctx.json(res, 400, { ok: false, error: updated.error, field: updated.field });
+          const persisted = saveHudConfig(updated.config);
+          ctx.json(res, 200, { ok: true, config: updated.config, persisted });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 8000, delegateTokenGate: true });
+
+    ctx.addRoute('POST', '/api/see/hud/mode', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-mode', 'mode'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const next = hudBus.setMode(body?.mode);
+          if (!next.ok) return ctx.json(res, 400, { ok: false, error: next.error });
+          saveHudConfig(next.config);
+          ctx.json(res, 200, { ok: true, mode: next.mode, config: next.config });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
+
+    ctx.addRoute('POST', '/api/see/hud/interrupt', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-interrupt', 'interrupt'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const reason = typeof body?.reason === 'string' ? body.reason : 'hud_barge_in';
+          const result = hudBus.interrupt(reason);
+          let estopTriggered = false;
+          if (lumine.getStatus().effectiveActive) {
+            estopTriggered = true;
+            void lumine.emergencyStop(reason);
+          }
+          ctx.json(res, 200, { ...result, estopTriggered });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
+
+    ctx.addRoute('POST', '/api/see/hud/reticle', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['reticle', 'hud-mode'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const r = hudBus.setReticle(body || {});
+          if (!r.ok) return ctx.json(res, r.blocked ? 403 : 400, { ok: false, blocked: r.blocked, error: r.reason });
+          ctx.json(res, 200, r);
+        },
+      });
+    }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
+
+    ctx.addRoute('POST', '/api/see/hud/utterance', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-utterance', 'utterance'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const text = typeof body?.text === 'string' ? body.text.trim() : '';
+          if (!text) return ctx.json(res, 400, { ok: false, error: 'text_empty' });
+          const speaker = typeof body?.speaker === 'string' ? body.speaker.trim() : '你';
+          const forwardToBrain = body?.forwardToBrain !== false;
+          const userSubtitle = hudBus.pushSubtitle({ role: 'user', speaker, text });
+          if (!forwardToBrain) {
+            return ctx.json(res, 200, { ok: true, userSubtitle, assistantReply: null, speechChunks: [] });
+          }
+          const selfOrigin = resolveHudSelfOrigin(req);
+          const genBefore = hudBus.getSnapshot().generation;
+          let replyText = '';
+          let brainError: string | null = null;
+          try {
+            const tokResp = await fetch(`${selfOrigin}/api/tokens`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pluginId: 'chat', family: 'chat', action: 'send' }),
+            });
+            const tokData = (await tokResp.json().catch(() => ({}))) as { token?: string };
+            const chatResp = await fetch(`${selfOrigin}/api/chat/send`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(tokData.token ? { 'X-Tars-Token': tokData.token } : {}),
+              },
+              body: JSON.stringify({ text, source: 'see-hud' }),
+            });
+            const chatJson = (await chatResp.json().catch(() => ({}))) as {
+              ok?: boolean; reply?: string; text?: string; assistant?: { text?: string }; error?: string;
+            };
+            if (chatResp.ok && chatJson.ok !== false) {
+              replyText = String(chatJson.reply || chatJson.assistant?.text || chatJson.text || '').trim();
+            } else {
+              brainError = String(chatJson.error || `chat_http_${chatResp.status}`);
+            }
+          } catch (err) {
+            brainError = String((err as Error)?.message || 'chat_unreachable');
+          }
+          if (hudBus.getSnapshot().generation !== genBefore) {
+            return ctx.json(res, 200, { ok: true, interrupted: true, userSubtitle, assistantReply: null, speechChunks: [] });
+          }
+          if (!replyText) {
+            const notice = brainError
+              ? `主脑暂未回复（${brainError}），字幕已记录。`
+              : '主脑已收到消息，正在后台响应。';
+            const sysSub = hudBus.pushSubtitle({ role: 'system', speaker: '系统', text: notice });
+            return ctx.json(res, 200, { ok: true, userSubtitle, systemSubtitle: sysSub, brainError, speechChunks: [] });
+          }
+          const enqueued = hudBus.enqueueAssistantSpeech(replyText, {
+            speaker: typeof body?.assistantSpeaker === 'string' ? body.assistantSpeaker : '伙伴',
+          });
+          ctx.json(res, 200, {
+            ok: true,
+            userSubtitle,
+            assistantSubtitle: enqueued.subtitle,
+            assistantReply: replyText,
+            generation: enqueued.generation,
+            speechChunks: enqueued.chunks,
+          });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 120_000, delegateTokenGate: true });
+
+    ctx.addRoute('POST', '/api/see/hud/audio', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['audio', 'hud-utterance'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const cfg = hudBus.getConfig();
+          if (cfg.asrBackend === 'browser-webspeech') {
+            return ctx.json(res, 400, { ok: false, error: 'browser_webspeech_client_side' });
+          }
+          const audioB64 = typeof body?.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+          if (!audioB64) return ctx.json(res, 400, { ok: false, error: 'audio_empty' });
+          const buf = Buffer.from(audioB64, 'base64');
+          if (buf.length === 0 || buf.length > 8 * 1024 * 1024) {
+            return ctx.json(res, 400, { ok: false, error: 'audio_size_invalid' });
+          }
+          const targetPath = cfg.asrBackend === 'whisper-cpp' ? '/inference' : '/v1/audio/transcriptions';
+          const form = new FormData();
+          form.append('file', new Blob([new Uint8Array(buf)], { type: 'audio/wav' }), 'utterance.wav');
+          form.set('response_format', 'json');
+          try {
+            const ctl = new AbortController();
+            const timer = setTimeout(() => ctl.abort(), 15_000);
+            const r = await fetch(`${cfg.asrEndpoint}${targetPath}`, { method: 'POST', body: form, signal: ctl.signal });
+            clearTimeout(timer);
+            if (!r.ok) return ctx.json(res, 502, { ok: false, error: `asr_http_${r.status}`, backend: cfg.asrBackend });
+            const j = (await r.json().catch(() => ({}))) as { text?: string; transcript?: string };
+            ctx.json(res, 200, { ok: true, text: String(j.text || j.transcript || '').trim(), backend: cfg.asrBackend });
+          } catch (err) {
+            const e = err as { name?: string };
+            ctx.json(res, 503, {
+              ok: false,
+              error: e?.name === 'AbortError' ? 'asr_timeout' : 'asr_unreachable',
+              backend: cfg.asrBackend,
+              endpoint: cfg.asrEndpoint,
+            });
+          }
+        },
+      });
+    }, { readOnly: false, timeoutMs: 25_000, delegateTokenGate: true });
   }
 };

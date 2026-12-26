@@ -49,7 +49,7 @@ def build_zipvoice_tts(model_dir: Path, provider: str, num_threads: int) -> "she
     vocoder = _pick_file(model_dir, ["vocos_24khz.onnx", "vocoder.onnx"])
     tokens = _pick_file(model_dir, ["tokens.txt"])
     lexicon = _pick_file(model_dir, ["lexicon.txt"])
-    data_dir = str(model_dir / "espeak-ng-data") if (model_dir / "espeak-ng-data").is_dir() else ""
+    data_dir = "" if lexicon else (str(model_dir / "espeak-ng-data") if (model_dir / "espeak-ng-data").is_dir() else "")
 
     if not (encoder and decoder and vocoder and tokens):
         raise FileNotFoundError(
@@ -57,7 +57,7 @@ def build_zipvoice_tts(model_dir: Path, provider: str, num_threads: int) -> "she
             f"(need encoder/decoder/vocoder/tokens.txt)"
         )
 
-    zipvoice_cfg = sherpa_onnx.OfflineTtsZipVoiceModelConfig(
+    zipvoice_cfg = sherpa_onnx.OfflineTtsZipvoiceModelConfig(
         tokens=tokens,
         encoder=encoder,
         decoder=decoder,
@@ -142,14 +142,13 @@ def create_app(tts: "sherpa_onnx.OfflineTts", default_steps: int, provider_name:
 
         t0 = time.perf_counter()
         with lock:
-            gen_cfg = sherpa_onnx.GenerationConfig(
-                speed=spd,
-                num_steps=steps,
-                reference_audio=ref_samples,
-                reference_sample_rate=ref_sr,
-                reference_text=ref_text.strip(),
-            )
-            audio = tts.generate(clean_text, config=gen_cfg)
+            gen_cfg = sherpa_onnx.GenerationConfig()
+            gen_cfg.speed = spd
+            gen_cfg.num_steps = steps
+            gen_cfg.reference_audio = ref_samples.tolist()
+            gen_cfg.reference_sample_rate = ref_sr
+            gen_cfg.reference_text = ref_text.strip()
+            audio = tts.generate(clean_text, gen_cfg)
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
 
         if not audio.samples:
