@@ -594,9 +594,176 @@ export interface CompanionRecap {
 
 const MODE_LABEL_ZH: Record<LiveHudMode, string> = {
   companion: '伴随只读',
-  control: '准星操控',
+  control: '鼠标操控',
   passive: '静默旁观',
 };
+
+export interface DynamicModelChoice {
+  readonly visionModel: string | null;
+  readonly fastChatModel: string | null;
+  readonly thinkChatModel: string | null;
+}
+
+/**
+ * Pure dynamic model selector from an OpenAI-compatible `/v1/models` response.
+ * Zero hardcoded model IDs: selects resident vision-capable models and thinking aliases dynamically.
+ */
+export function pickDynamicModels(payload: unknown): DynamicModelChoice {
+  const data = Array.isArray((payload as { data?: unknown })?.data)
+    ? ((payload as { data: Array<Record<string, unknown>> }).data)
+    : [];
+  const items = data.filter((m) => m && typeof m.id === 'string' && String(m.id).trim().length > 0);
+  if (items.length === 0) {
+    return { visionModel: null, fastChatModel: null, thinkChatModel: null };
+  }
+  const resident = items.filter((m) => m.resident !== false);
+  const pool = resident.length > 0 ? resident : items;
+
+  const isVisionCapable = (m: Record<string, unknown>): boolean => {
+    if (m.vision === true) return true;
+    const arch = m.architecture as { input_modalities?: unknown } | undefined;
+    if (Array.isArray(arch?.input_modalities) && arch.input_modalities.includes('image')) return true;
+    const caps = Array.isArray(m.capabilities) ? m.capabilities : [];
+    if (caps.includes('multimodal') || caps.includes('vision')) return true;
+    return false;
+  };
+  const visionHit = pool.find(isVisionCapable) || items.find(isVisionCapable) || null;
+  const visionModel = visionHit ? String(visionHit.id) : null;
+
+  const byBudgetAsc = pool
+    .filter((m) => typeof m.thinking_budget === 'number')
+    .sort((a, b) => Number(a.thinking_budget) - Number(b.thinking_budget));
+  const noThink = byBudgetAsc.find((m) => Number(m.thinking_budget) === 0);
+  const lightThink = byBudgetAsc.find((m) => Number(m.thinking_budget) > 0 && Number(m.thinking_budget) <= 1024);
+  const idMatch = (re: RegExp) => pool.find((m) => re.test(String(m.id))) || null;
+
+  const fastChat =
+    noThink ||
+    idMatch(/no[-_ ]?think/i) ||
+    idMatch(/swift|lite|fast/i) ||
+    visionHit ||
+    pool[0];
+  const thinkChat =
+    lightThink ||
+    idMatch(/chat\s*fast|think/i) ||
+    visionHit ||
+    fastChat;
+
+  return {
+    visionModel,
+    fastChatModel: fastChat ? String(fastChat.id) : null,
+    thinkChatModel: thinkChat ? String(thinkChat.id) : null,
+  };
+}
+
+export interface MonitorIntent {
+  readonly scope: 'active' | 'window' | 'screen';
+  readonly windowHint?: string;
+  readonly screenHint?: 'left' | 'right' | 'bottom' | 'primary';
+}
+
+/**
+ * Pure intent resolver picking which monitor/window to observe so cross-monitor commands
+ * (e.g. "左屏" or "把B站视频继续播放") capture the right screen even when another window has focus.
+ */
+export function resolveMonitorIntent(rawText: string): MonitorIntent {
+  const t = String(rawText || '').toLowerCase();
+  let screenHint: MonitorIntent['screenHint'];
+  if (/(左屏|左边.*屏|左侧.*屏|left\s*screen|left\s*monitor)/.test(t)) screenHint = 'left';
+  else if (/(右屏|右边.*屏|右侧.*屏|right\s*screen|right\s*monitor)/.test(t)) screenHint = 'right';
+  else if (/(下屏|下面.*屏|底部.*屏|底下.*屏|bottom\s*screen)/.test(t)) screenHint = 'bottom';
+  else if (/(主屏|中间.*屏|primary\s*screen|main\s*screen)/.test(t)) screenHint = 'primary';
+
+  const hints: Array<{ re: RegExp; hint: string }> = [
+    { re: /(b站|哔哩哔哩|bilibili|视频|番剧|播放|暂停|弹幕)/i, hint: 'bilibili|哔哩哔哩|chrome|edge|firefox|potplayer|vlc' },
+    { re: /(youtube|油管)/i, hint: 'youtube|chrome|edge|firefox' },
+    { re: /(浏览器|网页|chrome|标签页)/i, hint: 'chrome|edge|firefox' },
+    { re: /(edge浏览器|edge)/i, hint: 'edge' },
+    { re: /(网易云|qq音乐|音乐|歌曲|切歌)/i, hint: '网易云|qq音乐|music|spotify|bilibili' },
+    { re: /(微信|wechat)/i, hint: '微信|wechat' },
+    { re: /(qq|企鹅)/i, hint: 'qq' },
+    { re: /(vscode|代码|编辑器|cursor|ide)/i, hint: 'visual studio code|vscode|cursor|antigravity' },
+    { re: /(记事本|notepad|文档|word|excel|ppt)/i, hint: 'notepad|记事本|word|excel|powerpoint|wps' },
+    { re: /(steam|游戏|纪念碑谷)/i, hint: 'steam|game|纪念碑谷' },
+  ];
+  for (const h of hints) {
+    if (h.re.test(t)) {
+      return { scope: 'window', windowHint: h.hint, screenHint };
+    }
+  }
+  if (screenHint) return { scope: 'screen', screenHint };
+  return { scope: 'active' };
+}
+
+export interface ParsedHudAction {
+  readonly kind: string;
+  readonly id?: number;
+  readonly x?: number;
+  readonly y?: number;
+  readonly dx?: number;
+  readonly dy?: number;
+  readonly toX?: number;
+  readonly toY?: number;
+  readonly w?: number;
+  readonly h?: number;
+  readonly key?: string;
+  readonly combo?: string;
+  readonly delta?: number;
+  readonly text?: string;
+  readonly submit?: boolean;
+  readonly label?: string;
+  readonly continue?: boolean;
+}
+
+/**
+ * Pure parser stripping `<think>...</think>`, extracting `[[ACTION:{...}]]` tags,
+ * and removing unnatural CJK<->ASCII Pangu spaces so TTS speaks fluently.
+ */
+export function parseHudReplyAndActions(rawText: string): {
+  cleanText: string;
+  actions: ParsedHudAction[];
+} {
+  let working = String(rawText ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const actions: ParsedHudAction[] = [];
+  const re = /\[\[ACTION:\s*(\{[\s\S]*?\})\s*\]\]/g;
+  working = working.replace(re, (_full, jsonStr: string) => {
+    try {
+      const obj = JSON.parse(jsonStr) as Record<string, unknown>;
+      if (obj && typeof obj.kind === 'string' && obj.kind.trim()) {
+        actions.push({
+          kind: obj.kind.trim().toLowerCase(),
+          ...(obj.id !== undefined ? { id: Number(obj.id) } : {}),
+          ...(obj.x !== undefined ? { x: Number(obj.x) } : {}),
+          ...(obj.y !== undefined ? { y: Number(obj.y) } : {}),
+          ...(obj.dx !== undefined ? { dx: Number(obj.dx) } : {}),
+          ...(obj.dy !== undefined ? { dy: Number(obj.dy) } : {}),
+          ...(obj.toX !== undefined ? { toX: Number(obj.toX) } : {}),
+          ...(obj.toY !== undefined ? { toY: Number(obj.toY) } : {}),
+          ...(obj.w !== undefined ? { w: Number(obj.w) } : {}),
+          ...(obj.h !== undefined ? { h: Number(obj.h) } : {}),
+          ...(typeof obj.key === 'string' ? { key: obj.key.trim().toLowerCase() } : {}),
+          ...(typeof obj.combo === 'string' ? { combo: obj.combo.trim().toLowerCase() } : {}),
+          ...(obj.delta !== undefined ? { delta: Number(obj.delta) } : {}),
+          ...(typeof obj.text === 'string' ? { text: obj.text } : {}),
+          ...(obj.submit === true ? { submit: true } : {}),
+          ...(typeof obj.label === 'string' ? { label: obj.label.trim().slice(0, 60) } : {}),
+          ...(obj.continue === true ? { continue: true } : {}),
+        });
+      }
+    } catch {
+      /* ignore malformed action tag */
+    }
+    return '';
+  });
+  const cleanText = working
+    .replace(/([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])\s+([A-Za-z0-9])/g, '$1$2')
+    .replace(/([A-Za-z0-9])\s+([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])/g, '$1$2')
+    .replace(/([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])\s+([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])/g, '$1$2')
+    .replace(/\s+([，。！？；：、,.!?;:])/g, '$1')
+    .replace(/([，。！？；：、])\s+/g, '$1')
+    .trim();
+  return { cleanText, actions };
+}
 
 function clipQuote(raw: string, maxChars: number): string {
   const clean = String(raw || '').replace(/\s+/g, ' ').trim();
@@ -874,6 +1041,31 @@ export function createLiveHudBus(
     });
   }
 
+  function hydrateSubtitles(items: readonly Partial<SubtitleItem>[]): number {
+    if (!Array.isArray(items) || items.length === 0) return 0;
+    subtitles.length = 0;
+    let maxSeq = seq;
+    for (const raw of items.slice(-maxSubtitles)) {
+      if (!raw || (raw.role !== 'user' && raw.role !== 'assistant' && raw.role !== 'system')) continue;
+      const text = String(raw.text ?? '').replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `sub-${++maxSeq}`;
+      const m = /^sub-(\d+)$/.exec(id);
+      if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
+      subtitles.push({
+        id,
+        role: raw.role,
+        speaker: String(raw.speaker ?? '').trim() || (raw.role === 'user' ? '你' : raw.role === 'assistant' ? '伙伴' : '系统'),
+        text: text.slice(0, 600),
+        generation: Number.isFinite(Number(raw.generation)) ? Number(raw.generation) : 0,
+        ts: Number.isFinite(Number(raw.ts)) ? Number(raw.ts) : now(),
+        ...(raw.meta && typeof raw.meta === 'object' ? { meta: raw.meta } : {}),
+      });
+    }
+    seq = Math.max(seq, maxSeq);
+    return subtitles.length;
+  }
+
   return {
     getConfig: () => config,
     getSnapshot,
@@ -881,6 +1073,7 @@ export function createLiveHudBus(
     setMode,
     setReticle,
     pushSubtitle,
+    hydrateSubtitles,
     enqueueAssistantSpeech,
     evaluatePartialSpeech,
     interrupt,

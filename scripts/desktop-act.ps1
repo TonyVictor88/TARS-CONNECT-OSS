@@ -1,63 +1,332 @@
-# SPDX-License-Identifier: MIT
-# Safe, bounded Windows desktop helper for TARS-CONNECT Live HUD.
-# Supports:
-#   -Mode capture : captures active/full monitor scaled to JPEG as base64 JSON
-#   -Mode click   : left click at normalized (0..1) virtual screen coordinates (restores real cursor)
-#   -Mode dclick  : left double-click at normalized (0..1) coordinates (restores real cursor)
-#   -Mode key     : safe allow-listed hotkey/media key press (space/enter/esc/left/right/up/down/pageup/pagedown/m/f/k)
-#   -Mode scroll  : vertical mouse wheel scroll (-360 down / +360 up)
+﻿# SPDX-License-Identifier: MIT
+# Safe, bounded, Per-Monitor DPI-aware (v2) Windows desktop Observe/Act/Verify helper for TARS-CONNECT Live HUD.
+#
+# Modes:
+#   observe : atomic single-shot monitor capture + UIA Set-of-Mark [1..N] overlay + ruler grid + last-click marker + fingerprint
+#   capture : plain monitor capture (active/full/screen)
+#   click   : SendInput left click at normalized (0..1) virtual screen coords (hover settle + restores real cursor)
+#   dclick  : SendInput left double-click (hover settle + restores real cursor)
+#   rclick  : SendInput right click (hover settle + restores real cursor)
+#   invoke  : UIA AutomationElement.FromPoint InvokePattern/TogglePattern fallback at normalized (0..1) VS coords
+#   key     : allow-listed key press (with optional FocusHwnd)
+#   hotkey  : allow-listed safe hotkey combo (with optional FocusHwnd)
+#   scroll  : mouse wheel scroll at optional target coords (restores real cursor)
+#   type    : Unicode text input via SendInput KEYEVENTF_UNICODE (never touches clipboard)
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('capture', 'click', 'dclick', 'key', 'scroll')]
+  [ValidateSet('observe', 'capture', 'click', 'dclick', 'rclick', 'invoke', 'key', 'hotkey', 'scroll', 'type')]
   [string]$Mode,
   [double]$X = 0.5,
   [double]$Y = 0.5,
-  [int]$MaxWidth = 1024,
-  [int]$Quality = 72,
-  [ValidateSet('active', 'full')]
+  [int]$MaxWidth = 1280,
+  [int]$Quality = 74,
+  [int]$MaxMarks = 42,
+  [ValidateSet('active', 'window', 'screen', 'full')]
   [string]$Scope = 'active',
+  [string]$WindowHint = '',
+  [int]$ScreenIndex = -1,
+  [double]$LastClickX = -1,
+  [double]$LastClickY = -1,
   [string]$Key = '',
-  [int]$ScrollDelta = -360
+  [string]$Combo = '',
+  [string]$Text = '',
+  [switch]$Submit,
+  [int]$ScrollDelta = -480,
+  [int64]$FocusHwnd = 0,
+  [switch]$VerifyDiff,
+  [int]$RectLeft = 0,
+  [int]$RectTop = 0,
+  [int]$RectWidth = 0,
+  [int]$RectHeight = 0
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
 
 try {
-  Add-Type -AssemblyName System.Drawing
-  Add-Type -AssemblyName System.Windows.Forms
   Add-Type -TypeDefinition @"
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
+
 public static class TarsActWin {
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, UIntPtr dwExtraInfo);
-  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct MOUSEINPUT {
+    public int dx;
+    public int dy;
+    public int mouseData;
+    public uint dwFlags;
+    public uint time;
+    public UIntPtr dwExtraInfo;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct KEYBDINPUT {
+    public ushort wVk;
+    public ushort wScan;
+    public uint dwFlags;
+    public uint time;
+    public UIntPtr dwExtraInfo;
+  }
+
+  [StructLayout(LayoutKind.Explicit)]
+  public struct InputUnion {
+    [FieldOffset(0)] public MOUSEINPUT mi;
+    [FieldOffset(0)] public KEYBDINPUT ki;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct INPUT {
+    public uint type;
+    public InputUnion u;
+  }
+
+  public const uint INPUT_MOUSE = 0;
+  public const uint INPUT_KEYBOARD = 1;
+  public const uint MOUSEEVENTF_MOVE = 0x0001;
   public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
   public const uint MOUSEEVENTF_LEFTUP = 0x0004;
+  public const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+  public const uint MOUSEEVENTF_RIGHTUP = 0x0010;
   public const uint MOUSEEVENTF_WHEEL = 0x0800;
+  public const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+  public const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
   public const uint KEYEVENTF_KEYUP = 0x0002;
+  public const uint KEYEVENTF_UNICODE = 0x0004;
+  public const int SW_RESTORE = 9;
+
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+  public static void EnablePerMonitorDpi() {
+    try {
+      if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) { SetProcessDPIAware(); }
+    } catch {
+      try { SetProcessDPIAware(); } catch { }
+    }
+  }
+
+  public static bool BringToFront(IntPtr hwnd) {
+    if (hwnd == IntPtr.Zero) return false;
+    try {
+      if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+      IntPtr fg = GetForegroundWindow();
+      if (fg == hwnd) return true;
+      uint pid1 = 0, pid2 = 0;
+      uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out pid1) : 0;
+      uint tgtThread = GetWindowThreadProcessId(hwnd, out pid2);
+      uint curThread = GetCurrentThreadId();
+      bool attachedFg = false, attachedTgt = false;
+      try {
+        if (fgThread != 0 && fgThread != curThread) attachedFg = AttachThreadInput(curThread, fgThread, true);
+        if (tgtThread != 0 && tgtThread != curThread) attachedTgt = AttachThreadInput(curThread, tgtThread, true);
+        SetForegroundWindow(hwnd);
+      } finally {
+        if (attachedFg) AttachThreadInput(curThread, fgThread, false);
+        if (attachedTgt) AttachThreadInput(curThread, tgtThread, false);
+      }
+      return GetForegroundWindow() == hwnd;
+    } catch {
+      return false;
+    }
+  }
+
+  public static IntPtr FindWindowByHint(string pattern) {
+    if (string.IsNullOrWhiteSpace(pattern)) return IntPtr.Zero;
+    string[] tokens = pattern.ToLowerInvariant().Split(new char[] { '|', ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+    IntPtr best = IntPtr.Zero;
+    int bestScore = 0;
+    IntPtr fg = GetForegroundWindow();
+    EnumWindows((hWnd, lParam) => {
+      if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
+      var sb = new StringBuilder(256);
+      GetWindowText(hWnd, sb, 256);
+      string title = sb.ToString();
+      if (string.IsNullOrWhiteSpace(title)) return true;
+      if (title.StartsWith("TARS LIVE HUD") || title.StartsWith("TARS LIVE RETICLE")) return true;
+      string tl = title.ToLowerInvariant();
+      int score = 0;
+      foreach (string tk in tokens) {
+        if (tk.Length >= 1 && tl.Contains(tk)) score += 10;
+      }
+      if (score > 0 && hWnd == fg) score += 3;
+      if (score > bestScore) {
+        bestScore = score;
+        best = hWnd;
+      }
+      return true;
+    }, IntPtr.Zero);
+    return best;
+  }
+
+  public static void SendMouseAbs(int px, int py, int vsLeft, int vsTop, int vsWidth, int vsHeight, uint extraFlags, int wheelDelta) {
+    int dx = (int)Math.Round(((double)(px - vsLeft) * 65535.0) / Math.Max(1, vsWidth - 1));
+    int dy = (int)Math.Round(((double)(py - vsTop) * 65535.0) / Math.Max(1, vsHeight - 1));
+    dx = Math.Max(0, Math.Min(65535, dx));
+    dy = Math.Max(0, Math.Min(65535, dy));
+    var inp = new INPUT();
+    inp.type = INPUT_MOUSE;
+    inp.u.mi.dx = dx;
+    inp.u.mi.dy = dy;
+    inp.u.mi.mouseData = wheelDelta;
+    inp.u.mi.dwFlags = MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_ABSOLUTE | extraFlags;
+    SendInput(1, new INPUT[] { inp }, Marshal.SizeOf(typeof(INPUT)));
+  }
+
+  public static void SendVk(ushort vk, bool keyUp) {
+    var inp = new INPUT();
+    inp.type = INPUT_KEYBOARD;
+    inp.u.ki.wVk = vk;
+    inp.u.ki.dwFlags = keyUp ? KEYEVENTF_KEYUP : 0;
+    SendInput(1, new INPUT[] { inp }, Marshal.SizeOf(typeof(INPUT)));
+  }
+
+  public static void SendUnicodeString(string text) {
+    if (string.IsNullOrEmpty(text)) return;
+    var list = new List<INPUT>(text.Length * 2);
+    foreach (char ch in text) {
+      var d = new INPUT();
+      d.type = INPUT_KEYBOARD;
+      d.u.ki.wScan = ch;
+      d.u.ki.dwFlags = KEYEVENTF_UNICODE;
+      list.Add(d);
+      var u = new INPUT();
+      u.type = INPUT_KEYBOARD;
+      u.u.ki.wScan = ch;
+      u.u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+      list.Add(u);
+    }
+    SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+  }
 }
 "@
 
+  # Enable Per-Monitor v2 DPI awareness BEFORE touching Screen / Graphics / UIA
+  [TarsActWin]::EnablePerMonitorDpi()
+  Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
+
   $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
-  if ($Mode -eq 'capture') {
-    $capBounds = $vs
-    if ($Scope -eq 'active') {
-      try {
-        $fg = [TarsActWin]::GetForegroundWindow()
-        if ($fg -ne [IntPtr]::Zero) {
-          $capBounds = [System.Windows.Forms.Screen]::FromHandle($fg).Bounds
-        } else {
-          $capBounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-        }
-      } catch {
-        $capBounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $allScreens = [System.Windows.Forms.Screen]::AllScreens
+  $screensInfo = @()
+  for ($si = 0; $si -lt $allScreens.Length; $si++) {
+    $sc = $allScreens[$si]
+    $screensInfo += @{
+      index = $si
+      device = [string]$sc.DeviceName
+      primary = [bool]$sc.Primary
+      left = [int]$sc.Bounds.Left
+      top = [int]$sc.Bounds.Top
+      width = [int]$sc.Bounds.Width
+      height = [int]$sc.Bounds.Height
+    }
+  }
+
+  function Sample-Grayscale([int]$left, [int]$top, [int]$width, [int]$height, [int]$gw, [int]$gh) {
+    $bmp = New-Object System.Drawing.Bitmap([Math]::Max(1, $width), [Math]::Max(1, $height))
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($left, $top, 0, 0, $bmp.Size)
+    $g.Dispose()
+    $small = New-Object System.Drawing.Bitmap($gw, $gh)
+    $g2 = [System.Drawing.Graphics]::FromImage($small)
+    $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::Low
+    $g2.DrawImage($bmp, 0, 0, $gw, $gh)
+    $g2.Dispose()
+    $bmp.Dispose()
+    $buf = New-Object byte[] ($gw * $gh)
+    $k = 0
+    for ($yy = 0; $yy -lt $gh; $yy++) {
+      for ($xx = 0; $xx -lt $gw; $xx++) {
+        $c = $small.GetPixel($xx, $yy)
+        $buf[$k] = [byte]([Math]::Min(255, [int](0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B)))
+        $k++
       }
     }
+    $small.Dispose()
+    return ,$buf
+  }
+
+  function Compute-Diff([byte[]]$a, [byte[]]$b, [int]$thr = 10) {
+    $n = [Math]::Min($a.Length, $b.Length)
+    if ($n -le 0) { return 0.0 }
+    $changed = 0
+    for ($i = 0; $i -lt $n; $i++) {
+      if ([Math]::Abs([int]$a[$i] - [int]$b[$i]) -gt $thr) { $changed++ }
+    }
+    return [Math]::Round($changed / [double]$n, 4)
+  }
+
+  function Resolve-TargetMonitor {
+    $targetHwnd = [IntPtr]::Zero
+    if ($WindowHint -and $WindowHint.Trim().Length -gt 0) {
+      $hintHwnd = [TarsActWin]::FindWindowByHint($WindowHint)
+      if ($hintHwnd -ne [IntPtr]::Zero) {
+        $targetHwnd = $hintHwnd
+      }
+    }
+    if ($targetHwnd -eq [IntPtr]::Zero) {
+      $fg = [TarsActWin]::GetForegroundWindow()
+      if ($fg -ne [IntPtr]::Zero) {
+        $sb = New-Object System.Text.StringBuilder 256
+        [void][TarsActWin]::GetWindowText($fg, $sb, 256)
+        $t = $sb.ToString()
+        if (-not ($t.StartsWith('TARS LIVE HUD') -or $t.StartsWith('TARS LIVE RETICLE'))) {
+          $targetHwnd = $fg
+        }
+      }
+    }
+
+    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    if ($Scope -eq 'full') {
+      $bounds = $vs
+    } elseif ($Scope -eq 'screen' -and $ScreenIndex -ge 0 -and $ScreenIndex -lt $allScreens.Length) {
+      $bounds = $allScreens[$ScreenIndex].Bounds
+    } elseif ($targetHwnd -ne [IntPtr]::Zero) {
+      $bounds = [System.Windows.Forms.Screen]::FromHandle($targetHwnd).Bounds
+    }
+    return @{ hwnd = $targetHwnd; bounds = $bounds }
+  }
+
+  function Get-CaptureBoundsForDiff {
+    if ($RectWidth -gt 40 -and $RectHeight -gt 40) {
+      return New-Object System.Drawing.Rectangle($RectLeft, $RectTop, $RectWidth, $RectHeight)
+    }
+    if ($FocusHwnd -gt 0) {
+      try {
+        return [System.Windows.Forms.Screen]::FromHandle([IntPtr]$FocusHwnd).Bounds
+      } catch { }
+    }
+    $pt = New-Object TarsActWin+POINT
+    if ([TarsActWin]::GetCursorPos([ref]$pt)) {
+      return [System.Windows.Forms.Screen]::FromPoint((New-Object System.Drawing.Point($pt.X, $pt.Y))).Bounds
+    }
+    return [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  }
+
+  # ==================== OBSERVE / CAPTURE ====================
+  if ($Mode -eq 'observe' -or $Mode -eq 'capture') {
+    $resolved = Resolve-TargetMonitor
+    $capBounds = $resolved.bounds
+    $targetHwnd = $resolved.hwnd
+
     $bmp = New-Object System.Drawing.Bitmap($capBounds.Width, $capBounds.Height)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($capBounds.Left, $capBounds.Top, 0, 0, $bmp.Size)
@@ -69,9 +338,182 @@ public static class TarsActWin {
     $g2 = [System.Drawing.Graphics]::FromImage($scaled)
     $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear
     $g2.DrawImage($bmp, 0, 0, $targetW, $targetH)
-    $g2.Dispose()
     $bmp.Dispose()
 
+    # Optional Set-of-Mark UIA overlay + subtle coordinate ruler + last-click crosshair
+    $marks = New-Object System.Collections.ArrayList
+    $winInfo = $null
+    if ($Mode -eq 'observe') {
+      # Build lightweight grayscale fingerprint from clean frame (before overlays)
+      $fpBmp = New-Object System.Drawing.Bitmap(64, 36)
+      $gFp = [System.Drawing.Graphics]::FromImage($fpBmp)
+      $gFp.DrawImage($scaled, 0, 0, 64, 36)
+      $gFp.Dispose()
+      $fpBytes = New-Object byte[] (64 * 36)
+      $fpK = 0
+      for ($fy = 0; $fy -lt 36; $fy++) {
+        for ($fx = 0; $fx -lt 64; $fx++) {
+          $fc = $fpBmp.GetPixel($fx, $fy)
+          $fpBytes[$fpK] = [byte]([Math]::Min(255, [int](0.299 * $fc.R + 0.587 * $fc.G + 0.114 * $fc.B)))
+          $fpK++
+        }
+      }
+      $fpBmp.Dispose()
+      $fpB64 = [Convert]::ToBase64String($fpBytes)
+
+      # Extract UIA controls from the target window (strictly read-only)
+      if ($targetHwnd -ne [IntPtr]::Zero) {
+        try {
+          $root = [System.Windows.Automation.AutomationElement]::FromHandle($targetHwnd)
+          if ($null -ne $root) {
+            $wr = $root.Current.BoundingRectangle
+            $winInfo = @{
+              title = [string]$root.Current.Name
+              className = [string]$root.Current.ClassName
+              processId = [int]$root.Current.ProcessId
+              hwnd = [int64]$targetHwnd
+              rect = @{
+                left = [int][Math]::Round($wr.Left)
+                top = [int][Math]::Round($wr.Top)
+                width = [int][Math]::Round($wr.Width)
+                height = [int][Math]::Round($wr.Height)
+              }
+            }
+            $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+            $q = New-Object System.Collections.Queue
+            $q.Enqueue($root)
+            $visited = 0
+            $maxVisit = 520
+            $seenKeys = New-Object 'System.Collections.Generic.HashSet[string]'
+            $interesting = @('Button', 'Edit', 'ComboBox', 'CheckBox', 'RadioButton', 'TabItem', 'MenuItem', 'Hyperlink', 'ListItem', 'Slider')
+
+            while ($q.Count -gt 0 -and $marks.Count -lt $MaxMarks -and $visited -lt $maxVisit) {
+              $el = $q.Dequeue()
+              $visited++
+              try {
+                $cur = $el.Current
+                if (-not $cur.IsOffscreen -and $cur.IsEnabled) {
+                  $st = ([string]$cur.ControlType.ProgrammaticName) -replace '^ControlType\.', ''
+                  $isPass = [bool]$cur.IsPassword
+                  $nm = if ($isPass) { '[PASSWORD_MASKED]' } else { ([string]$cur.Name).Trim() }
+                  $r = $cur.BoundingRectangle
+                  if ($st -in $interesting -and $r.Width -ge 10 -and $r.Height -ge 10 -and ($nm.Length -gt 0 -or $isPass)) {
+                    $cxAbs = [double]$r.Left + ([double]$r.Width / 2.0)
+                    $cyAbs = [double]$r.Top + ([double]$r.Height / 2.0)
+                    if ($cxAbs -ge $capBounds.Left -and $cxAbs -le ($capBounds.Left + $capBounds.Width) -and
+                        $cyAbs -ge $capBounds.Top -and $cyAbs -le ($capBounds.Top + $capBounds.Height)) {
+                      # Dedup elements sitting at nearly identical pixel centers
+                      $dk = "$([int][Math]::Round($cxAbs / 12.0)),$([int][Math]::Round($cyAbs / 12.0))"
+                      if ($seenKeys.Add($dk)) {
+                        $id = $marks.Count + 1
+                        $lx = ([double]$r.Left - $capBounds.Left) / [double]$capBounds.Width
+                        $ly = ([double]$r.Top - $capBounds.Top) / [double]$capBounds.Height
+                        $lw = [double]$r.Width / [double]$capBounds.Width
+                        $lh = [double]$r.Height / [double]$capBounds.Height
+                        $lcx = ($cxAbs - $capBounds.Left) / [double]$capBounds.Width
+                        $lcy = ($cyAbs - $capBounds.Top) / [double]$capBounds.Height
+                        $vsx = ($cxAbs - $vs.Left) / [double]$vs.Width
+                        $vsy = ($cyAbs - $vs.Top) / [double]$vs.Height
+                        [void]$marks.Add(@{
+                          id = $id
+                          name = $(if ($nm.Length -gt 48) { $nm.Substring(0, 48) } else { $nm })
+                          type = $st
+                          isPassword = $isPass
+                          x = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $lx)), 4)
+                          y = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $ly)), 4)
+                          w = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $lw)), 4)
+                          h = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $lh)), 4)
+                          cx = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $lcx)), 4)
+                          cy = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $lcy)), 4)
+                          vsX = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $vsx)), 5)
+                          vsY = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $vsy)), 5)
+                          px = [int][Math]::Round($cxAbs)
+                          py = [int][Math]::Round($cyAbs)
+                        })
+                      }
+                    }
+                  }
+                }
+                $child = $walker.GetFirstChild($el)
+                while ($null -ne $child -and $q.Count -lt 360) {
+                  $q.Enqueue($child)
+                  $child = $walker.GetNextSibling($child)
+                }
+              } catch { }
+            }
+          }
+        } catch { }
+      }
+
+      # Draw subtle ruler grid (helps VLM localize video players / canvas widgets without UIA nodes)
+      $gridPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(46, 88, 196, 220), 1)
+      $gridPen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dot
+      $rulerBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(200, 12, 20, 28))
+      $rulerFg = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(220, 130, 220, 240))
+      $rulerFont = New-Object System.Drawing.Font('Consolas', 8, [System.Drawing.FontStyle]::Bold)
+      foreach ($frac in @(0.2, 0.4, 0.5, 0.6, 0.8)) {
+        $gx = [int][Math]::Round($frac * $targetW)
+        $gy = [int][Math]::Round($frac * $targetH)
+        $g2.DrawLine($gridPen, $gx, 0, $gx, $targetH)
+        $g2.DrawLine($gridPen, 0, $gy, $targetW, $gy)
+        if ($frac -ne 0.5) {
+          $lbl = $frac.ToString('0.0')
+          $g2.FillRectangle($rulerBrush, $gx - 10, 2, 22, 12)
+          $g2.DrawString($lbl, $rulerFont, $rulerFg, $gx - 9, 2)
+          $g2.FillRectangle($rulerBrush, 2, $gy - 6, 22, 12)
+          $g2.DrawString($lbl, $rulerFont, $rulerFg, 3, $gy - 6)
+        }
+      }
+      $gridPen.Dispose()
+      $rulerBrush.Dispose()
+      $rulerFg.Dispose()
+      $rulerFont.Dispose()
+
+      # Draw Set-of-Mark numbered bounding boxes
+      $boxPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(165, 88, 196, 220), 1.5)
+      $pillBg = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(220, 10, 22, 32))
+      $pillFg = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 138, 232, 255))
+      $pillFont = New-Object System.Drawing.Font('Consolas', 8.5, [System.Drawing.FontStyle]::Bold)
+      foreach ($m in $marks) {
+        $bx = [float]($m.x * $targetW)
+        $by = [float]($m.y * $targetH)
+        $bw = [float][Math]::Max(8, $m.w * $targetW)
+        $bh = [float][Math]::Max(8, $m.h * $targetH)
+        $g2.DrawRectangle($boxPen, $bx, $by, $bw, $bh)
+        $tag = "$($m.id)"
+        $tw = if ($tag.Length -ge 2) { 18 } else { 13 }
+        $pxPos = [float][Math]::Max(0, [Math]::Min($targetW - $tw - 1, $bx))
+        $pyPos = [float][Math]::Max(0, $by - 12)
+        $g2.FillRectangle($pillBg, $pxPos, $pyPos, $tw, 12)
+        $g2.DrawString($tag, $pillFont, $pillFg, $pxPos + 1, $pyPos - 1)
+      }
+      $boxPen.Dispose()
+      $pillBg.Dispose()
+      $pillFg.Dispose()
+      $pillFont.Dispose()
+
+      # Draw previous click marker (red crosshair) so VLM can visually correct misclicks
+      if ($LastClickX -ge 0.0 -and $LastClickX -le 1.0 -and $LastClickY -ge 0.0 -and $LastClickY -le 1.0) {
+        $mx = [int][Math]::Round($LastClickX * $targetW)
+        $my = [int][Math]::Round($LastClickY * $targetH)
+        $lcPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(235, 255, 86, 72), 2.5)
+        $g2.DrawEllipse($lcPen, $mx - 12, $my - 12, 24, 24)
+        $g2.DrawLine($lcPen, $mx - 16, $my, $mx + 16, $my)
+        $g2.DrawLine($lcPen, $mx, $my - 16, $mx, $my + 16)
+        $lcBg = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(230, 120, 24, 20))
+        $lcFg = [System.Drawing.Brushes]::White
+        $lcFont = New-Object System.Drawing.Font('Microsoft YaHei UI', 8, [System.Drawing.FontStyle]::Bold)
+        $tx = [Math]::Min($targetW - 38, $mx + 14)
+        $ty = [Math]::Max(2, $my - 10)
+        $g2.FillRectangle($lcBg, $tx, $ty, 34, 15)
+        $g2.DrawString('上次', $lcFont, $lcFg, $tx + 3, $ty + 1)
+        $lcPen.Dispose()
+        $lcBg.Dispose()
+        $lcFont.Dispose()
+      }
+    }
+
+    $g2.Dispose()
     $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
     $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
     $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long][Math]::Max(30, [Math]::Min(90, $Quality)))
@@ -80,72 +522,193 @@ public static class TarsActWin {
     $scaled.Dispose()
     $b64 = [Convert]::ToBase64String($ms.ToArray())
     $ms.Dispose()
-    Write-Output (@{
+
+    $outObj = @{
       ok = $true
+      mode = $Mode
       scope = $Scope
       width = $targetW
       height = $targetH
       mime = 'image/jpeg'
-      rect = @{ left = $capBounds.Left; top = $capBounds.Top; width = $capBounds.Width; height = $capBounds.Height }
-      vs = @{ left = $vs.Left; top = $vs.Top; width = $vs.Width; height = $vs.Height }
+      rect = @{ left = [int]$capBounds.Left; top = [int]$capBounds.Top; width = [int]$capBounds.Width; height = [int]$capBounds.Height }
+      vs = @{ left = [int]$vs.Left; top = [int]$vs.Top; width = [int]$vs.Width; height = [int]$vs.Height }
+      screens = $screensInfo
+      window = $winInfo
+      markCount = $marks.Count
+      marks = $marks
       imageBase64 = $b64
-    } | ConvertTo-Json -Compress)
+    }
+    if ($Mode -eq 'observe') { $outObj.fingerprint = $fpB64 }
+    Write-Output ($outObj | ConvertTo-Json -Compress -Depth 6)
     exit 0
   }
 
+  # Optional foreground focus before keyboard/scroll/type actions
+  $focusedOk = $true
+  if ($FocusHwnd -gt 0 -and ($Mode -in @('key', 'hotkey', 'scroll', 'type'))) {
+    $focusedOk = [TarsActWin]::BringToFront([IntPtr]$FocusHwnd)
+    Start-Sleep -Milliseconds 35
+  }
+
+  # Capture lightweight pre-action fingerprint if diff verification requested
+  $diffRect = $null
+  $preFull = $null
+  $preLocal = $null
+  $nx = [Math]::Max(0.0, [Math]::Min(1.0, $X))
+  $ny = [Math]::Max(0.0, [Math]::Min(1.0, $Y))
+  $px = [int][Math]::Round($vs.Left + $nx * ($vs.Width - 1))
+  $py = [int][Math]::Round($vs.Top + $ny * ($vs.Height - 1))
+
+  if ($VerifyDiff) {
+    $diffRect = Get-CaptureBoundsForDiff
+    $preFull = Sample-Grayscale $diffRect.Left $diffRect.Top $diffRect.Width $diffRect.Height 64 36
+    if ($Mode -in @('click', 'dclick', 'rclick', 'invoke')) {
+      $ll = [Math]::Max($vs.Left, $px - 56)
+      $lt = [Math]::Max($vs.Top, $py - 56)
+      $preLocal = Sample-Grayscale $ll $lt 112 112 28 28
+    }
+  }
+
+  # ==================== KEY ====================
   if ($Mode -eq 'key') {
     $vkMap = @{
-      space = 0x20; enter = 0x0D; esc = 0x1B
+      space = 0x20; enter = 0x0D; esc = 0x1B; tab = 0x09; backspace = 0x08; delete = 0x2E
       left = 0x25; up = 0x26; right = 0x27; down = 0x28
-      pageup = 0x21; pagedown = 0x22
-      m = 0x4D; f = 0x46; k = 0x4B
+      pageup = 0x21; pagedown = 0x22; home = 0x24; end = 0x23
+      m = 0x4D; f = 0x46; k = 0x4B; j = 0x4A; l = 0x4C
     }
     $kn = $Key.Trim().ToLower()
     if (-not $vkMap.ContainsKey($kn)) {
       Write-Output (@{ ok = $false; error = "key_not_allowed: $kn" } | ConvertTo-Json -Compress)
       exit 1
     }
-    $vk = [byte]$vkMap[$kn]
-    [TarsActWin]::keybd_event($vk, 0, 0, [UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 25
-    [TarsActWin]::keybd_event($vk, 0, [TarsActWin]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
-    Write-Output (@{ ok = $true; mode = 'key'; key = $kn } | ConvertTo-Json -Compress)
-    exit 0
-  }
-
-  if ($Mode -eq 'scroll') {
-    $d = [Math]::Max(-1200, [Math]::Min(1200, $ScrollDelta))
-    [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_WHEEL, 0, 0, $d, [UIntPtr]::Zero)
-    Write-Output (@{ ok = $true; mode = 'scroll'; delta = $d } | ConvertTo-Json -Compress)
-    exit 0
-  }
-
-  $nx = [Math]::Max(0.0, [Math]::Min(1.0, $X))
-  $ny = [Math]::Max(0.0, [Math]::Min(1.0, $Y))
-  $px = [int][Math]::Round($vs.Left + $nx * $vs.Width)
-  $py = [int][Math]::Round($vs.Top + $ny * $vs.Height)
-
-  $orig = New-Object TarsActWin+POINT
-  $hasOrig = [TarsActWin]::GetCursorPos([ref]$orig)
-
-  # Click at target with enough settle time for Chrome/Electron hit-testing,
-  # then immediately restore the user's own mouse position so it isn't stolen.
-  [void][TarsActWin]::SetCursorPos($px, $py)
-  Start-Sleep -Milliseconds 25
-  [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
-  Start-Sleep -Milliseconds 30
-  [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
-  if ($Mode -eq 'dclick') {
-    Start-Sleep -Milliseconds 50
-    [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+    $vk = [uint16]$vkMap[$kn]
+    [TarsActWin]::SendVk($vk, $false)
     Start-Sleep -Milliseconds 30
-    [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+    [TarsActWin]::SendVk($vk, $true)
+    $res = @{ ok = $true; mode = 'key'; key = $kn; focused = $focusedOk }
   }
-  if ($hasOrig) {
-    Start-Sleep -Milliseconds 55
-    [void][TarsActWin]::SetCursorPos($orig.X, $orig.Y)
+  # ==================== HOTKEY ====================
+  elseif ($Mode -eq 'hotkey') {
+    $safeCombos = @{
+      'ctrl+l' = @(0x11, 0x4C)
+      'ctrl+t' = @(0x11, 0x54)
+      'ctrl+w' = @(0x11, 0x57)
+      'ctrl+f' = @(0x11, 0x46)
+      'ctrl+a' = @(0x11, 0x41)
+      'ctrl+c' = @(0x11, 0x43)
+      'ctrl+v' = @(0x11, 0x56)
+      'ctrl+z' = @(0x11, 0x5A)
+      'ctrl+tab' = @(0x11, 0x09)
+      'ctrl+shift+tab' = @(0x11, 0x10, 0x09)
+      'alt+left' = @(0x12, 0x25)
+      'alt+right' = @(0x12, 0x27)
+      'alt+tab' = @(0x12, 0x09)
+      'win+d' = @(0x5B, 0x44)
+    }
+    $cn = $Combo.Trim().ToLower().Replace(' ', '')
+    if (-not $safeCombos.ContainsKey($cn)) {
+      Write-Output (@{ ok = $false; error = "hotkey_not_allowed: $cn" } | ConvertTo-Json -Compress)
+      exit 1
+    }
+    $vks = $safeCombos[$cn]
+    foreach ($v in $vks) { [TarsActWin]::SendVk([uint16]$v, $false); Start-Sleep -Milliseconds 12 }
+    Start-Sleep -Milliseconds 30
+    for ($ri = $vks.Length - 1; $ri -ge 0; $ri--) { [TarsActWin]::SendVk([uint16]$vks[$ri], $true); Start-Sleep -Milliseconds 10 }
+    $res = @{ ok = $true; mode = 'hotkey'; combo = $cn; focused = $focusedOk }
   }
-  Write-Output (@{ ok = $true; mode = $Mode; x = $nx; y = $ny; px = $px; py = $py } | ConvertTo-Json -Compress)
+  # ==================== TYPE (Unicode SendInput, zero clipboard touch) ====================
+  elseif ($Mode -eq 'type') {
+    $safeText = if ($Text.Length -gt 240) { $Text.Substring(0, 240) } else { $Text }
+    [TarsActWin]::SendUnicodeString($safeText)
+    if ($Submit) {
+      Start-Sleep -Milliseconds 40
+      [TarsActWin]::SendVk(0x0D, $false)
+      Start-Sleep -Milliseconds 25
+      [TarsActWin]::SendVk(0x0D, $true)
+    }
+    $res = @{ ok = $true; mode = 'type'; length = $safeText.Length; submit = [bool]$Submit; focused = $focusedOk }
+  }
+  # ==================== SCROLL ====================
+  elseif ($Mode -eq 'scroll') {
+    $d = [Math]::Max(-1200, [Math]::Min(1200, $ScrollDelta))
+    $orig = New-Object TarsActWin+POINT
+    $hasOrig = [TarsActWin]::GetCursorPos([ref]$orig)
+    if ($X -ge 0.0 -and $Y -ge 0.0) {
+      [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_MOVE, 0)
+      Start-Sleep -Milliseconds 20
+    }
+    [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_WHEEL, $d)
+    if ($hasOrig) {
+      Start-Sleep -Milliseconds 35
+      [void][TarsActWin]::SetCursorPos($orig.X, $orig.Y)
+    }
+    $res = @{ ok = $true; mode = 'scroll'; delta = $d; px = $px; py = $py }
+  }
+  # ==================== UIA INVOKE FALLBACK ====================
+  elseif ($Mode -eq 'invoke') {
+    $invoked = $false
+    $invName = ''
+    try {
+      $el = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point($px, $py)))
+      if ($null -ne $el) {
+        $invName = [string]$el.Current.Name
+        $pat = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {
+          $pat.Invoke()
+          $invoked = $true
+        } elseif ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pat)) {
+          $pat.Toggle()
+          $invoked = $true
+        }
+      }
+    } catch { }
+    $res = @{ ok = $invoked; mode = 'invoke'; name = $invName; px = $px; py = $py }
+  }
+  # ==================== CLICK / DCLICK / RCLICK ====================
+  else {
+    $orig = New-Object TarsActWin+POINT
+    $hasOrig = [TarsActWin]::GetCursorPos([ref]$orig)
+    $downFlag = if ($Mode -eq 'rclick') { [TarsActWin]::MOUSEEVENTF_RIGHTDOWN } else { [TarsActWin]::MOUSEEVENTF_LEFTDOWN }
+    $upFlag = if ($Mode -eq 'rclick') { [TarsActWin]::MOUSEEVENTF_RIGHTUP } else { [TarsActWin]::MOUSEEVENTF_LEFTUP }
+
+    # Hover move first (reveals auto-hidden video controls in Bilibili/YouTube/players)
+    [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_MOVE, 0)
+    Start-Sleep -Milliseconds 40
+    [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, $downFlag, 0)
+    Start-Sleep -Milliseconds 32
+    [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, $upFlag, 0)
+    if ($Mode -eq 'dclick') {
+      Start-Sleep -Milliseconds 50
+      [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, $downFlag, 0)
+      Start-Sleep -Milliseconds 32
+      [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, $upFlag, 0)
+    }
+    if ($hasOrig) {
+      Start-Sleep -Milliseconds 70
+      [void][TarsActWin]::SetCursorPos($orig.X, $orig.Y)
+    }
+    $res = @{ ok = $true; mode = $Mode; x = $nx; y = $ny; px = $px; py = $py }
+  }
+
+  # ==================== POST-ACTION DIFF VERIFICATION ====================
+  if ($VerifyDiff -and $null -ne $diffRect -and $null -ne $preFull) {
+    Start-Sleep -Milliseconds 340
+    $postFull = Sample-Grayscale $diffRect.Left $diffRect.Top $diffRect.Width $diffRect.Height 64 36
+    $diffRatio = Compute-Diff $preFull $postFull 10
+    $localDiff = 0.0
+    if ($null -ne $preLocal) {
+      $ll = [Math]::Max($vs.Left, $px - 56)
+      $lt = [Math]::Max($vs.Top, $py - 56)
+      $postLocal = Sample-Grayscale $ll $lt 112 112 28 28
+      $localDiff = Compute-Diff $preLocal $postLocal 10
+    }
+    $res.diffRatio = $diffRatio
+    $res.localDiffRatio = $localDiff
+    $res.changed = ($diffRatio -ge 0.008 -or $localDiff -ge 0.03)
+  }
+
+  Write-Output ($res | ConvertTo-Json -Compress)
 } catch {
   Write-Output (@{ ok = $false; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress)
   exit 1

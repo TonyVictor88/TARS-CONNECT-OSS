@@ -220,7 +220,8 @@ def _build_vad(vad_model_path: Optional[Path], threshold: float, min_silence: fl
 
 _NOISE_HALLUCINATIONS = {
     "yeah", "yep", "yes", "yup", "ok", "okay", "co", "go", "oh", "ah", "uh", "um", "hm", "hmm", "mm",
-    "嗯", "啊", "哦", "呃", "唉", "哼",
+    "thank", "thanks", "thankyou", "bye", "huh", "woo", "wow", "sigh", "hey", "uhhuh", "aha", "mmm", "hmph",
+    "嗯", "啊", "哦", "呃", "唉", "哼", "嘛", "唔", "呜", "嘶", "哈",
 }
 
 
@@ -302,6 +303,7 @@ class AudioCaptureWorker:
         self.auto_barge_in = not is_loopback
         self.vad_threshold = 0.50
         self.speaker_playing = False
+        self.speaking_since = 0.0
         self.echo_cooldown_until = 0.0
         self.need_vad_reset = False
         self.echo_ducking = True
@@ -394,6 +396,13 @@ class AudioCaptureWorker:
                     speech_active = False
 
                 now = time.time()
+                # Watchdog: never stay stuck muted if TTS/overlay crashed without sending speaking=false
+                if self.speaker_playing and self.speaking_since > 0.0 and (now - self.speaking_since) > 15.0:
+                    self.speaker_playing = False
+                    self.speaking_since = 0.0
+                    self.echo_cooldown_until = 0.0
+                    self.need_vad_reset = True
+                    print(f"[sensevoice:{self.name}] speaking watchdog auto-released (>15s)")
                 # Hard half-duplex echo guard: mute mic VAD during speaker playback + 1.0s reverb tail
                 echo_muted = (
                     (not self.is_loopback)
@@ -557,10 +566,14 @@ def create_app(
             state["speaking"] = s_val
             mic_worker.speaker_playing = s_val
             if s_val:
+                mic_worker.speaking_since = time.time()
                 mic_worker.need_vad_reset = True
             elif was_speaking:
+                mic_worker.speaking_since = 0.0
                 mic_worker.echo_cooldown_until = time.time() + 1.0
                 mic_worker.need_vad_reset = True
+            else:
+                mic_worker.speaking_since = 0.0
 
         if "echoDucking" in body:
             e_val = bool(body["echoDucking"])

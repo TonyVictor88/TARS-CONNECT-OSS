@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT
+// Unit tests for Live HUD agent pure logic:
+//   - dynamic model discovery (zero hardcoded model IDs)
+//   - cross-monitor window/screen intent resolution
+//   - [[ACTION:{...}]] parser + <think> stripping + CJK spacing normalization
+//   - negative-X multi-monitor coordinate mapping
+//   - subtitle session hydration & sequence safety
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  createLiveHudBus,
+  isLikelySelfEcho,
+  parseHudReplyAndActions,
+  pickDynamicModels,
+  resolveMonitorIntent,
+} from './core/live-hud-bus.ts';
+import { mapLocalToVirtualScreen } from './data/local/desktop-act-ops.ts';
+
+test('pickDynamicModels selects resident vision and thinking aliases without hardcoding', () => {
+  const m8080 = pickDynamicModels({
+    data: [
+      { id: 'qwen-35b-vlm', vision: true, resident: true },
+      { id: 'CHAT', thinking_budget: 2048, resident: true },
+      { id: 'CHAT FAST', thinking_budget: 512, resident: true },
+      { id: 'CHAT NO-THINK', thinking_budget: 0, resident: true },
+    ],
+  });
+  assert.equal(m8080.visionModel, 'qwen-35b-vlm');
+  assert.equal(m8080.fastChatModel, 'CHAT NO-THINK');
+  assert.equal(m8080.thinkChatModel, 'CHAT FAST');
+
+  const m8085 = pickDynamicModels({
+    data: [{ id: 'gemma-local', architecture: { input_modalities: ['text', 'image'] } }],
+  });
+  assert.equal(m8085.visionModel, 'gemma-local');
+  assert.equal(m8085.fastChatModel, 'gemma-local');
+
+  const empty = pickDynamicModels({ data: [] });
+  assert.equal(empty.visionModel, null);
+  assert.equal(empty.fastChatModel, null);
+});
+
+test('resolveMonitorIntent detects screen directions and window keywords', () => {
+  const bili = resolveMonitorIntent('把左屏的B站视频继续播放');
+  assert.equal(bili.scope, 'window');
+  assert.equal(bili.screenHint, 'left');
+  assert.ok(bili.windowHint && bili.windowHint.includes('bilibili'));
+
+  const bottom = resolveMonitorIntent('看下下屏有什么');
+  assert.equal(bottom.scope, 'screen');
+  assert.equal(bottom.screenHint, 'bottom');
+
+  assert.equal(resolveMonitorIntent('你在干嘛').scope, 'active');
+});
+
+test('parseHudReplyAndActions strips think tags, removes Pangu spaces, and parses actions safely', () => {
+  const p1 = parseHudReplyAndActions(
+    '<think>思考中</think>我帮你点 B 站视频 [[ACTION:{"kind":"mark","id":12,"label":"播放","continue":true}]]',
+  );
+  assert.equal(p1.cleanText, '我帮你点B站视频');
+  assert.equal(p1.actions.length, 1);
+  assert.equal(p1.actions[0].kind, 'mark');
+  assert.equal(p1.actions[0].id, 12);
+  assert.equal(p1.actions[0].continue, true);
+
+  const p2 = parseHudReplyAndActions('好嘞 [[ACTION:{bad json}]] 没问题');
+  assert.equal(p2.cleanText, '好嘞没问题');
+  assert.equal(p2.actions.length, 0);
+
+  const p3 = parseHudReplyAndActions('按空格播吧 [[ACTION:{"kind":"key","key":"space","label":"播放/暂停"}]]');
+  assert.equal(p3.cleanText, '按空格播吧');
+  assert.equal(p3.actions[0].key, 'space');
+});
+
+test('mapLocalToVirtualScreen handles negative-X multi-monitor desktop accurately', () => {
+  const mapped = mapLocalToVirtualScreen(
+    0.5,
+    0.5,
+    { left: -2560, top: 0, width: 2560, height: 1440 },
+    { left: -2560, top: 0, width: 5120, height: 2520 },
+  );
+  assert.equal(mapped.vsX, 0.25);
+  assert.equal(Math.round(mapped.vsY * 1000) / 1000, 0.286);
+});
+
+test('hydrateSubtitles restores history and preserves monotonic ID sequence', () => {
+  const bus = createLiveHudBus({ mode: 'control' });
+  const loaded = bus.hydrateSubtitles([
+    { id: 'sub-9', role: 'user', speaker: '你', text: '继续播放' },
+    { id: 'sub-10', role: 'assistant', speaker: '伙伴', text: '好，我帮你点' },
+  ]);
+  assert.equal(loaded, 2);
+  const next = bus.pushSubtitle({ role: 'user', speaker: '你', text: '再点一次' });
+  assert.equal(next?.id, 'sub-11');
+  assert.equal(bus.getSnapshot().subtitles.length, 3);
+});
+
+test('isLikelySelfEcho catches speaker bleed without dropping distinct commands', () => {
+  assert.equal(isLikelySelfEcho('好的我帮你点播放', ['好的，我帮你点播放一下']), true);
+  assert.equal(isLikelySelfEcho('切到下一集', ['好的，我帮你点播放一下']), false);
+});

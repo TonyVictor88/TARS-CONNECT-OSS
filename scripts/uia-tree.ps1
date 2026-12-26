@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Lightweight read-only Windows UI Automation (UIA) foreground window inspector.
-# Outputs JSON array of visible interactive controls (name, controlType, normalized rect, isPassword).
+# Per-Monitor DPI Awareness v2 enabled so rects match desktop-act.ps1 on scaled multi-monitor setups.
 # Strictly never reads or emits password values.
 param(
   [int]$MaxNodes = 60
@@ -10,16 +10,24 @@ param(
 $ErrorActionPreference = 'SilentlyContinue'
 
 try {
-  Add-Type -AssemblyName PresentationFramework
-  Add-Type -AssemblyName UIAutomationClient
-  Add-Type -AssemblyName UIAutomationTypes
   Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class TarsUiaWin {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  public static void EnablePerMonitorDpi() {
+    try {
+      if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) { SetProcessDPIAware(); }
+    } catch {
+      try { SetProcessDPIAware(); } catch { }
+    }
+  }
 }
 "@
+  [TarsUiaWin]::EnablePerMonitorDpi()
+  Add-Type -AssemblyName PresentationFramework, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
 
   $hwnd = [TarsUiaWin]::GetForegroundWindow()
   if ($hwnd -eq [IntPtr]::Zero) {
@@ -34,10 +42,11 @@ public static class TarsUiaWin {
   }
 
   $wRect = $root.Current.BoundingRectangle
-  $vw = [Math]::Max(1.0, [double][System.Windows.SystemParameters]::VirtualScreenWidth)
-  $vh = [Math]::Max(1.0, [double][System.Windows.SystemParameters]::VirtualScreenHeight)
-  $vx = [double][System.Windows.SystemParameters]::VirtualScreenLeft
-  $vy = [double][System.Windows.SystemParameters]::VirtualScreenTop
+  $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $vw = [Math]::Max(1.0, [double]$vs.Width)
+  $vh = [Math]::Max(1.0, [double]$vs.Height)
+  $vx = [double]$vs.Left
+  $vy = [double]$vs.Top
 
   $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
   $queue = New-Object System.Collections.Queue
@@ -83,6 +92,7 @@ public static class TarsUiaWin {
     title = [string]$root.Current.Name
     className = [string]$root.Current.ClassName
     processId = [int]$root.Current.ProcessId
+    hwnd = [int64]$hwnd
     bounds = @{
       x = [Math]::Round(([double]$wRect.Left - $vx) / $vw, 4)
       y = [Math]::Round(([double]$wRect.Top - $vy) / $vh, 4)

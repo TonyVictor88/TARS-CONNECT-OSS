@@ -30,10 +30,15 @@ import {
   createLiveHudBus,
   DEFAULT_LIVE_HUD_CONFIG,
   isLikelySelfEcho,
+  parseHudReplyAndActions,
+  pickDynamicModels,
+  resolveMonitorIntent,
   sanitizeLiveHudConfig,
+  type DynamicModelChoice,
   type LiveHudConfig,
   type LiveHudEvent,
   type LiveHudRecapTrigger,
+  type SubtitleItem,
 } from '../../server/core/live-hud-bus.ts';
 import { loadPersistedTtsEngine } from '../../server/core/tts-providers.ts';
 import {
@@ -43,10 +48,16 @@ import {
 } from '../../server/data/local/live-hud-ops.ts';
 import { getForegroundUiaTree } from '../../server/data/local/uia-ops.ts';
 import {
-  captureScreenJpeg,
+  mapLocalToVirtualScreen,
+  observeDesktop,
   performDesktopClick,
+  performDesktopHotkey,
+  performDesktopInvokePoint,
   performDesktopKey,
   performDesktopScroll,
+  performDesktopType,
+  type ScreenInfo,
+  type ScreenRect,
 } from '../../server/data/local/desktop-act-ops.ts';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -1342,7 +1353,111 @@ export default {
       return `http://${safeHost}`;
     };
     const hudBus = createLiveHudBus(readHudConfig());
-    let lastExecutedAction: { kind: string; label: string; localX: number; localY: number; ok: boolean; ts: number } | null = null;
+    const hudSessionPath = path.join(hudRepoRoot, 'user-data', 'hud-session.json');
+    interface PersistedHudAction {
+      kind: string;
+      label: string;
+      localX: number;
+      localY: number;
+      vsX: number;
+      vsY: number;
+      ok: boolean;
+      changed?: boolean;
+      ts: number;
+    }
+    let recentActions: PersistedHudAction[] = [];
+    let lastObservedScreens: ScreenInfo[] = [];
+    const modelCache = new Map<string, { choice: DynamicModelChoice; expiresAt: number }>();
+
+    const loadHudSession = (): void => {
+      try {
+        if (!existsSync(hudSessionPath)) return;
+        const raw = JSON.parse(readFileSync(hudSessionPath, 'utf8')) as {
+          subtitles?: Partial<SubtitleItem>[];
+          actions?: PersistedHudAction[];
+        };
+        if (Array.isArray(raw.subtitles) && raw.subtitles.length > 0) {
+          hudBus.hydrateSubtitles(raw.subtitles);
+        }
+        if (Array.isArray(raw.actions)) {
+          recentActions = raw.actions.filter((a) => a && typeof a.kind === 'string').slice(-8);
+        }
+      } catch {
+        /* ignore corrupt session file */
+      }
+    };
+    const saveHudSession = (): void => {
+      try {
+        const snap = hudBus.getSnapshot();
+        const payload = JSON.stringify(
+          {
+            schema: 'tars-hud-session-v1',
+            updatedAt: new Date().toISOString(),
+            subtitles: snap.subtitles.slice(-30),
+            actions: recentActions.slice(-8),
+          },
+          null,
+          2,
+        );
+        const tmp = `${hudSessionPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
+        mkdirSync(path.dirname(hudSessionPath), { recursive: true });
+        writeFileSync(tmp, payload, 'utf8');
+        renameSync(tmp, hudSessionPath);
+      } catch {
+        /* ignore session write failure */
+      }
+    };
+    const discoverFastModels = async (baseUrl: string): Promise<DynamicModelChoice> => {
+      const clean = baseUrl.replace(/\/+$/, '');
+      const cached = modelCache.get(clean);
+      if (cached && cached.expiresAt > Date.now()) return cached.choice;
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 1500);
+      try {
+        const r = await fetch(`${clean}/models`, { method: 'GET', signal: ctl.signal });
+        if (r.ok) {
+          const j = await r.json().catch(() => ({}));
+          const choice = pickDynamicModels(j);
+          modelCache.set(clean, { choice, expiresAt: Date.now() + 30_000 });
+          return choice;
+        }
+      } catch {
+        /* offline endpoint */
+      } finally {
+        clearTimeout(timer);
+      }
+      return cached ? cached.choice : { visionModel: null, fastChatModel: null, thinkChatModel: null };
+    };
+    const pickScreenIndexByHint = (hint: 'left' | 'right' | 'bottom' | 'primary' | undefined): number | undefined => {
+      if (!hint || lastObservedScreens.length === 0) return undefined;
+      if (hint === 'primary') return lastObservedScreens.find((s) => s.primary)?.index;
+      if (hint === 'left') return [...lastObservedScreens].sort((a, b) => a.left - b.left)[0]?.index;
+      if (hint === 'right') return [...lastObservedScreens].sort((a, b) => b.left - a.left)[0]?.index;
+      if (hint === 'bottom') return [...lastObservedScreens].sort((a, b) => b.top - a.top)[0]?.index;
+      return undefined;
+    };
+    const recordAction = (entry: PersistedHudAction): void => {
+      recentActions.push(entry);
+      if (recentActions.length > 8) recentActions = recentActions.slice(-8);
+      saveHudSession();
+    };
+    loadHudSession();
+
+    ctx.addRoute('GET', '/api/see/hud/models', async (_req, res) => {
+      const cfg = hudBus.getConfig();
+      const primaryBase = (cfg.fastBrainEndpoint || 'http://127.0.0.1:8080/v1').replace(/\/+$/, '');
+      const [primary, fallback] = await Promise.all([
+        discoverFastModels(primaryBase),
+        discoverFastModels('http://127.0.0.1:8085/v1'),
+      ]);
+      ctx.json(res, 200, {
+        ok: true,
+        primaryEndpoint: primaryBase,
+        primary,
+        fallbackEndpoint: 'http://127.0.0.1:8085/v1',
+        fallback,
+      });
+    }, { readOnly: true, timeoutMs: 4000 });
 
     ctx.addRoute('GET', '/api/see/hud/state', async (_req, res) => {
       const snap = hudBus.getSnapshot();
@@ -1748,6 +1863,7 @@ export default {
             }
           }
           const userSubtitle = hudBus.pushSubtitle({ role: 'user', speaker, text });
+          saveHudSession();
           if (!forwardToBrain) {
             return ctx.json(res, 200, { ok: true, userSubtitle, assistantReply: null, speechChunks: [] });
           }
@@ -1757,221 +1873,359 @@ export default {
           let brainError: string | null = null;
           let brainLane: 'local-fast' | 'bridge' = 'bridge';
           const brainStartedAt = Date.now();
+          let executedAction: Record<string, unknown> | null = null;
+          const executedActionsLog: Array<Record<string, unknown>> = [];
+          let hasScreenFrame = false;
 
-          // P1-A: Live multimodal screen context (real JPEG frame + UIA tree on visual/action/follow-up queries)
-          const wantsVisualOrAct = /(屏幕|画面|看到|看见|看得到|看得见|看下|看看|帮我看|上面|这个|这里|那儿|窗口|浏览器|视频|游戏|按钮|点一下|点击|帮我点|双击|圈出来|框出来|在哪|怎么点|操作|桌面|继续|播放|暂停|再点|重试|不对|偏了|歪了|错了|重来|往左|往右|往上|往下|那边|旁边|打开|关掉|切换|滚动|下滑|上滑)/.test(text);
-          let screenContext = '';
-          let screenImageB64 = '';
-          let capRect: { left: number; top: number; width: number; height: number } | null = null;
-          let capVs: { left: number; top: number; width: number; height: number } | null = null;
-          if (cfg.attachWatchContext !== false) {
-            if (wantsVisualOrAct) {
-              const [cap, uia] = await Promise.all([
-                captureScreenJpeg(1024, 72, 'active').catch(() => null),
-                getForegroundUiaTree(20).catch(() => null),
-              ]);
-              if (cap && cap.ok && cap.imageBase64) {
-                screenImageB64 = cap.imageBase64;
-                if (cap.rect && cap.vs && cap.vs.width > 0 && cap.vs.height > 0) {
-                  capRect = cap.rect;
-                  capVs = cap.vs;
-                }
+          // P0-1/P0-3: Visual/action/follow-up/correction intent detection
+          const wantsVisualOrAct = /(屏幕|画面|看到|看见|看得到|看得见|看下|看看|帮我看|上面|这个|这里|那儿|窗口|浏览器|视频|游戏|按钮|点一下|点击|帮我点|双击|右键|圈出来|框出来|在哪|怎么点|操作|桌面|继续|播放|暂停|再点|重试|不对|偏了|歪了|错了|重来|往左|往右|往上|往下|那边|旁边|打开|关掉|关闭|切换|滚动|下滑|上滑|翻页|静音|全屏|快进|输入|搜索|搜一下|打字|左屏|右屏|下屏|主屏|b站|bilibili|chrome|edge|没点)/i.test(text);
+          const isCorrection = /(偏了|歪了|错了|不对|没点到|没点下去|没反应|重试|再点|重来|往左|往右|往上|往下)/.test(text);
+          const isMultiStep = /(然后|接着|再帮我|先.*再|打开.*并|搜.*点|搜索|帮我找|步骤|计划)/.test(text);
+          const needsThinking = isCorrection || isMultiStep || /(为什么|总结)/.test(text);
+
+          const primaryBase = (cfg.fastBrainEndpoint || 'http://127.0.0.1:8080/v1').replace(/\/+$/, '');
+          const fallbackBase = 'http://127.0.0.1:8085/v1';
+          const [primaryModels, fallbackModels] = await Promise.all([
+            discoverFastModels(primaryBase),
+            discoverFastModels(fallbackBase),
+          ]);
+
+          const monitorIntent = resolveMonitorIntent(text);
+          const lastPointerAct = [...recentActions]
+            .reverse()
+            .find((a) => (a.kind === 'click' || a.kind === 'dclick' || a.kind === 'rclick' || a.kind === 'mark' || a.kind === 'nudge') && Date.now() - a.ts < 5 * 60 * 1000) || null;
+
+          const callVisionBrain = async (
+            messages: Array<{ role: string; content: unknown }>,
+            withVision: boolean,
+            thinkMode: boolean,
+          ): Promise<{ raw: string; model: string } | null> => {
+            const cands: Array<{ base: string; model: string; enableThinking: boolean; maxTokens: number }> = [];
+            if (withVision) {
+              if (primaryModels.visionModel) {
+                cands.push({
+                  base: primaryBase,
+                  model: primaryModels.visionModel,
+                  enableThinking: thinkMode,
+                  maxTokens: thinkMode ? 480 : 220,
+                });
               }
-              if (uia && uia.ok && uia.window) {
-                const els = (uia.items || [])
-                  .slice(0, 10)
-                  .map((it) => `${it.type}:${it.name}`)
-                  .join(' | ');
-                screenContext = `前台窗口：${uia.window.title}${els ? `\n部分控件：${els}` : ''}`.slice(0, 420);
+              if (fallbackModels.visionModel) {
+                cands.push({
+                  base: fallbackBase,
+                  model: fallbackModels.visionModel,
+                  enableThinking: false,
+                  maxTokens: 220,
+                });
               }
             } else {
-              try {
-                const w = (await seeWatch()) as { running?: boolean; lastCaption?: string; events?: Array<{ text?: string; summary?: string }> } | null;
-                if (w && w.running) {
-                  const evs = Array.isArray(w.events) ? w.events.slice(-2) : [];
-                  const lines = evs.map((e) => String(e?.summary || e?.text || '').trim()).filter(Boolean);
-                  if (w.lastCaption) lines.push(String(w.lastCaption).trim());
-                  if (lines.length > 0) screenContext = lines.join(' / ').slice(0, 260);
-                }
-              } catch {
-                screenContext = '';
+              const pModel = thinkMode
+                ? (primaryModels.thinkChatModel || primaryModels.fastChatModel || cfg.fastBrainModel)
+                : (primaryModels.fastChatModel || primaryModels.visionModel || cfg.fastBrainModel);
+              if (pModel) {
+                cands.push({ base: primaryBase, model: pModel, enableThinking: thinkMode, maxTokens: thinkMode ? 480 : 180 });
+              }
+              if (fallbackModels.fastChatModel || fallbackModels.visionModel) {
+                cands.push({
+                  base: fallbackBase,
+                  model: fallbackModels.fastChatModel || fallbackModels.visionModel || '',
+                  enableThinking: false,
+                  maxTokens: 180,
+                });
               }
             }
-          }
+            for (const cand of cands) {
+              if (!cand.model || hudBus.getSnapshot().generation !== genBefore) break;
+              const ctl = new AbortController();
+              const timer = setTimeout(() => ctl.abort(), withVision ? 16_000 : 10_000);
+              const t0 = Date.now();
+              try {
+                const r = await fetch(`${cand.base}/chat/completions`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    model: cand.model,
+                    messages,
+                    max_tokens: cand.maxTokens,
+                    temperature: thinkMode ? 0.5 : 0.6,
+                    chat_template_kwargs: { enable_thinking: cand.enableThinking },
+                  }),
+                  signal: ctl.signal,
+                });
+                if (r.ok) {
+                  const j = (await r.json().catch(() => ({}))) as {
+                    choices?: Array<{ message?: { content?: string } }>;
+                  };
+                  const raw = String(j?.choices?.[0]?.message?.content || '').trim();
+                  if (raw) {
+                    console.log(`[see:brain] model=${cand.model} vision=${withVision} think=${cand.enableThinking} ms=${Date.now() - t0}`);
+                    return { raw, model: cand.model };
+                  }
+                }
+              } catch {
+                /* fall through to next dynamic candidate */
+              } finally {
+                clearTimeout(timer);
+              }
+            }
+            return null;
+          };
 
-          // 1+2 Routing: ALWAYS prefer the resident 35B multimodal brain (:8080 qwen4-35b-a3b, vision=true, ~374ms)
-          // for intent understanding, context continuity, and visual grounding.
-          // Enable light reasoning on complex/multi-step/correction turns; keep :8085 gemma-4-e4b strictly as fallback.
-          const needsThinking = /(然后|接着|先.*再|帮我找|搜索|总结|为什么|偏了|不对|歪了|错了|重试|没点|没反应|计划|步骤)/.test(text);
-          const fastCandidates: Array<{ base: string; model: string; enableThinking: boolean; maxTokens: number }> = [];
-          const primaryBase = (cfg.fastBrainEndpoint || 'http://127.0.0.1:8080/v1').replace(/\/+$/, '');
-          if (screenImageB64) {
-            fastCandidates.push({
-              base: primaryBase,
-              model: 'qwen4-35b-a3b-sc117-iq3s-c1',
-              enableThinking: needsThinking,
-              maxTokens: needsThinking ? 420 : 200,
-            });
-          } else {
-            fastCandidates.push({
-              base: primaryBase,
-              model: needsThinking ? 'LMC CHAT FAST' : (cfg.fastBrainModel || 'LMC CHAT NO-THINK'),
-              enableThinking: needsThinking,
-              maxTokens: needsThinking ? 420 : 180,
-            });
-          }
-          // Fallback only if :8080 is unreachable
-          if (!fastCandidates.some((c) => c.base.includes(':8085'))) {
-            fastCandidates.push({
-              base: 'http://127.0.0.1:8085/v1',
-              model: 'gemma-4-e4b-q4_k_m',
-              enableThinking: false,
-              maxTokens: 180,
-            });
-          }
           const recentSubs = hudBus.getSnapshot().subtitles
             .filter((s) => s.id !== userSubtitle?.id && (s.role === 'user' || s.role === 'assistant'))
             .slice(-16);
-          const recentActionHint =
-            lastExecutedAction && Date.now() - lastExecutedAction.ts < 5 * 60 * 1000
-              ? `你上一轮刚执行过：${lastExecutedAction.kind}「${lastExecutedAction.label}」单屏坐标=(${lastExecutedAction.localX.toFixed(2)},${lastExecutedAction.localY.toFixed(2)}) ok=${lastExecutedAction.ok}。若用户说“继续/再点/偏了/不对/重试”，请直接延续上文任务并结合当前截图执行或修正坐标，不要反问“你想操作什么”。`
-              : '若用户说“继续/再点/再来”，请直接延续上方对话里的任务并立即执行，不要反问“你想操作什么”。';
-          const modeLabel = cfg.mode === 'control'
-            ? '鼠标操控（可看全屏并直接移动鼠标执行 click/dclick 或标注）'
-            : '伴随只读（可看全屏并画 box/circle/arrow 指引，不可直接点击；若用户要求代为点击，请先圈出目标并简短提示切到「鼠标操控」模式）';
-          const sysParts = [
-            `你是陪伴在用户桌面旁的 AI 伙伴。当前模式：${modeLabel}。`,
-            '你可以看到用户的整个桌面（不只是 TARS-CONNECT 控制台），绝不要说“只能在当前界面/控制台操作”。',
-            '请用 1 句简短自然的中文口语直接回应（尽量不超过 24 字），不要使用 Markdown 或星号。',
-            screenImageB64
-              ? '你已收到用户当前前台所在屏幕的高清无黑边截图，请严格按此截图上的相对比例（左上角 0,0 到右下角 1,1）输出目标位置，绝不要说看不到屏幕或让用户截图。'
-              : '',
-            cfg.mode === 'control'
-              ? '控制动作优先级：媒体播放/暂停/静音/快进/翻页优先用快捷键（例如 [[ACTION:{"kind":"key","key":"space","label":"播放/暂停"}]] 或 left/right/m/f/k/pageup/pagedown/enter/esc）；滚动用 [[ACTION:{"kind":"scroll","delta":-480,"label":"向下滚动"}]]；需要点击具体按钮时用 [[ACTION:{"kind":"click","x":0.42,"y":0.68,"label":"按钮名"}]]（x/y 为 0-1 当前屏比例）。不要只说“我帮你点/帮你播”却漏掉标签。'
-              : '若要指向或圈出某个按钮/位置，可在句尾附加 [[ACTION:{"kind":"circle","x":0.42,"y":0.68,"label":"按钮名"}]]（x/y 为 0-1 相对屏幕坐标，也可改用 box/arrow/highlight）。',
-            '不要在中英文或数字之间加多余空格（写“B站视频”，不要写“ B 站视频”）。',
-            recentActionHint,
-          ].filter(Boolean);
-          if (screenContext) {
-            sysParts.push(screenContext);
-          }
-          const userContent = screenImageB64
-            ? [
-                { type: 'text', text },
-                { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${screenImageB64}` } },
-              ]
-            : text;
-          const fastMessages = [
-            { role: 'system', content: sysParts.join('\n') },
-            ...recentSubs.map((s) => ({
-              role: s.role === 'assistant' ? 'assistant' : 'user',
-              content: s.text,
-            })),
-            { role: 'user', content: userContent },
-          ];
-          for (const cand of fastCandidates) {
-            if (replyText || hudBus.getSnapshot().generation !== genBefore) break;
-            const ctl = new AbortController();
-            const timer = setTimeout(() => ctl.abort(), screenImageB64 ? 15_000 : 10_000);
-            const t0 = Date.now();
-            try {
-              const r = await fetch(`${cand.base}/chat/completions`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  model: cand.model,
-                  messages: fastMessages,
-                  max_tokens: cand.maxTokens,
-                  temperature: 0.6,
-                  chat_template_kwargs: { enable_thinking: cand.enableThinking },
-                }),
-                signal: ctl.signal,
-              });
-              if (r.ok) {
-                const j = (await r.json().catch(() => ({}))) as {
-                  choices?: Array<{ message?: { content?: string } }>;
-                };
-                const rawContent = String(j?.choices?.[0]?.message?.content || '')
-                  .replace(/<think>[\s\S]*?<\/think>/gi, '')
-                  .trim();
-                if (rawContent) {
-                  replyText = rawContent;
-                  brainLane = 'local-fast';
-                  console.log(`[see:brain] model=${cand.model} vision=${Boolean(screenImageB64)} think=${cand.enableThinking} ms=${Date.now() - t0}`);
-                  break;
+
+          const buildSystemPrompt = (
+            obs: Awaited<ReturnType<typeof observeDesktop>> | null,
+            watchContext: string,
+            stepNum: number,
+          ): string => {
+            const marksText = obs && Array.isArray(obs.marks) && obs.marks.length > 0
+              ? obs.marks.slice(0, 38).map((m) => `#${m.id} ${m.type}:${m.name}`).join('\n')
+              : '';
+            const lastAct = recentActions.length > 0 ? recentActions[recentActions.length - 1] : null;
+            const recentActionHint = lastAct && Date.now() - lastAct.ts < 5 * 60 * 1000
+              ? `上一轮动作：${lastAct.kind}「${lastAct.label}」坐标=(${lastAct.localX.toFixed(2)},${lastAct.localY.toFixed(2)}) ok=${lastAct.ok} changed=${String(lastAct.changed ?? 'unknown')}。若用户说“继续/偏了/不对/重试”，请结合红叉「上次」与当前画面直接纠正执行，不要反问“你想操作什么”。`
+              : '若用户说“继续/再点/再来”，请直接延续上方对话任务立即执行，不要反问。';
+            const modeLabel = cfg.mode === 'control'
+              ? '鼠标操控（可看目标屏、点击/双击/右键/快捷键/滚动/输入）'
+              : '伴随只读（可看目标屏并画 box/circle/arrow 指引，不可点击；若要求代点请先圈出并简短提醒切到「鼠标操控」）';
+            const parts = [
+              `你是陪伴在用户桌面旁的 AI 伙伴（第 ${stepNum} 步）。当前模式：${modeLabel}。`,
+              '你可以看到用户的全部多屏桌面（不只是 TARS-CONNECT 控制台），绝不要说“只能在当前界面/控制台操作”。',
+              '请用 1 句简短自然的中文口语回应（尽量不超过 24 字），不要用 Markdown/星号，不要在中英文或数字间加多余空格（写“B站视频”）。',
+              obs?.imageBase64
+                ? '截图已叠加青色 UIA 编号框 [1..N] 与 0.2/0.4/0.6/0.8 坐标标尺虚线；若存在红叉「上次」，代表上次点击的位置。'
+                : '',
+              cfg.mode === 'control'
+                ? '动作标签（放句尾，必须精准）：\n' +
+                  '1) 媒体播/停/静音/快进/翻页优先快捷键：[[ACTION:{"kind":"key","key":"space","label":"播放/暂停"}]]（支持 space/enter/esc/tab/backspace/left/right/up/down/pageup/pagedown/m/f/k/j/l）或组合键 {"kind":"hotkey","combo":"ctrl+l","label":"地址栏"}。\n' +
+                  '2) 若目标在下方编号列表里，必须优先用编号点击（最精准）：[[ACTION:{"kind":"mark","id":12,"label":"目标名"}]]。\n' +
+                  '3) 无编号区域（如视频播放器画面/游戏按钮）用标尺比例点击：[[ACTION:{"kind":"click","x":0.42,"y":0.68,"label":"按钮名"}]]（也支持 dclick/rclick）。\n' +
+                  '4) 微调上次点击用 {"kind":"nudge","dx":0.04,"dy":0,"label":"向右微调"}；滚动 {"kind":"scroll","delta":-480,"label":"向下滚动"}；输入 {"kind":"type","text":"关键词","submit":true,"label":"输入"}。\n' +
+                  '5) 若仍需下一步操作，在 JSON 中加 "continue":true。'
+                : '指向/圈选控件时可在句尾附加 [[ACTION:{"kind":"circle","x":0.42,"y":0.68,"label":"目标"}]]（或 box/arrow/highlight）。',
+              recentActionHint,
+              obs?.window?.title ? `目标窗口：${obs.window.title}` : '',
+              marksText ? `可点编号列表：\n${marksText}` : '',
+              watchContext || '',
+            ].filter(Boolean);
+            return parts.join('\n');
+          };
+
+          const maxSteps = cfg.mode === 'control' && wantsVisualOrAct ? 4 : 1;
+          let stepFeedback: string | null = null;
+          let lastObs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
+          let loopMessages: Array<{ role: string; content: unknown }> = [];
+
+          for (let step = 1; step <= maxSteps; step++) {
+            if (hudBus.getSnapshot().generation !== genBefore) break;
+            let obs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
+            let watchContext = '';
+
+            if (cfg.attachWatchContext !== false) {
+              if (wantsVisualOrAct) {
+                const screenIdx = pickScreenIndexByHint(monitorIntent.screenHint);
+                const showLastClick = (isCorrection || step > 1) && lastPointerAct
+                  ? { x: lastPointerAct.localX, y: lastPointerAct.localY }
+                  : null;
+                obs = await observeDesktop({
+                  maxWidth: 1280,
+                  quality: 74,
+                  scope: screenIdx !== undefined ? 'screen' : monitorIntent.scope,
+                  windowHint: monitorIntent.windowHint,
+                  screenIndex: screenIdx,
+                  maxMarks: 42,
+                  lastClick: showLastClick,
+                }).catch(() => null);
+                if (obs && obs.ok) {
+                  lastObs = obs;
+                  if (Array.isArray(obs.screens) && obs.screens.length > 0) {
+                    lastObservedScreens = [...obs.screens];
+                  }
+                  if (obs.imageBase64) hasScreenFrame = true;
+                  console.log(`[see:observe] step=${step} scope=${obs.scope} marks=${obs.markCount ?? 0} win="${String(obs.window?.title || '').slice(0, 32)}"`);
+                }
+              } else if (step === 1) {
+                try {
+                  const w = (await seeWatch()) as { running?: boolean; lastCaption?: string; events?: Array<{ text?: string; summary?: string }> } | null;
+                  if (w && w.running) {
+                    const evs = Array.isArray(w.events) ? w.events.slice(-2) : [];
+                    const lines = evs.map((e) => String(e?.summary || e?.text || '').trim()).filter(Boolean);
+                    if (w.lastCaption) lines.push(String(w.lastCaption).trim());
+                    if (lines.length > 0) watchContext = `陪看动态：${lines.join(' / ').slice(0, 260)}`;
+                  }
+                } catch {
+                  watchContext = '';
                 }
               }
-            } catch {
-              /* fall through to next fast candidate or bridge */
-            } finally {
-              clearTimeout(timer);
             }
-          }
 
-          // Parse & execute optional [[ACTION:{...}]] tag, stripping it before display/TTS
-          let executedAction: Record<string, unknown> | null = null;
-          if (replyText) {
-            const actMatch = replyText.match(/\[\[ACTION:\s*(\{[\s\S]*?\})\s*\]\]/);
-            if (actMatch) {
-              replyText = replyText.replace(actMatch[0], '').trim();
-              try {
-                const act = JSON.parse(actMatch[1]) as {
-                  kind?: string; x?: number; y?: number; toX?: number; toY?: number;
-                  w?: number; h?: number; key?: string; delta?: number; label?: string;
-                };
-                const kind = String(act.kind || '').trim();
-                if (kind === 'key' && cfg.mode === 'control') {
-                  const key = String(act.key || '').trim().toLowerCase();
-                  const dr = await performDesktopKey(key);
-                  executedAction = { kind: 'key', key, ok: dr.ok };
-                  lastExecutedAction = { kind: `key:${key}`, label: act.label || key, localX: 0.5, localY: 0.5, ok: Boolean(dr.ok), ts: Date.now() };
-                  console.log(`[see:action] key=${key} label=${act.label || ''} ok=${dr.ok}`);
-                } else if (kind === 'scroll' && cfg.mode === 'control') {
-                  const delta = Number(act.delta ?? -480);
-                  const dr = await performDesktopScroll(delta);
-                  executedAction = { kind: 'scroll', delta, ok: dr.ok };
-                  lastExecutedAction = { kind: 'scroll', label: act.label || String(delta), localX: 0.5, localY: 0.5, ok: Boolean(dr.ok), ts: Date.now() };
-                  console.log(`[see:action] scroll=${delta} label=${act.label || ''} ok=${dr.ok}`);
-                } else {
-                  const rawX = Number(act.x);
-                  const rawY = Number(act.y);
-                  if (Number.isFinite(rawX) && Number.isFinite(rawY)) {
-                    const nx = Math.max(0, Math.min(1, rawX));
-                    const ny = Math.max(0, Math.min(1, rawY));
-                    // Map normalized coords on the captured active monitor back to full multi-monitor VirtualScreen
-                    const ax = capRect && capVs ? (capRect.left + nx * capRect.width - capVs.left) / capVs.width : nx;
-                    const ay = capRect && capVs ? (capRect.top + ny * capRect.height - capVs.top) / capVs.height : ny;
-                    if (kind === 'click' || kind === 'dclick') {
-                      if (cfg.mode === 'control') {
-                        hudBus.setReticle({ kind: kind === 'dclick' ? 'double_click' : 'click', x: ax, y: ay, label: act.label || kind });
-                        const dr = await performDesktopClick(kind, ax, ay);
-                        executedAction = { kind, localX: nx, localY: ny, x: ax, y: ay, ok: dr.ok };
-                        lastExecutedAction = { kind, label: act.label || kind, localX: nx, localY: ny, ok: Boolean(dr.ok), ts: Date.now() };
-                        console.log(`[see:action] ${kind} local=(${nx.toFixed(3)},${ny.toFixed(3)}) vs=(${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''} ok=${dr.ok}`);
-                      } else {
-                        hudBus.setReticle({ kind: 'circle', x: ax, y: ay, w: 0.08, label: act.label || '目标' });
-                        executedAction = { kind: 'circle_fallback', x: ax, y: ay, ok: true, reason: 'companion_mode' };
-                        console.log(`[see:action] circle_fallback (${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''}`);
-                      }
-                    } else if (kind === 'box' || kind === 'circle' || kind === 'arrow' || kind === 'highlight') {
-                      hudBus.setReticle({ kind, x: ax, y: ay, toX: act.toX, toY: act.toY, w: act.w, h: act.h, label: act.label || '' });
-                      executedAction = { kind, x: ax, y: ay, ok: true };
-                      console.log(`[see:action] ${kind} (${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''}`);
+            const sysPrompt = buildSystemPrompt(obs, watchContext, step);
+            const userPrompt = step === 1 ? text : (stepFeedback || '请检查当前画面并继续下一步，已完成则简短说明不再输出 ACTION。');
+            const userContent = obs?.imageBase64
+              ? [
+                  { type: 'text', text: userPrompt },
+                  { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${obs.imageBase64}` } },
+                ]
+              : userPrompt;
+
+            if (step === 1) {
+              loopMessages = [
+                { role: 'system', content: sysPrompt },
+                ...recentSubs.map((s) => ({
+                  role: s.role === 'assistant' ? 'assistant' : 'user',
+                  content: s.text,
+                })),
+                { role: 'user', content: userContent },
+              ];
+            } else {
+              // Keep history concise: update system prompt with fresh marks/window and append fresh screenshot feedback
+              loopMessages[0] = { role: 'system', content: sysPrompt };
+              loopMessages.push({ role: 'user', content: userContent });
+              if (loopMessages.length > 22) {
+                loopMessages = [loopMessages[0], ...loopMessages.slice(-18)];
+              }
+            }
+
+            const brainRes = await callVisionBrain(loopMessages, Boolean(obs?.imageBase64), needsThinking || step > 1);
+            if (!brainRes) break;
+            brainLane = 'local-fast';
+            const parsed = parseHudReplyAndActions(brainRes.raw);
+            if (parsed.cleanText) replyText = parsed.cleanText;
+            loopMessages.push({ role: 'assistant', content: brainRes.raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim() });
+
+            if (parsed.actions.length === 0) break;
+            const act = parsed.actions[0];
+            if (act.kind === 'done') break;
+
+            const capRect: ScreenRect | null = obs?.rect || lastObs?.rect || null;
+            const capVs: ScreenRect | null = obs?.vs || lastObs?.vs || null;
+            const focusHwnd = obs?.window?.hwnd || lastObs?.window?.hwnd || null;
+            const label = act.label || act.kind;
+            let stepChanged: boolean | undefined;
+            let stepDiff = 0;
+            let stepSummary = '';
+            let stepOk = false;
+
+            if (act.kind === 'key' && cfg.mode === 'control' && act.key) {
+              const dr = await performDesktopKey(act.key, { verify: true, focusHwnd, screenRect: capRect });
+              stepOk = Boolean(dr.ok);
+              stepChanged = dr.changed;
+              stepDiff = Number(dr.diffRatio ?? 0);
+              stepSummary = `按键 ${act.key} (${label})`;
+              executedAction = { kind: 'key', key: act.key, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
+              recordAction({ kind: `key:${act.key}`, label, localX: 0.5, localY: 0.5, vsX: 0.5, vsY: 0.5, ok: stepOk, changed: dr.changed, ts: Date.now() });
+              console.log(`[see:action] step=${step} key=${act.key} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
+            } else if (act.kind === 'hotkey' && cfg.mode === 'control' && act.combo) {
+              const dr = await performDesktopHotkey(act.combo, { verify: true, focusHwnd, screenRect: capRect });
+              stepOk = Boolean(dr.ok);
+              stepChanged = dr.changed;
+              stepDiff = Number(dr.diffRatio ?? 0);
+              stepSummary = `组合键 ${act.combo} (${label})`;
+              executedAction = { kind: 'hotkey', combo: act.combo, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
+              recordAction({ kind: `hotkey:${act.combo}`, label, localX: 0.5, localY: 0.5, vsX: 0.5, vsY: 0.5, ok: stepOk, changed: dr.changed, ts: Date.now() });
+              console.log(`[see:action] step=${step} hotkey=${act.combo} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
+            } else if (act.kind === 'type' && cfg.mode === 'control' && act.text) {
+              const dr = await performDesktopType(act.text, { submit: act.submit === true, verify: true, focusHwnd, screenRect: capRect });
+              stepOk = Boolean(dr.ok);
+              stepChanged = dr.changed;
+              stepDiff = Number(dr.diffRatio ?? 0);
+              stepSummary = `输入文本(${act.text.length}字${act.submit ? '+回车' : ''})`;
+              executedAction = { kind: 'type', length: act.text.length, submit: act.submit === true, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
+              recordAction({ kind: 'type', label, localX: 0.5, localY: 0.5, vsX: 0.5, vsY: 0.5, ok: stepOk, changed: dr.changed, ts: Date.now() });
+              console.log(`[see:action] step=${step} type len=${act.text.length} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
+            } else if (act.kind === 'scroll' && cfg.mode === 'control') {
+              const delta = Number.isFinite(act.delta) ? Number(act.delta) : -480;
+              const centerMapped = mapLocalToVirtualScreen(0.5, 0.5, capRect, capVs);
+              const dr = await performDesktopScroll(delta, { x: centerMapped.vsX, y: centerMapped.vsY, verify: true, focusHwnd, screenRect: capRect });
+              stepOk = Boolean(dr.ok);
+              stepChanged = dr.changed;
+              stepDiff = Number(dr.diffRatio ?? 0);
+              stepSummary = `滚动 ${delta}`;
+              executedAction = { kind: 'scroll', delta, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
+              recordAction({ kind: 'scroll', label, localX: 0.5, localY: 0.5, vsX: centerMapped.vsX, vsY: centerMapped.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
+              console.log(`[see:action] step=${step} scroll=${delta} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
+            } else if (act.kind === 'mark' && Number.isFinite(act.id) && obs?.marks) {
+              const targetMark = obs.marks.find((m) => m.id === Math.round(Number(act.id)));
+              if (targetMark) {
+                if (cfg.mode === 'control') {
+                  hudBus.setReticle({ kind: 'click', x: targetMark.vsX, y: targetMark.vsY, label: `${targetMark.id}:${targetMark.name}` });
+                  let dr = await performDesktopClick('click', targetMark.vsX, targetMark.vsY, { verify: true, screenRect: capRect });
+                  let method = 'sendinput';
+                  if (dr.changed === false) {
+                    const inv = await performDesktopInvokePoint(targetMark.vsX, targetMark.vsY, { verify: true, screenRect: capRect });
+                    if (inv.ok) {
+                      dr = inv;
+                      method = 'uia_invoke_fallback';
                     }
                   }
+                  stepOk = Boolean(dr.ok);
+                  stepChanged = dr.changed;
+                  stepDiff = Number(dr.diffRatio ?? 0);
+                  stepSummary = `编号点击 #${targetMark.id}「${targetMark.name}」(${method})`;
+                  executedAction = { kind: 'mark', id: targetMark.id, method, localX: targetMark.cx, localY: targetMark.cy, x: targetMark.vsX, y: targetMark.vsY, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
+                  recordAction({ kind: 'mark', label: targetMark.name, localX: targetMark.cx, localY: targetMark.cy, vsX: targetMark.vsX, vsY: targetMark.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
+                  console.log(`[see:action] step=${step} mark=#${targetMark.id} method=${method} local=(${targetMark.cx.toFixed(3)},${targetMark.cy.toFixed(3)}) ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
+                } else {
+                  hudBus.setReticle({ kind: 'box', x: targetMark.vsX - (targetMark.w * 0.25), y: targetMark.vsY - (targetMark.h * 0.25), w: 0.06, h: 0.05, label: targetMark.name });
+                  executedAction = { kind: 'box_fallback', id: targetMark.id, ok: true };
+                  stepOk = true;
                 }
-              } catch (err) {
-                console.log(`[see:action] malformed tag: ${String((err as Error)?.message || err)}`);
+              }
+            } else if (act.kind === 'nudge' && cfg.mode === 'control' && lastPointerAct) {
+              const nx = Math.max(0.01, Math.min(0.99, lastPointerAct.localX + (Number.isFinite(act.dx) ? Number(act.dx) : 0)));
+              const ny = Math.max(0.01, Math.min(0.99, lastPointerAct.localY + (Number.isFinite(act.dy) ? Number(act.dy) : 0)));
+              const mapped = mapLocalToVirtualScreen(nx, ny, capRect, capVs);
+              hudBus.setReticle({ kind: 'click', x: mapped.vsX, y: mapped.vsY, label });
+              const dr = await performDesktopClick('click', mapped.vsX, mapped.vsY, { verify: true, screenRect: capRect });
+              stepOk = Boolean(dr.ok);
+              stepChanged = dr.changed;
+              stepDiff = Number(dr.diffRatio ?? 0);
+              stepSummary = `微调点击 (${nx.toFixed(2)},${ny.toFixed(2)})`;
+              executedAction = { kind: 'nudge', localX: nx, localY: ny, x: mapped.vsX, y: mapped.vsY, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
+              recordAction({ kind: 'nudge', label, localX: nx, localY: ny, vsX: mapped.vsX, vsY: mapped.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
+              console.log(`[see:action] step=${step} nudge local=(${nx.toFixed(3)},${ny.toFixed(3)}) ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
+            } else if (Number.isFinite(act.x) && Number.isFinite(act.y)) {
+              const nx = Math.max(0, Math.min(1, Number(act.x)));
+              const ny = Math.max(0, Math.min(1, Number(act.y)));
+              const mapped = mapLocalToVirtualScreen(nx, ny, capRect, capVs);
+              if (act.kind === 'click' || act.kind === 'dclick' || act.kind === 'rclick') {
+                if (cfg.mode === 'control') {
+                  const rKind = act.kind === 'dclick' ? 'double_click' : 'click';
+                  hudBus.setReticle({ kind: rKind, x: mapped.vsX, y: mapped.vsY, label });
+                  const dr = await performDesktopClick(act.kind, mapped.vsX, mapped.vsY, { verify: true, screenRect: capRect });
+                  stepOk = Boolean(dr.ok);
+                  stepChanged = dr.changed;
+                  stepDiff = Number(dr.diffRatio ?? 0);
+                  stepSummary = `${act.kind} (${nx.toFixed(2)},${ny.toFixed(2)})「${label}」`;
+                  executedAction = { kind: act.kind, localX: nx, localY: ny, x: mapped.vsX, y: mapped.vsY, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
+                  recordAction({ kind: act.kind, label, localX: nx, localY: ny, vsX: mapped.vsX, vsY: mapped.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
+                  console.log(`[see:action] step=${step} ${act.kind} local=(${nx.toFixed(3)},${ny.toFixed(3)}) vs=(${mapped.vsX.toFixed(3)},${mapped.vsY.toFixed(3)}) ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
+                } else {
+                  hudBus.setReticle({ kind: 'circle', x: mapped.vsX, y: mapped.vsY, w: 0.08, label });
+                  executedAction = { kind: 'circle_fallback', x: mapped.vsX, y: mapped.vsY, ok: true, reason: 'companion_mode' };
+                  stepOk = true;
+                }
+              } else if (act.kind === 'box' || act.kind === 'circle' || act.kind === 'arrow' || act.kind === 'highlight') {
+                hudBus.setReticle({ kind: act.kind, x: mapped.vsX, y: mapped.vsY, toX: act.toX, toY: act.toY, w: act.w, h: act.h, label });
+                executedAction = { kind: act.kind, x: mapped.vsX, y: mapped.vsY, ok: true };
+                stepOk = true;
               }
             }
-            // Strip CJK<->ASCII Pangu spaces so both subtitles and TTS read naturally
-            replyText = replyText
-              .replace(/([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])\s+([A-Za-z0-9])/g, '$1$2')
-              .replace(/([A-Za-z0-9])\s+([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])/g, '$1$2')
-              .replace(/([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])\s+([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])/g, '$1$2')
-              .replace(/\s+([，。！？；：、,.!?;:])/g, '$1')
-              .replace(/([，。！？；：、])\s+/g, '$1')
-              .trim();
+
+            if (executedAction) executedActionsLog.push(executedAction);
+
+            const wantsMore = act.continue === true;
+            const shouldRetryVerify = cfg.mode === 'control' && stepChanged === false && step < maxSteps && !isCorrection;
+            const shouldContinueMulti = cfg.mode === 'control' && wantsMore && step < maxSteps;
+            if (!shouldRetryVerify && !shouldContinueMulti) break;
+
+            console.log(`[see:loop] step=${step}->${step + 1} reason=${shouldContinueMulti ? 'continue' : 'verify_retry'} changed=${String(stepChanged)} diff=${stepDiff}`);
+            stepFeedback = shouldContinueMulti
+              ? `第 ${step} 步已完成：${stepSummary}（画面变化=${String(stepChanged)}, diff=${stepDiff}）。请基于新截图执行下一步，完成则只简短回复不再输出 ACTION。`
+              : `第 ${step} 步执行：${stepSummary}，但画面几乎没变化（diff=${stepDiff}），可能点偏或未聚焦。请看新截图上的红叉「上次」，改用更准确的编号 #id、调整坐标或改用快捷键（例如播放/暂停用 space）重试一次。`;
+            await new Promise((r) => setTimeout(r, 120));
           }
 
           if (!replyText && hudBus.getSnapshot().generation === genBefore) {
@@ -2063,10 +2317,14 @@ export default {
               speaker: typeof body?.assistantSpeaker === 'string' ? body.assistantSpeaker : '伙伴',
               text: replyText,
             });
+            saveHudSession();
             return ctx.json(res, 200, {
               ok: true,
               brainLane,
               brainMs,
+              hasScreenFrame,
+              executedAction,
+              executedActions: executedActionsLog,
               ttsSkipped: true,
               userSubtitle,
               assistantSubtitle,
@@ -2078,12 +2336,14 @@ export default {
           const enqueued = hudBus.enqueueAssistantSpeech(replyText, {
             speaker: typeof body?.assistantSpeaker === 'string' ? body.assistantSpeaker : '伙伴',
           });
+          saveHudSession();
           ctx.json(res, 200, {
             ok: true,
             brainLane,
             brainMs,
-            hasScreenFrame: Boolean(screenImageB64),
+            hasScreenFrame,
             executedAction,
+            executedActions: executedActionsLog,
             userSubtitle,
             assistantSubtitle: enqueued.subtitle,
             assistantReply: replyText,
