@@ -313,6 +313,58 @@ export function normalizePluginUpdatePolicy(raw: unknown, warnings: string[] = [
   return 'manual';
 }
 
+export type PluginNavCategory = 'daily' | 'foundation' | 'adapters' | 'system';
+export const PLUGIN_NAV_CATEGORIES: readonly PluginNavCategory[] = ['daily', 'foundation', 'adapters', 'system'];
+
+/** 可选 manifest.navCategory：声明插件在侧栏的默认归属分类；非法值仅记 warning 并回退 null。 */
+export function normalizePluginNavCategory(raw: unknown, warnings: string[] = []): PluginNavCategory | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const v = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if ((PLUGIN_NAV_CATEGORIES as readonly string[]).includes(v)) {
+    return v as PluginNavCategory;
+  }
+  warnings.push(`navCategory 非法（仅允许 ${PLUGIN_NAV_CATEGORIES.join('|')}）：${String(raw)}，已忽略`);
+  return null;
+}
+
+export type PluginTopologyRole = 'runtime' | 'adapter' | 'brain' | 'actuator' | 'observer';
+export const PLUGIN_TOPOLOGY_ROLES: readonly PluginTopologyRole[] = ['runtime', 'adapter', 'brain', 'actuator', 'observer'];
+
+/** 可选 manifest.topologyRole：声明插件在信息中枢动态拓扑中的角色层级；非法值仅记 warning 并回退 null。 */
+export function normalizePluginTopologyRole(raw: unknown, warnings: string[] = []): PluginTopologyRole | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const v = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if ((PLUGIN_TOPOLOGY_ROLES as readonly string[]).includes(v)) {
+    return v as PluginTopologyRole;
+  }
+  warnings.push(`topologyRole 非法（仅允许 ${PLUGIN_TOPOLOGY_ROLES.join('|')}）：${String(raw)}，已忽略`);
+  return null;
+}
+
+export interface PluginChromeHints {
+  hide?: boolean;
+  nativeServiceBar?: boolean;
+}
+
+/** 可选 manifest.chrome：插件声明是否隐藏通用顶栏控制条或自带原生服务控制条。 */
+export function normalizePluginChrome(raw: unknown, warnings: string[] = []): PluginChromeHints | null {
+  if (raw === undefined || raw === null) return null;
+  if (!isPlainObject(raw)) {
+    warnings.push('chrome 必须是对象，已忽略');
+    return null;
+  }
+  const out: PluginChromeHints = {};
+  if (raw.hide !== undefined) {
+    if (typeof raw.hide === 'boolean') out.hide = raw.hide;
+    else warnings.push('chrome.hide 必须是布尔值，已忽略');
+  }
+  if (raw.nativeServiceBar !== undefined) {
+    if (typeof raw.nativeServiceBar === 'boolean') out.nativeServiceBar = raw.nativeServiceBar;
+    else warnings.push('chrome.nativeServiceBar 必须是布尔值，已忽略');
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 
 export type DeclaredRoute = {
   method: string;
@@ -352,6 +404,12 @@ export type PluginRecord = {
   upstream: PluginUpstream | null;
   /** manifest.updatePolicy（可选）：缺省 manual；绝不隐式执行 git pull / pip install -U。 */
   updatePolicy: PluginUpdatePolicy;
+  /** manifest.navCategory（可选）：侧栏默认分组。 */
+  navCategory?: PluginNavCategory | null;
+  /** manifest.topologyRole（可选）：信息中枢动态拓扑角色。 */
+  topologyRole?: PluginTopologyRole | null;
+  /** manifest.chrome（可选）：通用顶栏控制条显隐提示。 */
+  chrome?: PluginChromeHints | null;
   /** manifest.actions[] 校验后的规范化动作清单（契约 v1.4）；动作声明非法 ⇒ 致命 problem，插件拒载 broken */
   actions: ActionDef[];
   /** 兼容线协议保留；动作校验已走 problems 致命通道，本字段现阶段恒为空 */
@@ -499,6 +557,9 @@ function placeholderRecord(dirName: string, error: string, problems: string[]): 
     compatibleOnHost: computeCompatibleOnHost(PLUGIN_DEFAULT_PLATFORMS),
     upstream: null,
     updatePolicy: 'manual',
+    navCategory: null,
+    topologyRole: null,
+    chrome: null,
     actions: [],
     warnings: [],
     manifest: null,
@@ -866,6 +927,9 @@ function scanOne(
   // 第三方上游归属与分层更新策略（可选）：向后兼容；repo 仅接受无凭据 https://。
   const upstream = normalizePluginUpstream(m.upstream, warnings);
   const updatePolicy = normalizePluginUpdatePolicy(m.updatePolicy, warnings);
+  const navCategory = normalizePluginNavCategory(m.navCategory, warnings);
+  const topologyRole = normalizePluginTopologyRole(m.topologyRole, warnings);
+  const chrome = normalizePluginChrome(m.chrome, warnings);
 
   // 权限-声明一致性（与 runtime 注册门、静态通道、离线 core 同口径）：缺声明记 problem → broken。
   const hasGetRoute = routes.some((r) => r.method === 'GET');
@@ -917,6 +981,9 @@ function scanOne(
     compatibleOnHost,
     upstream,
     updatePolicy,
+    navCategory,
+    topologyRole,
+    chrome,
     actions,
     warnings,
     manifest: raw,

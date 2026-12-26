@@ -168,6 +168,9 @@ function publicItem(r: PluginRecord, metaRaw?: unknown, serviceDecl?: PluginServ
     compatibleOnHost: r.compatibleOnHost,
     upstream: r.upstream ?? null,
     updatePolicy: r.updatePolicy ?? 'manual',
+    navCategory: r.navCategory ?? null,
+    topologyRole: r.topologyRole ?? null,
+    chrome: r.chrome ?? null,
   };
 }
 

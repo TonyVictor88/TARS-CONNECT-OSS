@@ -808,8 +808,14 @@ function isCoreVariantFromPlugins(plSum) {
 
 function detectInstallMode(pl) {
   if (!pl || !Array.isArray(pl.items)) return null;
-  const hasBridgePlugin = pl.items.some((p) => p && (p.id === 'bridge' || p.id === 'snowluma'));
-  return hasBridgePlugin ? 'full' : 'core';
+  const hasChannelPlugin = pl.items.some((p) => {
+    if (!p || p.enabled === false) return false;
+    return p.topologyRole === 'adapter'
+      || p.topologyRole === 'runtime'
+      || p.id === 'bridge'
+      || p.id === 'snowluma';
+  });
+  return hasChannelPlugin ? 'full' : 'core';
 }
 
 function buildSvgEl(tag, attrs) {
@@ -820,24 +826,123 @@ function buildSvgEl(tag, attrs) {
   return node;
 }
 
+function distributeColumnY(count, idx) {
+  if (count <= 1) return 50;
+  if (count === 2) return idx === 0 ? 26 : 74;
+  return Math.max(15, Math.min(85, Math.round(((idx + 1) / (count + 1)) * 100)));
+}
+
+function canonicalMetaForNode(key, pluginId) {
+  if (key === 'snowluma') return { navHash: '#snowluma', navLabel: '打开 SnowLuma', svcId: 'snowluma', role: '协议运行时' };
+  if (key === 'qq-bridge' || key === 'bridge') return { navHash: '#bridge', navLabel: '打开 QQ 桥', svcId: 'bridge', role: '协议适配器' };
+  if (key === 'entity-hub') return { navHash: '#entity', navLabel: '进入实体', svcId: null, role: 'Entity-First Hub' };
+  if (key === 'dsh-web' || key === 'vivian') return { navHash: '#vivian', navLabel: '进入 DSH 页', svcId: 'vivian', role: '主脑运行面' };
+  if (key === 'tts') return { navHash: '#tts', navLabel: '进入语音页', svcId: 'tts', role: '外部执行器' };
+  const pid = pluginId || key;
+  return { navHash: '#' + pid, navLabel: '进入页面', svcId: pid, role: '动态插件节点' };
+}
+
+function parseEndpointObj(endpoint, fallbackPort) {
+  if (typeof endpoint === 'string' && endpoint.trim()) {
+    const idx = endpoint.lastIndexOf(':');
+    if (idx > 0) {
+      return { host: endpoint.slice(0, idx), port: endpoint.slice(idx + 1) };
+    }
+    return { host: endpoint.trim(), port: fallbackPort || null };
+  }
+  return { host: '127.0.0.1', port: fallbackPort || null };
+}
+
 function resolveOption3Topology(services, hubStatus, brains, installMode) {
   const list = Array.isArray(services) ? services : [];
-  const hasBridge = installMode
-    ? installMode === 'full'
-    : list.some((s) => s && (s.id === 'bridge' || s.id === 'qq-bridge' || s.id === 'snowluma'));
+  const svcById = new Map(list.filter((s) => s && s.id).map((s) => [String(s.id), s]));
   const baseNodes = resolveChainNodes(list, hubStatus);
+  const hubBase = baseNodes.find((n) => n.key === 'entity-hub') || {
+    key: 'entity-hub',
+    label: '信息中枢',
+    role: 'Entity-First Hub',
+    svc: { id: 'entity-hub', label: '信息中枢', state: 'ok', host: '127.0.0.1', port: 3210, latencyMs: null, detail: formatHubDetail(hubStatus) },
+    state: 'ok',
+  };
 
-  if (!hasBridge) {
-    const tarsSvc = list.find((s) => s && s.id === 'tars') || { id: 'tars', label: '控制台宿主', state: 'ok', host: '127.0.0.1', port: 3210, detail: '本机控制台宿主运行中' };
-    const hubNode = baseNodes.find((n) => n.key === 'entity-hub') || baseNodes[0];
+  // 动态消费 /api/hub/status.adapters（存在非 console 角色时作为权威拓扑真源）
+  const rawAdapters = hubStatus && Array.isArray(hubStatus.adapters)
+    ? hubStatus.adapters.filter((a) => a && a.id && a.role && a.role !== 'console' && a.role !== 'observer')
+    : [];
+  const useDynamicAdapters = rawAdapters.length > 0;
+
+  const mapAdapterToNode = (a) => {
+    const key = String(a.id);
+    const meta = canonicalMetaForNode(key, a.pluginId);
+    const liveSvc = svcById.get(key) || (key === 'qq-bridge' ? svcById.get('bridge') : null) || null;
+    const ep = parseEndpointObj(a.endpoint, liveSvc && liveSvc.port);
+    const state = liveSvc ? (liveSvc.state || a.state || 'unknown') : (a.state || 'unknown');
+    return {
+      key,
+      label: String(a.label || (liveSvc && liveSvc.label) || key),
+      role: a.role === 'runtime' ? '协议运行时'
+        : (a.role === 'adapter' ? '协议适配器'
+          : (a.role === 'brain' ? '主脑运行面' : meta.role)),
+      svc: liveSvc || {
+        id: key,
+        label: String(a.label || key),
+        state,
+        host: ep.host,
+        port: ep.port,
+        latencyMs: null,
+        detail: (a.label || key) + '（动态接入节点）',
+      },
+      state,
+      navHash: a.navHash || meta.navHash,
+      navLabel: meta.navLabel,
+      svcId: a.pluginId || meta.svcId,
+    };
+  };
+
+  const runtimes = [];
+  const adapters = [];
+  const targets = [];
+
+  if (useDynamicAdapters) {
+    rawAdapters.forEach((a) => {
+      const node = mapAdapterToNode(a);
+      if (a.role === 'runtime') runtimes.push(node);
+      else if (a.role === 'adapter') adapters.push(node);
+      else targets.push(node);
+    });
+  } else {
+    const hasLegacyBridge = installMode
+      ? installMode === 'full'
+      : list.some((s) => s && (s.id === 'bridge' || s.id === 'qq-bridge' || s.id === 'snowluma'));
+    if (hasLegacyBridge) {
+      baseNodes.forEach((n) => {
+        if (n.key === 'entity-hub') return;
+        const meta = canonicalMetaForNode(n.key);
+        const enriched = { ...n, navHash: meta.navHash, navLabel: meta.navLabel, svcId: meta.svcId };
+        if (n.key === 'snowluma') runtimes.push(enriched);
+        else if (n.key === 'qq-bridge') adapters.push(enriched);
+        else targets.push(enriched);
+      });
+    }
+  }
+
+  const hasIngress = runtimes.length > 0 || adapters.length > 0;
+  const edgeState = (na, nb) => {
+    if (!na || !nb) return 'idle';
+    if (na.state === 'down' || nb.state === 'down') return 'down';
+    if (na.state === 'degraded' || nb.state === 'degraded') return 'degraded';
+    if (na.state === 'ok' && nb.state === 'ok') return 'ok';
+    return 'idle';
+  };
+
+  // Lite / Core 模式：无任何 runtime/adapter 时，自动退化为「控制台宿主 -> 信息中枢 -> BrainRegistry (+ 动态执行器)」
+  if (installMode === 'core' || !hasIngress) {
+    const tarsSvc = svcById.get('tars') || { id: 'tars', label: '控制台宿主', state: 'ok', host: '127.0.0.1', port: 3210, detail: '本机控制台宿主运行中' };
     const brainId = (brains && brains.activeBrainId) || 'openai-compat';
     const brainCount = (brains && Array.isArray(brains.brains)) ? brains.brains.length : 0;
-    const nodes = [
-      { key: 'tars', step: '01', label: '控制台宿主', role: 'Web / Lite 入口', svc: tarsSvc, state: tarsSvc.state || 'ok', pos: { x: 16, y: 50 }, navHash: '#chat', navLabel: '打开直聊' },
-      { ...hubNode, step: '02', pos: { x: 50, y: 50 }, navHash: '#entity', navLabel: '进入实体' },
+    const rightCol = [
       {
         key: 'brain-reg',
-        step: '03',
         label: '主脑引擎',
         role: 'BrainRegistry',
         svc: {
@@ -850,45 +955,63 @@ function resolveOption3Topology(services, hubStatus, brains, installMode) {
           detail: '当前激活大脑：' + brainId + (brainCount ? '（已注册 ' + brainCount + ' 个可插拔大脑）' : ''),
         },
         state: 'ok',
-        pos: { x: 84, y: 50 },
         navHash: '#chat',
         navLabel: '前往对话',
+        svcId: null,
       },
+      ...targets.filter((t) => t.key !== 'brain-reg'),
+    ];
+    let step = 1;
+    const nodes = [
+      { key: 'tars', step: String(step++).padStart(2, '0'), label: '控制台宿主', role: 'Web / Lite 入口', svc: tarsSvc, state: tarsSvc.state || 'ok', pos: { x: 16, y: 50 }, navHash: '#chat', navLabel: '打开直聊', svcId: null },
+      { ...hubBase, step: String(step++).padStart(2, '0'), pos: { x: 50, y: 50 }, navHash: '#entity', navLabel: '进入实体', svcId: null },
+      ...rightCol.map((n, idx) => ({
+        ...n,
+        step: String(step++).padStart(2, '0'),
+        pos: { x: 84, y: distributeColumnY(rightCol.length, idx) },
+      })),
     ];
     const edges = [
-      { from: 'tars', to: 'entity-hub', state: hubNode.state },
-      { from: 'entity-hub', to: 'brain-reg', state: 'ok' },
+      { from: 'tars', to: 'entity-hub', state: hubBase.state },
+      ...rightCol.map((n) => ({ from: 'entity-hub', to: n.key, state: edgeState(hubBase, n) })),
     ];
     return { mode: 'lite', nodes, edges };
   }
 
-  const posMap = {
-    snowluma: { x: 12, y: 50, navHash: '#snowluma', navLabel: '打开 SnowLuma', svcId: 'snowluma' },
-    'qq-bridge': { x: 36, y: 50, navHash: '#bridge', navLabel: '打开 QQ 桥', svcId: 'bridge' },
-    'entity-hub': { x: 61, y: 50, navHash: '#entity', navLabel: '进入实体' },
-    'dsh-web': { x: 87, y: 26, navHash: '#vivian', navLabel: '进入 DSH 页', svcId: 'vivian' },
-    tts: { x: 87, y: 74, navHash: '#tts', navLabel: '进入语音页', svcId: 'tts' },
-  };
-  const nodes = baseNodes.map((n) => {
-    const meta = posMap[n.key] || { x: 50, y: 50 };
-    return { ...n, pos: { x: meta.x, y: meta.y }, navHash: meta.navHash || null, navLabel: meta.navLabel || '', svcId: meta.svcId || null };
+  // Full / 动态多通道模式：按列自动分配 X/Y 坐标与序号，彻底零硬编码坐标
+  const fourCol = runtimes.length > 0 && adapters.length > 0;
+  const colX = fourCol ? { rt: 12, ad: 36, hub: 61, tgt: 87 } : { rt: 16, ad: 16, hub: 50, tgt: 84 };
+  let step = 1;
+  const nodes = [];
+  const placedRt = runtimes.map((n, idx) => {
+    const out = { ...n, step: String(step++).padStart(2, '0'), pos: { x: colX.rt, y: distributeColumnY(runtimes.length, idx) } };
+    nodes.push(out);
+    return out;
   });
-  const byKey = new Map(nodes.map((n) => [n.key, n]));
-  const edgeState = (a, b) => {
-    const na = byKey.get(a);
-    const nb = byKey.get(b);
-    if (!na || !nb) return 'idle';
-    if (na.state === 'down' || nb.state === 'down') return 'down';
-    if (na.state === 'degraded' || nb.state === 'degraded') return 'degraded';
-    if (na.state === 'ok' && nb.state === 'ok') return 'ok';
-    return 'idle';
-  };
-  const edges = [
-    { from: 'snowluma', to: 'qq-bridge', state: edgeState('snowluma', 'qq-bridge') },
-    { from: 'qq-bridge', to: 'entity-hub', state: edgeState('qq-bridge', 'entity-hub') },
-    { from: 'entity-hub', to: 'dsh-web', state: edgeState('entity-hub', 'dsh-web') },
-    { from: 'entity-hub', to: 'tts', state: edgeState('entity-hub', 'tts') },
-  ];
+  const placedAd = adapters.map((n, idx) => {
+    const out = { ...n, step: String(step++).padStart(2, '0'), pos: { x: colX.ad, y: distributeColumnY(adapters.length, idx) } };
+    nodes.push(out);
+    return out;
+  });
+  const placedHub = { ...hubBase, step: String(step++).padStart(2, '0'), pos: { x: colX.hub, y: 50 }, navHash: '#entity', navLabel: '进入实体', svcId: null };
+  nodes.push(placedHub);
+  const placedTgt = targets.map((n, idx) => {
+    const out = { ...n, step: String(step++).padStart(2, '0'), pos: { x: colX.tgt, y: distributeColumnY(targets.length, idx) } };
+    nodes.push(out);
+    return out;
+  });
+
+  const edges = [];
+  if (fourCol) {
+    placedRt.forEach((rt) => {
+      placedAd.forEach((ad) => edges.push({ from: rt.key, to: ad.key, state: edgeState(rt, ad) }));
+    });
+    placedAd.forEach((ad) => edges.push({ from: ad.key, to: 'entity-hub', state: edgeState(ad, placedHub) }));
+  } else {
+    [...placedRt, ...placedAd].forEach((n) => edges.push({ from: n.key, to: 'entity-hub', state: edgeState(n, placedHub) }));
+  }
+  placedTgt.forEach((t) => edges.push({ from: 'entity-hub', to: t.key, state: edgeState(placedHub, t) }));
+
   return { mode: 'full', nodes, edges };
 }
 
@@ -954,6 +1077,13 @@ function renderChainTopology(ui, state, services, ctx) {
   left.appendChild(legend);
 
   const net = ui.el('div', 'ov-network');
+  const colCounts = new Map();
+  nodes.forEach((n) => {
+    const cx = String(n.pos ? n.pos.x : 50);
+    colCounts.set(cx, (colCounts.get(cx) || 0) + 1);
+  });
+  const maxColLen = Math.max(2, ...colCounts.values());
+  net.style.minHeight = Math.max(220, maxColLen * 96) + 'px';
   const svg = buildSvgEl('svg', { class: 'ov-wires', viewBox: '0 0 100 100', preserveAspectRatio: 'none' });
   const byKey = new Map(nodes.map((n) => [n.key, n]));
   // 按起点节点分组计算扇出端口偏移，避免同源多分支共用一段主干线导致虚实线重叠

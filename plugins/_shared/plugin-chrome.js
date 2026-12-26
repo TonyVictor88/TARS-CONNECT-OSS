@@ -54,8 +54,14 @@ export function safeHttpsUrl(raw) {
   }
 }
 
-export function shouldMountPluginChrome(pluginId) {
-  const id = String(pluginId || '').trim();
+export function shouldMountPluginChrome(pluginOrId) {
+  if (pluginOrId && typeof pluginOrId === 'object') {
+    const id = String(pluginOrId.id || '').trim();
+    if (!id || SHELL_EXCLUDED_PLUGIN_IDS.has(id)) return false;
+    if (pluginOrId.chrome && pluginOrId.chrome.hide === true) return false;
+    return true;
+  }
+  const id = String(pluginOrId || '').trim();
   return Boolean(id) && !SHELL_EXCLUDED_PLUGIN_IDS.has(id);
 }
 
@@ -116,7 +122,10 @@ export function describePluginChromeModel(plugin, serviceRow = null) {
       restartPath: actionPath('restart') || fallbackRoute,
     }
     : null;
-  const hasNativeServiceBar = NATIVE_SERVICE_BAR_PLUGINS.has(id);
+  const hasNativeServiceBar = Boolean(
+    (p.chrome && p.chrome.nativeServiceBar === true)
+    || NATIVE_SERVICE_BAR_PLUGINS.has(id),
+  );
 
   return {
     id,
@@ -152,7 +161,7 @@ function noteWarn(scope, err) {
 
 export async function mountPluginChrome(hostEl, options) {
   const { plugin, ctx, onRefresh, onDisabled } = options || {};
-  if (!hostEl || !plugin || !shouldMountPluginChrome(plugin.id)) return null;
+  if (!hostEl || !plugin || !shouldMountPluginChrome(plugin)) return null;
 
   let serviceRow = null;
   try {

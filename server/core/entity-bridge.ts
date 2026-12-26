@@ -418,9 +418,11 @@ export function routeEventFastPath(input: {
 export interface HubAdapterSnapshot {
   readonly id: string;
   readonly label: string;
-  readonly role: 'runtime' | 'adapter' | 'brain' | 'actuator' | 'console';
+  readonly role: 'runtime' | 'adapter' | 'brain' | 'actuator' | 'observer' | 'console';
   readonly state: 'ok' | 'degraded' | 'down' | 'unknown';
   readonly endpoint?: string;
+  readonly pluginId?: string;
+  readonly navHash?: string;
 }
 
 export interface EntityHubRoutingCounts {

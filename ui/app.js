@@ -356,7 +356,7 @@ function activeNavCategories() {
   return NAV_CATEGORIES;
 }
 
-function navCategoryOf(id) {
+function navCategoryOf(id, mod) {
   const custom = navPrefs.customGroups;
   if (Array.isArray(custom) && custom.length > 0) {
     for (const g of custom) {
@@ -364,6 +364,9 @@ function navCategoryOf(id) {
     }
     /* 未列入任何组的页面（含新装插件）归入最后一个分组，绝不丢页 */
     return custom[custom.length - 1].id;
+  }
+  if (mod && typeof mod.navCategory === 'string' && NAV_CATEGORIES.some((c) => c.id === mod.navCategory)) {
+    return mod.navCategory;
   }
   if (typeof id !== 'string' || id === '' || id === HELP_MODULE_ID) return NAV_FALLBACK_CATEGORY;
   return NAV_CATEGORY_OF[id] || NAV_FALLBACK_CATEGORY;
@@ -794,15 +797,26 @@ function alertSeverity() {
   return 'ok';
 }
 
-/* 侧栏条目告警点：只挂 NAV_GROUP_OF 登记的 bridge / snowluma / tts / vivian 四条，各管自己那组；
-   「其它服务」组（lmc / dsh-web / box 等）无对应条目，任何侧栏条目都不挂点。
-   判据 groupSummary(组, services, alertIds).tone !== 'ok'；alert.ids 空串 = 全部参与。
-   首屏构建与增量对齐两支都走这里刷新，不只画一次。 */
+/* 侧栏条目告警点：优先走 NAV_GROUP_OF 分组映射；未登记的动态插件自动匹配 /api/status 中同名服务 id，
+   实现新增插件零改外壳代码即可获得侧栏告警点。 */
 function syncNavAlert(btn, m) {
   if (!btn || !m) return;
   const groupId = NAV_GROUP_OF[m.id];
   const existing = btn.querySelector('.nav-alert-dot');
-  if (!groupId) {
+  const services = (state.raw.status && Array.isArray(state.raw.status.services)) ? state.raw.status.services : [];
+  let tone = 'ok';
+  let hasTarget = false;
+  if (groupId) {
+    hasTarget = true;
+    tone = groupSummary(groupId, services, alertPrefs.ids.join(',')).tone;
+  } else {
+    const dynSvc = services.find((s) => s && s.id === m.id);
+    if (dynSvc) {
+      hasTarget = true;
+      tone = dynSvc.state === 'down' ? 'bad' : (dynSvc.state === 'degraded' ? 'warn' : 'ok');
+    }
+  }
+  if (!hasTarget) {
     if (existing) existing.remove();
     return;
   }
@@ -811,8 +825,6 @@ function syncNavAlert(btn, m) {
     dot = el('span', 'nav-alert-dot');
     btn.appendChild(dot);
   }
-  const services = (state.raw.status && Array.isArray(state.raw.status.services)) ? state.raw.status.services : [];
-  const { tone } = groupSummary(groupId, services, alertPrefs.ids.join(','));
   dot.classList.toggle('is-down', tone === 'bad');
   dot.classList.toggle('is-degraded', tone === 'warn');
   dot.classList.toggle('is-ok', tone === 'ok');
@@ -2449,6 +2461,9 @@ function entryFromPlugin(p) {
     featureIds: Array.isArray(pm && pm.featureIds) ? pm.featureIds : (mod ? mod.featureIds : (Array.isArray(p.featureIds) ? p.featureIds : [])),
     actions: Array.isArray(p.actions) ? p.actions : (mod && Array.isArray(mod.actions) ? mod.actions : []),
     compatibleOnHost: p.compatibleOnHost !== false,
+    navCategory: typeof p.navCategory === 'string' ? p.navCategory : (mod ? mod.navCategory : null),
+    topologyRole: typeof p.topologyRole === 'string' ? p.topologyRole : null,
+    chrome: p.chrome && typeof p.chrome === 'object' ? p.chrome : null,
     args: mod ? mod.args : '',
   };
 }
@@ -2766,7 +2781,7 @@ function navGroups() {
   if (isTouchLayout()) return [{ id: null, title: '', entries }];
   const buckets = new Map();
   entries.forEach((m) => {
-    const cat = navCategoryOf(m.id);
+    const cat = navCategoryOf(m.id, m);
     if (!buckets.has(cat)) buckets.set(cat, []);
     buckets.get(cat).push(m);
   });
@@ -2785,7 +2800,7 @@ function navGroupCollapsed(catId) {
 /* 收拢态（is-rail）下条目一律可见（图标态），折叠只记在偏好里；触屏布局不折叠 */
 function navEntryCollapsed(m) {
   if (isTouchLayout() || navPrefs.rail) return false;
-  return navGroupCollapsed(navCategoryOf(m.id));
+  return navGroupCollapsed(navCategoryOf(m.id, m));
 }
 
 function syncGroupHeadActive(head, group) {

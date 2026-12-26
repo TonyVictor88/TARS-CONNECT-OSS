@@ -1203,6 +1203,8 @@ export type PluginServiceDecl = {
   healthPath?: string;
   /** 各受控动作超时（ms）；与插件路由 timeoutMs 对齐，供总控页下发前端保险丝。 */
   actionTimeouts?: Partial<Record<'start' | 'stop' | 'restart', number>>;
+  /** 动态拓扑角色（可选）：供信息中枢与总览拓扑自动分组连线，无需改核心代码。 */
+  topologyRole?: 'runtime' | 'adapter' | 'brain' | 'actuator' | 'observer';
 };
 
 function isNumberArray(v: unknown): v is number[] {
@@ -1271,6 +1273,15 @@ export function buildServiceDecl(pluginId: string, raw: unknown): PluginServiceD
     }
   }
   if (isSafeHealthPath(obj.healthPath)) decl.healthPath = obj.healthPath.trim();
+  if (
+    obj.topologyRole === 'runtime'
+    || obj.topologyRole === 'adapter'
+    || obj.topologyRole === 'brain'
+    || obj.topologyRole === 'actuator'
+    || obj.topologyRole === 'observer'
+  ) {
+    decl.topologyRole = obj.topologyRole;
+  }
   return decl;
 }
 

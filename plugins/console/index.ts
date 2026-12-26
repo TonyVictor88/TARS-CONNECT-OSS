@@ -35,6 +35,21 @@ const PLUGIN_LABELS: Record<string, string> = {
   bridge: '桥插件',
 };
 
+function readPluginManifestName(rootDir: string, slug: string): string | null {
+  try {
+    const mPath = path.join(rootDir, 'plugins', slug, 'manifest.json');
+    if (!isFile(mPath)) return null;
+    const raw = fs.readFileSync(mPath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw) as { name?: unknown };
+    if (typeof parsed?.name === 'string' && parsed.name.trim()) {
+      return parsed.name.trim();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 const SERVICE_LABELS: Record<string, string> = {
   ops: '服务启停',
   bridge: '桥启动',
@@ -300,7 +315,7 @@ export function discoverLogSources(rootDir = TARS_CONNECT_ROOT): LogSourceDescri
     if (seenIds.has(id)) continue;
     sources.push({
       id,
-      label: PLUGIN_LABELS[slug] || slug,
+      label: PLUGIN_LABELS[slug] || readPluginManifestName(rootDir, slug) || slug,
       tag: `[${id}]`,
       kind: 'plugin',
       file: full,

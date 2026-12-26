@@ -5,6 +5,7 @@ import { TARGETS, resolveDshPortInfo, formatLocalTime, OVERALL_BUDGET_MS } from 
 import type { ServiceTarget } from '../config.ts';
 import { probeService } from '../probe.ts';
 import type { ProbeResult, ProbeState } from '../probe.ts';
+import { collectPluginServiceDecls } from '../plugins/runtime.ts';
 
 export type ServiceStatus = {
   id: string;
@@ -56,12 +57,40 @@ function resolvePort(t: ServiceTarget): { port: number; dshNote: string | null }
 /* 目标判定：全部走端口探测（DSH 桌面版进程探活已随目标一并移除）        */
 /* ------------------------------------------------------------------ */
 
+/** 从已挂载插件的自声明 service 中自动追加探测目标（去重，隔离测试异常安全兜底为空数组）。 */
+export function collectDynamicPluginTargets(existingIds: Set<string>): ServiceTarget[] {
+  const out: ServiceTarget[] = [];
+  try {
+    const decls = collectPluginServiceDecls();
+    for (const d of decls) {
+      if (!d || !d.pluginId || existingIds.has(d.pluginId)) continue;
+      if (d.pluginId === 'vivian' && existingIds.has('dsh-web')) continue;
+      const port = Array.isArray(d.ports) && d.ports.length > 0 && Number.isFinite(d.ports[0]) && d.ports[0] > 0
+        ? d.ports[0]
+        : null;
+      if (port === null) continue;
+      out.push({
+        id: d.pluginId,
+        label: d.label || d.pluginId,
+        host: '127.0.0.1',
+        port,
+        mode: 'tcp',
+      });
+      existingIds.add(d.pluginId);
+    }
+  } catch {
+    return [];
+  }
+  return out;
+}
+
 /**
- * 并发探测全部目标，组装响应。
+ * 并发探测全部目标（核心 TARGETS + 已挂载插件自声明动态目标），组装响应。
  * 任何单个探测失败都不影响其它服务，也不让接口 500。
  */
 export async function handleStatus(): Promise<StatusPayload> {
-  const targets = TARGETS;
+  const existingIds = new Set(TARGETS.map((t) => t.id));
+  const targets = [...TARGETS, ...collectDynamicPluginTargets(existingIds)];
   const results: ServiceStatus[] = new Array(targets.length);
   const notes: (string | null)[] = new Array(targets.length).fill(null);
 
