@@ -9,6 +9,46 @@ import { loadEntityPack, resolveActiveSlotId, normalizeEntityConfig } from './en
 
 export const COGNITIVE_SCHEMA = 'tars-cognitive-layers-v1';
 
+const WEEKDAYS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+/**
+ * Pure local time & anniversary formatter (zero qq-bridge imports so Core flavor stays clean).
+ */
+export function formatLocalTimeContext(customDates = [], now = new Date()) {
+  const d = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const mm = pad(d.getMonth() + 1);
+  const dd = pad(d.getDate());
+  const hh = pad(d.getHours());
+  const min = pad(d.getMinutes());
+  const mmdd = `${mm}-${dd}`;
+  const wk = WEEKDAYS_ZH[d.getDay()] || '';
+
+  const hits = [];
+  for (const item of Array.isArray(customDates) ? customDates : []) {
+    if (!item || typeof item !== 'object') continue;
+    if (String(item.mmdd || '').trim() !== mmdd) continue;
+    const label = String(item.label || '').trim();
+    if (!label) continue;
+    const y = Number(item.year);
+    if (Number.isInteger(y) && y > 1900 && y <= yyyy) {
+      const years = yyyy - y;
+      hits.push(years > 0 ? `${label}（${years}周年）` : label);
+    } else {
+      hits.push(label);
+    }
+  }
+
+  const timeTag = hits.length > 0
+    ? `${mmdd} ${wk} ${hh}:${min}（${hits.join('、')}）`
+    : `${mmdd} ${wk} ${hh}:${min}`;
+  const timeNote = hits.length > 0
+    ? `现在 ${yyyy}-${mmdd} ${wk} ${hh}:${min}，今天是：${hits.join('、')}。`
+    : `现在 ${yyyy}-${mmdd} ${wk} ${hh}:${min}。`;
+  return { timeTag, timeNote, anniversaries: hits };
+}
+
 /**
  * Compile a brain-agnostic context envelope from TARS-owned layers.
  * Any Brain (DSH SuperAgent, Lite OpenAI-compat, Codex, Gemini, local LLM)
@@ -64,6 +104,55 @@ export function buildBrainContextEnvelope({
 }
 
 /**
+ * Compile a unified system prompt string from a Brain Context Envelope.
+ * Pure function: zero I/O, zero hardcoded personal names or secrets.
+ */
+export function compileSystemPromptFromEnvelope(envelope, fallbackPrompt = '') {
+  const layers = envelope && typeof envelope === 'object' ? (envelope.layers || {}) : {};
+  const persona = layers.persona || {};
+  const personality = layers.personality || {};
+  const cerebellum = layers.cerebellum || {};
+
+  const fallback = String(fallbackPrompt ?? '').trim();
+  const baseCard = String(persona.cardText ?? '').trim();
+  const displayName = String(persona.displayName ?? '').trim();
+  const mainBlock = baseCard
+    || fallback
+    || `你是 ${displayName || 'AI 伙伴'}，一个自然、真诚、简练的本地优先 AI 伙伴。`;
+
+  const sections = [mainBlock];
+
+  const metaLines = [];
+  if (displayName) metaLines.push(`· 角色名：${displayName}`);
+  const nicknames = Array.isArray(persona.nicknames) ? persona.nicknames.filter(Boolean) : [];
+  if (nicknames.length > 0) metaLines.push(`· 昵称 / 别名：${nicknames.join('、')}`);
+  const ownerLabel = String(persona.ownerLabel ?? '').trim();
+  if (ownerLabel) metaLines.push(`· 主人称呼：${ownerLabel}`);
+  const summary = String(persona.summary ?? '').trim();
+  if (summary) metaLines.push(`· 性格摘要：${summary}`);
+  if (metaLines.length > 0) {
+    sections.push(`【实体身份元信息】\n${metaLines.join('\n')}`);
+  }
+
+  const evoLines = [];
+  const notes = Array.isArray(personality.evolvingNotes) ? personality.evolvingNotes.filter(Boolean) : [];
+  for (const n of notes) evoLines.push(`· ${String(n).trim()}`);
+  const moodSummary = String(personality.moodSummary ?? '').trim();
+  if (moodSummary) evoLines.push(`· 当前情绪状态：${moodSummary}`);
+  if (evoLines.length > 0) {
+    sections.push(`【近期人格演进与状态】\n${evoLines.join('\n')}`);
+  }
+
+  const timeNote = String(cerebellum.timeNote ?? '').trim();
+  const timeTag = String(cerebellum.timeTag ?? '').trim();
+  if (timeNote || timeTag) {
+    sections.push(`【当前时间感知】\n${timeNote || timeTag}`);
+  }
+
+  return sections.join('\n\n').trim();
+}
+
+/**
  * Resolve which file currently serves as the Persona Core source of truth.
  * Priority:
  *   1) Active TARS Entity Slot: user-data/saves/<slotId>/L1-self/persona.md (if present & substantive)
@@ -111,15 +200,80 @@ export function resolvePersonaCoreOwnership(repoRoot, opts = {}) {
 }
 
 /**
+ * Load the active entity slot's persona card, identity metadata, evolving notes, and
+ * time context, compiling them into a single brain-agnostic envelope + systemPrompt.
+ */
+export function loadBrainSystemPromptForSlot(repoRoot, opts = {}) {
+  const pack = loadEntityPack(repoRoot, opts);
+  const ownership = resolvePersonaCoreOwnership(repoRoot, { slotId: pack.slotId, ...opts });
+  const personaPath = path.join(repoRoot, ownership.activeRelativePath);
+  let rawPersona = '';
+  try {
+    if (fs.existsSync(personaPath)) {
+      rawPersona = fs.readFileSync(personaPath, 'utf8').trim();
+    }
+  } catch {
+    rawPersona = '';
+  }
+  const hasSubstantivePersona = rawPersona.length > 60;
+  const personaText = hasSubstantivePersona
+    ? rawPersona
+    : (opts.fallbackPrompt ? '' : rawPersona);
+
+  const timeCtx = formatLocalTimeContext(pack.config.customDates, opts.now);
+  const envelope = buildBrainContextEnvelope({
+    slotId: pack.slotId,
+    entityConfig: pack.config,
+    personaText,
+    timeTag: opts.timeTag ?? timeCtx.timeTag,
+    timeNote: opts.timeNote ?? timeCtx.timeNote,
+    moodSummary: opts.moodSummary ?? '',
+    maxPersonaChars: opts.maxPersonaChars ?? 12000,
+  });
+  const systemPrompt = compileSystemPromptFromEnvelope(envelope, opts.fallbackPrompt || '');
+  return {
+    slotId: pack.slotId,
+    source: ownership.source,
+    personaPath: ownership.activeRelativePath,
+    hasSubstantivePersona,
+    entityConfig: pack.config,
+    envelope,
+    systemPrompt,
+  };
+}
+
+/**
+ * Detect whether a local DSH SuperAgent bundle exists and whether its built runtime
+ * reads directly from the active TARS entity slot.
+ */
+function inspectDshSlotBinding(repoRoot) {
+  const bundlePath = path.join(repoRoot, 'vivian', 'plugins', 'dsh-superagent-vivian', 'lib', 'index.js');
+  if (!fs.existsSync(bundlePath)) {
+    return { dshBundlePresent: false, dshSlotBound: true };
+  }
+  try {
+    const code = fs.readFileSync(bundlePath, 'utf8');
+    const bound = /TARS_REPO_ROOT|active-save\.json/.test(code);
+    return { dshBundlePresent: true, dshSlotBound: bound };
+  } catch {
+    return { dshBundlePresent: true, dshSlotBound: false };
+  }
+}
+
+/**
  * Return structured read-only status of all 4 cognitive layers for the Entity UI.
  * Never exposes secrets or absolute host paths.
  */
 export function describeCognitiveArchitecture(repoRoot, opts = {}) {
   const pack = loadEntityPack(repoRoot, opts);
   const ownership = resolvePersonaCoreOwnership(repoRoot, { slotId: pack.slotId, ...opts });
+  const binding = inspectDshSlotBinding(repoRoot);
   return {
     schema: COGNITIVE_SCHEMA,
-    personaOwnership: ownership,
+    personaOwnership: {
+      ...ownership,
+      ...binding,
+    },
     layers: [
       {
         id: 'persona',
@@ -147,9 +301,11 @@ export function describeCognitiveArchitecture(repoRoot, opts = {}) {
       {
         id: 'brain',
         label: '大脑层',
-        owner: '可插拔引擎（不持有人设）',
-        state: 'ok',
-        detail: 'DSH / Lite / 任意 Agent 仅消费上下文包',
+        owner: binding.dshSlotBound ? '可插拔引擎（不持有人设）' : 'DSH 旧插件仍读本地镜像',
+        state: binding.dshSlotBound ? 'ok' : 'warn',
+        detail: binding.dshSlotBound
+          ? 'DSH / Lite / 任意大脑插件均从 TARS 实体槽位实时读取人设与上下文包'
+          : '检测到 DSH 插件尚未直连 TARS 实体槽位，请构建/更新 dsh-superagent-vivian',
       },
     ],
   };

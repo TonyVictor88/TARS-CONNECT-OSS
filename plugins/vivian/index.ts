@@ -1602,7 +1602,7 @@ export default {
       const child = spawnHiddenWrap(cmdRes.interpreter, cmdRes.bat ? '' : cmdRes.script, cmdRes.args, {
         tag: 'vivian',
         cwd: vivianRoot,
-        env: buildEnv({}),
+        env: buildEnv({ TARS_REPO_ROOT: path.resolve(vivianRoot, '..') }),
         logFile: outLog,
         breakawayFromJob: true,
       });

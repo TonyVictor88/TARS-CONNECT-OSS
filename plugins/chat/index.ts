@@ -21,6 +21,7 @@ import { TarsSaveBus } from '../../server/memory/tars-save.ts';
 import { assembleUserWithDelta } from '../../server/runtime/brain-contract.ts';
 import { OpenAICompatRuntime } from '../../server/runtime/openai-compat-runtime.ts';
 import type { IBrainRegistry } from '../../server/runtime/brain-contract.ts';
+import { loadBrainSystemPromptForSlot } from '../../server/core/cognitive-layers.mjs';
 
 const CHAT_REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const LITE_CONFIG_PATH = join(CHAT_REPO_ROOT, 'user-data', 'lite-chat.json');
@@ -237,6 +238,31 @@ function readLiteConfig(): LiteChatConfig | null {
     systemPrompt: optString(fileCfg.systemPrompt) || `你是 ${agentName}，一个自然、真诚、简练的本地优先 AI 伙伴。`,
     saveSlot: readActiveSaveSlot(configuredSlot),
   };
+}
+
+function compileSlotPromptForDest(
+  dest: { saveSlot: string; systemPrompt: string; agentName: string },
+  repoRoot = CHAT_REPO_ROOT,
+): { systemPrompt: string; agentName: string; personaSource: string; hasSubstantivePersona: boolean } {
+  try {
+    const compiled = loadBrainSystemPromptForSlot(repoRoot, {
+      slotId: dest.saveSlot,
+      fallbackPrompt: dest.systemPrompt,
+    });
+    return {
+      systemPrompt: compiled.systemPrompt,
+      agentName: compiled.entityConfig?.displayName || dest.agentName,
+      personaSource: compiled.source,
+      hasSubstantivePersona: compiled.hasSubstantivePersona,
+    };
+  } catch {
+    return {
+      systemPrompt: dest.systemPrompt,
+      agentName: dest.agentName,
+      personaSource: 'fallback',
+      hasSubstantivePersona: false,
+    };
+  }
 }
 
 function getLiteSaveBus(cfg: Pick<LiteChatConfig, 'saveSlot' | 'agentName' | 'systemPrompt'>): TarsSaveBus | null {
@@ -576,6 +602,7 @@ export const __test = {
   buildDestContextKey,
   formatDestSessionId,
   epochKeyFor,
+  compileSlotPromptForDest,
 };
 
 export default {
@@ -629,6 +656,7 @@ export default {
         const liteMessages = hasDirectDest
           ? formatLiteMessages(liteHistories.get(buildDestContextKey(key, dest)) ?? [], key)
           : null;
+        const compiledStatePrompt = hasDirectDest ? compileSlotPromptForDest(dest) : null;
 
         ctx.json(res, 200, {
           ok: true,
@@ -636,7 +664,8 @@ export default {
           liteConfigured: Boolean(liteCfg),
           activeBrainId: hasDirectDest ? dest.brainId : null,
           brainAvailable: bridgeProbe.up ? true : (dest.kind === 'lite' || dest.kind === 'plugin'),
-          agentName: hasDirectDest ? dest.agentName : null,
+          personaSource: compiledStatePrompt ? compiledStatePrompt.personaSource : null,
+          agentName: compiledStatePrompt ? compiledStatePrompt.agentName : null,
           saveSlot: hasDirectDest ? dest.saveSlot : null,
           bridgeOnline: bridgeProbe.up === true,
           key,
@@ -648,7 +677,7 @@ export default {
           dshUp: dshProbe.up === true,
           lmcUp: lmcProbe.up === true,
           busy: down.busy === true,
-          role: typeof down.role === 'string' && down.role !== '' ? down.role : (hasDirectDest ? dest.agentName : null),
+          role: typeof down.role === 'string' && down.role !== '' ? down.role : (compiledStatePrompt ? compiledStatePrompt.agentName : null),
           model,
           messages: liteMessages ?? normalizeMessages(down.messages, key),
           commands: Array.isArray(down.commands)
@@ -780,8 +809,9 @@ export default {
               : [];
             const memoryItems = memoryHits.map((h) => ({ id: h.entry.id, content: h.entry.content }));
             const delta = assembleUserWithDelta({ userText: text, memoryItems });
+            const compiled = compileSlotPromptForDest(dest);
             const turnReq = {
-              systemPrompt: dest.systemPrompt,
+              systemPrompt: compiled.systemPrompt,
               history: hist.slice(-20).map((m) => ({ role: m.role, content: m.content })),
               userText: delta.userContent,
             };

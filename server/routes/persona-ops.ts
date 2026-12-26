@@ -446,13 +446,14 @@ export function createPersonaOps(deps: PersonaOpsDeps = {}): PersonaOps {
     const ownership = resolvePersonaCoreOwnership(REPO_ROOT);
     return join(REPO_ROOT, ownership.activeRelativePath);
   };
-  const personaPath = deps.personaPath ?? resolveDefaultPersonaPath();
+  const getPersonaPath = (): string => deps.personaPath ?? resolveDefaultPersonaPath();
   const historyDir = deps.historyDir ?? PERSONA_HISTORY_DEFAULT_DIR;
   const keep = deps.keep ?? PERSONA_SNAPSHOT_KEEP;
   const now = deps.now ?? (() => new Date());
 
   const ops: PersonaOps = {
     async read(): Promise<PersonaReadResult> {
+      const personaPath = getPersonaPath();
       let content = '';
       let exists = false;
       let updatedAt: string | null = null;
@@ -477,6 +478,7 @@ export function createPersonaOps(deps: PersonaOpsDeps = {}): PersonaOps {
     },
 
     async save(content: unknown, opts: { applyAndCompact?: boolean } = {}): Promise<PersonaSaveResult> {
+      const personaPath = getPersonaPath();
       const compactEmpty: CompactSummary = { attempted: false, compacted: [], skippedBusy: [], failed: [] };
       const check = checkPersonaContent(content);
       if (!check.ok) {
@@ -507,6 +509,7 @@ export function createPersonaOps(deps: PersonaOpsDeps = {}): PersonaOps {
     },
 
     async rollback(snapshotName: unknown): Promise<PersonaRollbackResult> {
+      const personaPath = getPersonaPath();
       const empty = (error: string): PersonaRollbackResult =>
         ({ ok: false, restoredFrom: '', bytes: 0, updatedAt: null, snapshot: null, error });
       if (!isValidSnapshotName(snapshotName)) return empty('invalid_snapshot');
