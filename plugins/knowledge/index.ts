@@ -29,7 +29,7 @@ const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
 export const pageMeta = {
   sub: '槽位知识库 · 本地梗词脚注 / 待解梗本 / 巡检查错',
-  icon: 'tag',
+  icon: 'knowledge',
   stage: 'now',
   featureIds: [],
 };

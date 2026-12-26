@@ -47,7 +47,7 @@ const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
 export const pageMeta = {
   sub: '可挂载实体包 · 人物卡 / 记忆 / 漂移闸与体检',
-  icon: 'layers',
+  icon: 'entity',
   stage: 'now',
   featureIds: [],
 };

@@ -104,6 +104,15 @@ const ICONS = {
   archive: [
     { d: 'M3 3 H21 V21 H3 Z M6 6 V9 H18 V6 Z M6 11 V14 H18 V11 Z M6 16 V18 H12 V16 Z', fill: true, fillRule: 'evenodd' },
   ],
+  entity: [
+    { d: 'M5 3 H19 L21 5 V19 L19 21 H5 L3 19 V5 Z M6 6 V18 H18 V6 Z', fill: true, fillRule: 'evenodd' },
+    { type: 'circle', cx: 12, cy: 10, r: 2.35, fill: true, opacity: 1 },
+    { d: 'M8 17.5 L9.3 13.7 H14.7 L16 17.5 Z', fill: true, fillRule: 'evenodd' },
+  ],
+  knowledge: [
+    { d: 'M2.5 5 H9.5 L11.3 6.6 V20 L9.5 18.8 H2.5 Z M4.8 8.4 H9 V10.1 H4.8 Z M4.8 11.9 H9 V13.6 H4.8 Z', fill: true, fillRule: 'evenodd' },
+    { d: 'M21.5 5 H14.5 L12.7 6.6 V20 L14.5 18.8 H21.5 Z M15 8.4 H19.2 V10.1 H15 Z M15 11.9 H19.2 V13.6 H15 Z', fill: true, fillRule: 'evenodd' },
+  ],
   shield: [
     'M12 3 L20 6 V12 C20 17 16 19 12 21 C8 19 4 17 4 12 V6 Z',
     'M12 7 V17',
