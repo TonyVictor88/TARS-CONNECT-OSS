@@ -1,0 +1,614 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""
+Lightweight local CPU duplex-audio sidecar for TARS-CONNECT:
+  - FunAudioLLM SenseVoiceSmall (int8 ONNX via sherpa-onnx, ~70ms/utterance, 0 GB GPU VRAM)
+  - Silero VAD for real-time auto barge-in (cuts off AI TTS the moment you start speaking)
+  - Windows WASAPI loopback capture (hears movie/game dialogue directly as live HUD captions)
+  - Real-time input / output / loopback audio device enumeration & hot-switching
+
+Exposes:
+  GET  /health
+  GET  /devices
+  POST /control
+  POST /v1/audio/transcriptions  (multipart WAV -> JSON { text, rawText, lang, emotion, elapsedMs })
+
+Usage:
+  python scripts/sensevoice-server.py \
+      --model-dir /path/to/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+      --vad-model /path/to/silero_vad.onnx \
+      --tars-origin http://127.0.0.1:3210 \
+      --port 6006
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+import numpy as np
+import requests
+import soundfile as sf
+import uvicorn
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse
+
+try:
+    import sherpa_onnx
+except ImportError as exc:  # pragma: no cover
+    raise SystemExit("Missing sherpa-onnx. Install with: pip install sherpa-onnx") from exc
+
+try:
+    import pyaudiowpatch as pyaudio  # type: ignore[import-not-found]
+except ImportError:
+    pyaudio = None  # Graceful fallback: HTTP /v1/audio/transcriptions still works without live capture
+
+TARGET_SR = 16000
+TAG_RE = re.compile(r"<\|([^|]+)\|>")
+
+
+def _clean_sensevoice_text(raw: str) -> tuple[str, str, str]:
+    """Strip <|zh|><|NEUTRAL|><|Speech|><|woitn|> metadata tokens."""
+    tags = TAG_RE.findall(raw or "")
+    lang = tags[0] if len(tags) > 0 else ""
+    emotion = tags[1] if len(tags) > 1 else ""
+    text = TAG_RE.sub("", raw or "").strip()
+    return text, lang, emotion
+
+
+def _resample_to_16k(samples: np.ndarray, src_sr: int) -> np.ndarray:
+    if src_sr == TARGET_SR or samples.size == 0:
+        return np.ascontiguousarray(samples, dtype=np.float32)
+    duration = samples.size / float(src_sr)
+    target_len = max(1, int(round(duration * TARGET_SR)))
+    x_old = np.linspace(0.0, 1.0, num=samples.size, endpoint=False)
+    x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
+    return np.ascontiguousarray(np.interp(x_new, x_old, samples), dtype=np.float32)
+
+
+def _fix_device_name(raw: Any) -> str:
+    """Repair PortAudio UTF-8 bytes decoded as Latin-1 on Windows."""
+    name = str(raw or "").strip()
+    if not name:
+        return ""
+    try:
+        fixed = name.encode("latin-1").decode("utf-8").strip()
+        if fixed:
+            return fixed
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        pass
+    return name
+
+
+def _list_audio_devices() -> dict[str, Any]:
+    if pyaudio is None:
+        return {
+            "available": False,
+            "reason": "pyaudiowpatch_not_installed",
+            "inputs": [],
+            "outputs": [],
+            "loopbacks": [],
+            "defaultInput": None,
+            "defaultOutput": None,
+            "defaultLoopback": None,
+        }
+    pa = pyaudio.PyAudio()
+    try:
+        try:
+            wasapi = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
+            wasapi_idx = wasapi.get("index")
+            def_in_idx = wasapi.get("defaultInputDevice", -1)
+            def_out_idx = wasapi.get("defaultOutputDevice", -1)
+        except Exception:
+            wasapi_idx = None
+            def_in_idx = -1
+            def_out_idx = -1
+
+        inputs: list[dict[str, Any]] = []
+        outputs: list[dict[str, Any]] = []
+        loopbacks: list[dict[str, Any]] = []
+        seen_in: set[str] = set()
+        seen_out: set[str] = set()
+
+        for dev in pa.get_device_info_generator():
+            host_idx = dev.get("hostApi")
+            # Prefer WASAPI devices for crisp device switching & loopback matching
+            if wasapi_idx is not None and host_idx != wasapi_idx:
+                continue
+            name = _fix_device_name(dev.get("name"))
+            if not name:
+                continue
+            idx = int(dev.get("index"))
+            is_lb = bool(dev.get("isLoopbackDevice", False))
+            max_in = int(dev.get("maxInputChannels", 0))
+            max_out = int(dev.get("maxOutputChannels", 0))
+            sr = int(round(float(dev.get("defaultSampleRate", 48000))))
+
+            if is_lb and max_in > 0:
+                loopbacks.append({
+                    "id": f"lb:{idx}",
+                    "index": idx,
+                    "name": name,
+                    "channels": max_in,
+                    "sampleRate": sr,
+                })
+            elif max_in > 0 and name not in seen_in:
+                seen_in.add(name)
+                inputs.append({
+                    "id": f"in:{idx}",
+                    "index": idx,
+                    "name": name,
+                    "channels": max_in,
+                    "sampleRate": sr,
+                    "isDefault": idx == def_in_idx,
+                })
+            if max_out > 0 and name not in seen_out:
+                seen_out.add(name)
+                outputs.append({
+                    "id": f"out:{idx}",
+                    "index": idx,
+                    "name": name,
+                    "channels": max_out,
+                    "sampleRate": sr,
+                    "isDefault": idx == def_out_idx,
+                })
+
+        def_out_name = next((o["name"] for o in outputs if o.get("isDefault")), "")
+        def_lb = next(
+            (lb["id"] for lb in loopbacks if def_out_name and def_out_name in lb["name"]),
+            loopbacks[0]["id"] if loopbacks else None,
+        )
+        return {
+            "available": True,
+            "inputs": inputs,
+            "outputs": outputs,
+            "loopbacks": loopbacks,
+            "defaultInput": next((i["id"] for i in inputs if i.get("isDefault")), inputs[0]["id"] if inputs else None),
+            "defaultOutput": next((o["id"] for o in outputs if o.get("isDefault")), outputs[0]["id"] if outputs else None),
+            "defaultLoopback": def_lb,
+        }
+    finally:
+        pa.terminate()
+
+
+def _parse_device_index(device_id: Optional[str]) -> Optional[int]:
+    if not device_id or device_id in ("default", "auto"):
+        return None
+    raw = str(device_id).split(":")[-1].strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _build_recognizer(model_dir: Path, num_threads: int) -> "sherpa_onnx.OfflineRecognizer":
+    model_path = model_dir / "model.int8.onnx"
+    if not model_path.is_file():
+        model_path = model_dir / "model.onnx"
+    tokens_path = model_dir / "tokens.txt"
+    if not (model_path.is_file() and tokens_path.is_file()):
+        raise FileNotFoundError(f"Incomplete SenseVoice directory: {model_dir}")
+    return sherpa_onnx.OfflineRecognizer.from_sense_voice(
+        model=str(model_path),
+        tokens=str(tokens_path),
+        num_threads=max(1, num_threads),
+        use_itn=True,
+        language="auto",
+        provider="cpu",
+    )
+
+
+def _build_vad(vad_model_path: Optional[Path], threshold: float, min_silence: float = 0.45) -> Optional["sherpa_onnx.VoiceActivityDetector"]:
+    if not vad_model_path or not vad_model_path.is_file():
+        return None
+    cfg = sherpa_onnx.VadModelConfig()
+    cfg.silero_vad.model = str(vad_model_path)
+    cfg.silero_vad.threshold = max(0.15, min(0.95, float(threshold)))
+    cfg.silero_vad.min_silence_duration = min_silence
+    cfg.silero_vad.min_speech_duration = 0.18
+    cfg.silero_vad.window_size = 512
+    cfg.sample_rate = TARGET_SR
+    cfg.num_threads = 1
+    return sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=30)
+
+
+class TarsNotifier:
+    """Thin loopback client pushing VAD barge-ins and transcripts into TARS :3210."""
+
+    def __init__(self, origin: str) -> None:
+        self.origin = origin.rstrip("/")
+        self.session = requests.Session()
+
+    def _get_token(self, action: str) -> Optional[str]:
+        try:
+            r = self.session.post(
+                f"{self.origin}/api/tokens",
+                json={"pluginId": "see", "family": "see", "action": action},
+                timeout=3,
+            )
+            if r.ok:
+                return str(r.json().get("token") or "") or None
+        except Exception:
+            pass
+        return None
+
+    def interrupt(self, reason: str = "vad_barge_in") -> None:
+        tok = self._get_token("hud-interrupt")
+        headers = {"X-Tars-Token": tok} if tok else {}
+        try:
+            self.session.post(
+                f"{self.origin}/api/see/hud/interrupt",
+                json={"reason": reason},
+                headers=headers,
+                timeout=3,
+            )
+        except Exception:
+            pass
+
+    def push_utterance(self, text: str, speaker: str, forward_to_brain: bool) -> None:
+        tok = self._get_token("hud-utterance")
+        headers = {"X-Tars-Token": tok} if tok else {}
+        try:
+            self.session.post(
+                f"{self.origin}/api/see/hud/utterance",
+                json={"text": text, "speaker": speaker, "forwardToBrain": forward_to_brain},
+                headers=headers,
+                timeout=120 if forward_to_brain else 5,
+            )
+        except Exception:
+            pass
+
+
+class AudioCaptureWorker:
+    """Manages one continuous WASAPI input or loopback stream feeding Silero VAD + SenseVoice."""
+
+    def __init__(
+        self,
+        name: str,
+        recognizer: "sherpa_onnx.OfflineRecognizer",
+        rec_lock: threading.Lock,
+        vad_model_path: Optional[Path],
+        notifier: TarsNotifier,
+        is_loopback: bool,
+    ) -> None:
+        self.name = name
+        self.recognizer = recognizer
+        self.rec_lock = rec_lock
+        self.vad_model_path = vad_model_path
+        self.notifier = notifier
+        self.is_loopback = is_loopback
+        self._stop_ev = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self.device_id: Optional[str] = None
+        self.auto_barge_in = not is_loopback
+        self.vad_threshold = 0.50
+        self.last_error: Optional[str] = None
+        self.utterances = 0
+
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self, device_id: Optional[str], vad_threshold: float, auto_barge_in: bool) -> None:
+        self.stop()
+        if pyaudio is None:
+            self.last_error = "pyaudiowpatch_not_installed"
+            return
+        self.device_id = device_id
+        self.vad_threshold = vad_threshold
+        self.auto_barge_in = auto_barge_in and (not self.is_loopback)
+        self.last_error = None
+        self._stop_ev.clear()
+        self._thread = threading.Thread(target=self._run, name=f"sv-{self.name}", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_ev.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.5)
+            self._thread = None
+
+    def _run(self) -> None:
+        pa = pyaudio.PyAudio()
+        stream = None
+        try:
+            dev_idx = _parse_device_index(self.device_id)
+            if dev_idx is None:
+                devs = _list_audio_devices()
+                fallback_id = devs["defaultLoopback"] if self.is_loopback else devs["defaultInput"]
+                dev_idx = _parse_device_index(fallback_id)
+            if dev_idx is None:
+                self.last_error = "no_device_found"
+                return
+
+            info = pa.get_device_info_by_index(dev_idx)
+            sr = int(round(float(info.get("defaultSampleRate", 48000))))
+            ch = max(1, min(2, int(info.get("maxInputChannels", 1))))
+            chunk_frames = max(512, int(sr * 0.032))  # ~32ms frames
+
+            vad = _build_vad(
+                self.vad_model_path,
+                threshold=self.vad_threshold,
+                min_silence=0.65 if self.is_loopback else 0.45,
+            )
+            if vad is None:
+                self.last_error = "vad_model_missing"
+                return
+
+            stream = pa.open(
+                format=pyaudio.paFloat32,
+                channels=ch,
+                rate=sr,
+                input=True,
+                input_device_index=dev_idx,
+                frames_per_buffer=chunk_frames,
+            )
+
+            speech_active = False
+            last_barge_ts = 0.0
+            print(f"[sensevoice:{self.name}] Started capture on [{dev_idx}] {info.get('name')} ({sr}Hz, {ch}ch)")
+
+            while not self._stop_ev.is_set():
+                try:
+                    raw = stream.read(chunk_frames, exception_on_overflow=False)
+                except Exception as exc:
+                    self.last_error = str(exc)
+                    time.sleep(0.05)
+                    continue
+
+                arr = np.frombuffer(raw, dtype=np.float32)
+                if arr.size == 0:
+                    continue
+                if ch > 1:
+                    arr = arr.reshape(-1, ch).mean(axis=1)
+                mono16 = _resample_to_16k(arr, sr)
+
+                vad.accept_waveform(mono16.tolist())
+                if self.auto_barge_in and vad.is_speech_detected() and not speech_active:
+                    speech_active = True
+                    now = time.time()
+                    if now - last_barge_ts > 0.85:
+                        last_barge_ts = now
+                        threading.Thread(
+                            target=self.notifier.interrupt,
+                            args=("vad_barge_in",),
+                            daemon=True,
+                        ).start()
+                elif not vad.is_speech_detected():
+                    speech_active = False
+
+                while not vad.empty():
+                    seg = np.asarray(vad.front.samples, dtype=np.float32)
+                    vad.pop()
+                    if seg.size < int(TARGET_SR * 0.25):
+                        continue
+                    with self.rec_lock:
+                        s = self.recognizer.create_stream()
+                        s.accept_waveform(TARGET_SR, seg.tolist())
+                        self.recognizer.decode_stream(s)
+                        raw_text = s.result.text
+                    clean_text, _lang, _emo = _clean_sensevoice_text(raw_text)
+                    if not clean_text or len(clean_text) < 2:
+                        continue
+                    self.utterances += 1
+                    print(f"[sensevoice:{self.name}] #{self.utterances}: {clean_text}")
+                    threading.Thread(
+                        target=self.notifier.push_utterance,
+                        args=(
+                            clean_text,
+                            "系统原声" if self.is_loopback else "你",
+                            not self.is_loopback,
+                        ),
+                        daemon=True,
+                    ).start()
+        except Exception as exc:
+            self.last_error = str(exc)
+            print(f"[sensevoice:{self.name}] Capture error: {exc}")
+        finally:
+            if stream is not None:
+                try:
+                    stream.stop_stream()
+                    stream.close()
+                except Exception:
+                    pass
+            pa.terminate()
+            print(f"[sensevoice:{self.name}] Stopped.")
+
+
+def create_app(
+    recognizer: "sherpa_onnx.OfflineRecognizer",
+    vad_model_path: Optional[Path],
+    tars_origin: str,
+) -> FastAPI:
+    app = FastAPI(title="TARS SenseVoice + Silero VAD + WASAPI Sidecar")
+    rec_lock = threading.Lock()
+    notifier = TarsNotifier(tars_origin)
+
+    mic_worker = AudioCaptureWorker("mic", recognizer, rec_lock, vad_model_path, notifier, is_loopback=False)
+    lb_worker = AudioCaptureWorker("loopback", recognizer, rec_lock, vad_model_path, notifier, is_loopback=True)
+
+    initial_devs = _list_audio_devices()
+    state: dict[str, Any] = {
+        "micDevice": initial_devs.get("defaultInput") or "default",
+        "outputDevice": initial_devs.get("defaultOutput") or "default",
+        "loopbackDevice": initial_devs.get("defaultLoopback") or "default",
+        "micListening": False,
+        "loopbackListening": False,
+        "autoBargeIn": True,
+        "vadThreshold": 0.50,
+    }
+
+    @app.get("/health")
+    def health() -> JSONResponse:
+        return JSONResponse(
+            {
+                "status": "ok",
+                "engine": "sherpa-onnx-sensevoice",
+                "provider": "cpu",
+                "vad": bool(vad_model_path and vad_model_path.is_file()),
+                "wasapi": pyaudio is not None,
+                "micListening": mic_worker.is_running(),
+                "loopbackListening": lb_worker.is_running(),
+                "autoBargeIn": bool(state["autoBargeIn"]),
+                "vadThreshold": float(state["vadThreshold"]),
+                "micDevice": state["micDevice"],
+                "outputDevice": state["outputDevice"],
+                "loopbackDevice": state["loopbackDevice"],
+                "micUtterances": mic_worker.utterances,
+                "loopbackUtterances": lb_worker.utterances,
+                "micError": mic_worker.last_error,
+                "loopbackError": lb_worker.last_error,
+            }
+        )
+
+    @app.get("/devices")
+    def devices() -> JSONResponse:
+        devs = _list_audio_devices()
+        return JSONResponse(
+            {
+                "ok": True,
+                **devs,
+                "state": {
+                    **state,
+                    "micListening": mic_worker.is_running(),
+                    "loopbackListening": lb_worker.is_running(),
+                    "micError": mic_worker.last_error,
+                    "loopbackError": lb_worker.last_error,
+                },
+            }
+        )
+
+    @app.post("/control")
+    async def control(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"bad_json: {exc}") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body_not_object")
+
+        restart_mic = False
+        restart_lb = False
+
+        for key in ("micDevice", "outputDevice", "loopbackDevice"):
+            if key in body and body[key] is not None:
+                val = str(body[key]).strip()[:80]
+                if val and val != state[key]:
+                    state[key] = val
+                    if key == "micDevice":
+                        restart_mic = True
+                    elif key == "loopbackDevice":
+                        restart_lb = True
+
+        if "autoBargeIn" in body:
+            val = bool(body["autoBargeIn"])
+            if val != state["autoBargeIn"]:
+                state["autoBargeIn"] = val
+                mic_worker.auto_barge_in = val
+
+        if "vadThreshold" in body:
+            try:
+                th = max(0.20, min(0.90, float(body["vadThreshold"])))
+                if abs(th - float(state["vadThreshold"])) > 0.01:
+                    state["vadThreshold"] = round(th, 2)
+                    restart_mic = True
+                    restart_lb = True
+            except (TypeError, ValueError):
+                pass
+
+        if "micListening" in body:
+            want_mic = bool(body["micListening"])
+            state["micListening"] = want_mic
+            if want_mic and (restart_mic or not mic_worker.is_running()):
+                mic_worker.start(state["micDevice"], float(state["vadThreshold"]), bool(state["autoBargeIn"]))
+            elif not want_mic:
+                mic_worker.stop()
+        elif restart_mic and mic_worker.is_running():
+            mic_worker.start(state["micDevice"], float(state["vadThreshold"]), bool(state["autoBargeIn"]))
+
+        if "loopbackListening" in body:
+            want_lb = bool(body["loopbackListening"])
+            state["loopbackListening"] = want_lb
+            if want_lb and (restart_lb or not lb_worker.is_running()):
+                lb_worker.start(state["loopbackDevice"], float(state["vadThreshold"]), False)
+            elif not want_lb:
+                lb_worker.stop()
+        elif restart_lb and lb_worker.is_running():
+            lb_worker.start(state["loopbackDevice"], float(state["vadThreshold"]), False)
+
+        return JSONResponse(
+            {
+                "ok": True,
+                "state": {
+                    **state,
+                    "micListening": mic_worker.is_running(),
+                    "loopbackListening": lb_worker.is_running(),
+                    "micError": mic_worker.last_error,
+                    "loopbackError": lb_worker.last_error,
+                },
+            }
+        )
+
+    @app.post("/v1/audio/transcriptions")
+    async def transcribe(file: UploadFile = File(...)) -> JSONResponse:
+        raw = await file.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="audio_empty")
+        try:
+            samples, sr = sf.read(io.BytesIO(raw), dtype="float32")
+            if samples.ndim > 1:
+                samples = samples.mean(axis=1)
+            mono16 = _resample_to_16k(samples, int(sr))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"bad_audio: {exc}") from exc
+
+        t0 = time.perf_counter()
+        with rec_lock:
+            s = recognizer.create_stream()
+            s.accept_waveform(TARGET_SR, mono16.tolist())
+            recognizer.decode_stream(s)
+            raw_text = s.result.text
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        text, lang, emotion = _clean_sensevoice_text(raw_text)
+        return JSONResponse(
+            {
+                "ok": True,
+                "text": text,
+                "rawText": raw_text,
+                "lang": lang,
+                "emotion": emotion,
+                "elapsedMs": elapsed_ms,
+            }
+        )
+
+    return app
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="TARS SenseVoice + Silero VAD + WASAPI Sidecar")
+    parser.add_argument("--model-dir", required=True, help="SenseVoice ONNX directory")
+    parser.add_argument("--vad-model", default="", help="Optional silero_vad.onnx path")
+    parser.add_argument("--tars-origin", default="http://127.0.0.1:3210", help="TARS loopback origin")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=6006)
+    parser.add_argument("--num-threads", type=int, default=max(2, min(6, (os.cpu_count() or 4) // 2)))
+    args = parser.parse_args()
+
+    model_dir = Path(args.model_dir).expanduser().resolve()
+    vad_path = Path(args.vad_model).expanduser().resolve() if args.vad_model else None
+
+    print(f"[sensevoice] Loading {model_dir} (CPU threads={args.num_threads})...")
+    t0 = time.perf_counter()
+    recognizer = _build_recognizer(model_dir, args.num_threads)
+    print(f"[sensevoice] Ready in {(time.perf_counter()-t0)*1000:.0f} ms | VAD={bool(vad_path and vad_path.is_file())} | WASAPI={pyaudio is not None}")
+    app = create_app(recognizer, vad_path, args.tars_origin)
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

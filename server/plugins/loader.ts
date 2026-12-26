@@ -243,6 +243,14 @@ export interface PluginUpstream {
   notice?: string;
 }
 
+export interface PluginReference {
+  name: string;
+  repo?: string;
+  category?: string;
+  license?: string;
+  note?: string;
+}
+
 function boundUpstreamText(raw: unknown, maxLen: number): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const v = raw.trim();
@@ -295,6 +303,56 @@ export function normalizePluginUpstream(raw: unknown, warnings: string[] = []): 
   if (commit) out.commit = commit;
   if (author) out.author = author;
   if (notice) out.notice = notice;
+  return out;
+}
+
+/**
+ * 校验并规范化 manifest.references（可选参考生态/上游仓库列表，统一展示于通用插件控制栏）：
+ *  - 缺省 / null → []；
+ *  - 每项 repo 仅允许无凭据合法 https:// URL；最多保留 32 项。
+ */
+export function normalizePluginReferences(raw: unknown, warnings: string[] = []): PluginReference[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    warnings.push('references 必须是数组，已忽略');
+    return [];
+  }
+  const out: PluginReference[] = [];
+  for (let i = 0; i < raw.length && out.length < 32; i += 1) {
+    const it = raw[i];
+    if (!isPlainObject(it)) {
+      warnings.push(`references[${i}] 必须是对象，已跳过`);
+      continue;
+    }
+    const name = boundUpstreamText(it.name, 80);
+    if (!name) {
+      warnings.push(`references[${i}].name 缺失，已跳过`);
+      continue;
+    }
+    const entry: PluginReference = { name };
+    if (it.repo !== undefined && it.repo !== null && it.repo !== '') {
+      if (typeof it.repo === 'string') {
+        const candidate = it.repo.trim();
+        try {
+          const parsed = new URL(candidate);
+          if (parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '' && parsed.hostname) {
+            entry.repo = parsed.toString();
+          } else {
+            warnings.push(`references[${i}].repo 仅允许无凭据 https:// 地址，已忽略`);
+          }
+        } catch {
+          warnings.push(`references[${i}].repo URL 非法，已忽略`);
+        }
+      }
+    }
+    const category = boundUpstreamText(it.category, 32);
+    const license = boundUpstreamText(it.license, 40);
+    const note = boundUpstreamText(it.note, 200);
+    if (category) entry.category = category;
+    if (license) entry.license = license;
+    if (note) entry.note = note;
+    out.push(entry);
+  }
   return out;
 }
 
@@ -402,6 +460,8 @@ export type PluginRecord = {
   compatibleOnHost: boolean;
   /** manifest.upstream（可选）：第三方上游开源项目归属（仅展示与审计，不自动拉代码）。 */
   upstream: PluginUpstream | null;
+  /** manifest.references（可选）：关联上游生态与参考仓库清单（统一收敛到通用插件控制栏弹层）。 */
+  references: PluginReference[];
   /** manifest.updatePolicy（可选）：缺省 manual；绝不隐式执行 git pull / pip install -U。 */
   updatePolicy: PluginUpdatePolicy;
   /** manifest.navCategory（可选）：侧栏默认分组。 */
@@ -556,6 +616,7 @@ function placeholderRecord(dirName: string, error: string, problems: string[]): 
     capabilities: [],
     compatibleOnHost: computeCompatibleOnHost(PLUGIN_DEFAULT_PLATFORMS),
     upstream: null,
+    references: [],
     updatePolicy: 'manual',
     navCategory: null,
     topologyRole: null,
@@ -926,6 +987,7 @@ function scanOne(
   const compatibleOnHost = computeCompatibleOnHost(platforms);
   // 第三方上游归属与分层更新策略（可选）：向后兼容；repo 仅接受无凭据 https://。
   const upstream = normalizePluginUpstream(m.upstream, warnings);
+  const references = normalizePluginReferences(m.references, warnings);
   const updatePolicy = normalizePluginUpdatePolicy(m.updatePolicy, warnings);
   const navCategory = normalizePluginNavCategory(m.navCategory, warnings);
   const topologyRole = normalizePluginTopologyRole(m.topologyRole, warnings);
@@ -980,6 +1042,7 @@ function scanOne(
     capabilities,
     compatibleOnHost,
     upstream,
+    references,
     updatePolicy,
     navCategory,
     topologyRole,

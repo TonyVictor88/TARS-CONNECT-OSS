@@ -1350,6 +1350,109 @@ export default {
       ctx.json(res, 200, { ok: true, ...snap, effectiveTts, overlay, probes: { asr: asrProbe, tts: ttsProbe } });
     }, { readOnly: true, timeoutMs: 5000 });
 
+    ctx.addRoute('GET', '/api/see/hud/audio-devices', async (_req, res) => {
+      const cfg = hudBus.getConfig();
+      const emptyPayload = {
+        ok: true,
+        available: false,
+        asrReachable: false,
+        inputs: [],
+        outputs: [],
+        loopbacks: [],
+        state: {
+          micDevice: cfg.micDevice,
+          outputDevice: cfg.outputDevice,
+          loopbackDevice: cfg.loopbackDevice,
+          micListening: cfg.micListening,
+          loopbackListening: cfg.loopbackListening,
+          autoBargeIn: cfg.autoBargeIn,
+          vadThreshold: cfg.vadThreshold,
+        },
+        endpoint: cfg.asrEndpoint,
+      };
+      if (cfg.asrBackend === 'browser-webspeech' || !cfg.asrEndpoint) {
+        return ctx.json(res, 200, { ...emptyPayload, reason: 'browser_webspeech_mode' });
+      }
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 2500);
+      try {
+        const r = await fetch(`${cfg.asrEndpoint}/devices`, { method: 'GET', signal: ctl.signal });
+        clearTimeout(timer);
+        if (!r.ok) {
+          return ctx.json(res, 200, { ...emptyPayload, reason: `asr_http_${r.status}` });
+        }
+        const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+        ctx.json(res, 200, {
+          ok: true,
+          available: j.available === true,
+          asrReachable: true,
+          inputs: Array.isArray(j.inputs) ? j.inputs : [],
+          outputs: Array.isArray(j.outputs) ? j.outputs : [],
+          loopbacks: Array.isArray(j.loopbacks) ? j.loopbacks : [],
+          defaultInput: j.defaultInput ?? null,
+          defaultOutput: j.defaultOutput ?? null,
+          defaultLoopback: j.defaultLoopback ?? null,
+          state: (j.state && typeof j.state === 'object') ? j.state : emptyPayload.state,
+          endpoint: cfg.asrEndpoint,
+        });
+      } catch {
+        clearTimeout(timer);
+        ctx.json(res, 200, { ...emptyPayload, reason: 'asr_offline' });
+      }
+    }, { readOnly: true, timeoutMs: 4000 });
+
+    ctx.addRoute('POST', '/api/see/hud/audio-devices', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-audio-devices', 'audio-devices'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const patch: Record<string, unknown> = {};
+          for (const k of ['micDevice', 'outputDevice', 'loopbackDevice', 'micListening', 'loopbackListening', 'autoBargeIn', 'vadThreshold']) {
+            if (body && k in body && body[k] !== undefined) patch[k] = body[k];
+          }
+          const updated = hudBus.updateConfig(patch);
+          if (!updated.ok) return ctx.json(res, 400, { ok: false, error: updated.error, field: updated.field });
+          saveHudConfig(updated.config);
+
+          let sidecarSynced = false;
+          let sidecarError: string | null = null;
+          let sidecarState: Record<string, unknown> | null = null;
+          if (updated.config.asrBackend !== 'browser-webspeech' && updated.config.asrEndpoint) {
+            const ctl = new AbortController();
+            const timer = setTimeout(() => ctl.abort(), 4000);
+            try {
+              const r = await fetch(`${updated.config.asrEndpoint}/control`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(patch),
+                signal: ctl.signal,
+              });
+              clearTimeout(timer);
+              if (r.ok) {
+                const j = (await r.json().catch(() => ({}))) as { state?: Record<string, unknown> };
+                sidecarSynced = true;
+                sidecarState = j.state || null;
+              } else {
+                sidecarError = `asr_http_${r.status}`;
+              }
+            } catch {
+              clearTimeout(timer);
+              sidecarError = 'asr_offline';
+            }
+          }
+          ctx.json(res, 200, {
+            ok: true,
+            config: updated.config,
+            sidecarSynced,
+            sidecarState,
+            ...(sidecarError ? { sidecarError } : {}),
+          });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 8000, delegateTokenGate: true });
+
     ctx.addRoute('GET', '/api/see/hud/overlay/status', async (_req, res) => {
       const overlay = await getLiveHudOverlayStatus();
       ctx.json(res, 200, { ok: true, overlay });
@@ -1363,13 +1466,19 @@ export default {
         actionFrom: 'pathTail',
         handler: async () => {
           const cfg = hudBus.getConfig();
+          const selfOrigin = resolveHudSelfOrigin(req);
           const result = await startLiveHudOverlay({
-            origin: resolveHudSelfOrigin(req),
+            origin: selfOrigin,
             opacity: cfg.opacity,
             clickThrough: cfg.clickThrough,
             voice: cfg.ttsVoice,
+            onExit: () => {
+              hudBus.notifyOverlay({ running: false, pid: null });
+              void persistCompanionRecap(selfOrigin, 'overlay_close');
+            },
           });
           const overlay = await getLiveHudOverlayStatus();
+          hudBus.notifyOverlay({ running: overlay.running, pid: overlay.pid });
           ctx.json(res, result.ok ? 200 : 500, { ...result, overlay });
         },
       });
@@ -1479,6 +1588,7 @@ export default {
           const result = await stopLiveHudOverlay();
           const recap = await persistCompanionRecap(resolveHudSelfOrigin(req), 'overlay_close');
           const overlay = await getLiveHudOverlayStatus();
+          hudBus.notifyOverlay({ running: overlay.running, pid: overlay.pid });
           ctx.json(res, result.ok ? 200 : 500, { ...result, recap, overlay });
         },
       });
@@ -1629,7 +1739,7 @@ export default {
                 const deadline = Date.now() + 45_000;
                 while (Date.now() < deadline) {
                   if (hudBus.getSnapshot().generation !== genBefore) break;
-                  await new Promise((r) => setTimeout(r, 500));
+                  await new Promise((r) => setTimeout(r, 150));
                   const nowMsgs = await fetchChatMessages();
                   for (let i = nowMsgs.length - 1; i >= 0; i--) {
                     const m = nowMsgs[i];

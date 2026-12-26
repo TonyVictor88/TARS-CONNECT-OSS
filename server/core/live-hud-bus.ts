@@ -37,6 +37,13 @@ export interface LiveHudConfig {
   readonly clickThrough: boolean;
   readonly autoMirrorWatch: boolean;
   readonly overlayAudioEnabled: boolean;
+  readonly autoBargeIn: boolean;
+  readonly vadThreshold: number;
+  readonly micDevice: string;
+  readonly outputDevice: string;
+  readonly loopbackDevice: string;
+  readonly micListening: boolean;
+  readonly loopbackListening: boolean;
   readonly bargeInMs: number;
   readonly opacity: number;
   readonly showSpeakerLabel: boolean;
@@ -266,6 +273,13 @@ export const DEFAULT_LIVE_HUD_CONFIG: LiveHudConfig = {
   clickThrough: false,
   autoMirrorWatch: true,
   overlayAudioEnabled: true,
+  autoBargeIn: true,
+  vadThreshold: 0.5,
+  micDevice: 'default',
+  outputDevice: 'default',
+  loopbackDevice: 'default',
+  micListening: false,
+  loopbackListening: false,
   bargeInMs: 600,
   opacity: 0.88,
   showSpeakerLabel: true,
@@ -356,10 +370,32 @@ export function sanitizeLiveHudConfig(
     typeof input.autoMirrorWatch === 'boolean' ? input.autoMirrorWatch : base.autoMirrorWatch;
   const overlayAudioEnabled =
     typeof input.overlayAudioEnabled === 'boolean' ? input.overlayAudioEnabled : base.overlayAudioEnabled;
+  const autoBargeIn =
+    typeof input.autoBargeIn === 'boolean' ? input.autoBargeIn : base.autoBargeIn;
+  const micListening =
+    typeof input.micListening === 'boolean' ? input.micListening : base.micListening;
+  const loopbackListening =
+    typeof input.loopbackListening === 'boolean' ? input.loopbackListening : base.loopbackListening;
   const showSpeakerLabel =
     typeof input.showSpeakerLabel === 'boolean' ? input.showSpeakerLabel : base.showSpeakerLabel;
   const autoSpeakReplies =
     typeof input.autoSpeakReplies === 'boolean' ? input.autoSpeakReplies : base.autoSpeakReplies;
+
+  let vadThreshold = base.vadThreshold;
+  if ('vadThreshold' in input && input.vadThreshold !== undefined) {
+    const n = Number(input.vadThreshold);
+    if (!Number.isFinite(n)) return { ok: false, error: 'invalid_vad_threshold', field: 'vadThreshold' };
+    vadThreshold = Math.round(Math.max(0.2, Math.min(0.9, n)) * 100) / 100;
+  }
+
+  const cleanDevId = (rawVal: unknown, fallback: string): string => {
+    const s = String(rawVal ?? '').trim().slice(0, 80);
+    if (!s) return fallback;
+    return /^[a-zA-Z0-9._:-]+$/.test(s) ? s : fallback;
+  };
+  const micDevice = 'micDevice' in input ? cleanDevId(input.micDevice, base.micDevice) : base.micDevice;
+  const outputDevice = 'outputDevice' in input ? cleanDevId(input.outputDevice, base.outputDevice) : base.outputDevice;
+  const loopbackDevice = 'loopbackDevice' in input ? cleanDevId(input.loopbackDevice, base.loopbackDevice) : base.loopbackDevice;
 
   let bargeInMs = base.bargeInMs;
   if ('bargeInMs' in input && input.bargeInMs !== undefined) {
@@ -388,6 +424,13 @@ export function sanitizeLiveHudConfig(
       clickThrough,
       autoMirrorWatch,
       overlayAudioEnabled,
+      autoBargeIn,
+      vadThreshold,
+      micDevice,
+      outputDevice,
+      loopbackDevice,
+      micListening,
+      loopbackListening,
       bargeInMs,
       opacity,
       showSpeakerLabel,
@@ -402,7 +445,8 @@ export type LiveHudEvent =
   | { readonly type: 'interrupt'; readonly generation: number; readonly reason: string; readonly cancelledCount: number; readonly ts: number }
   | { readonly type: 'mode'; readonly mode: LiveHudMode; readonly ts: number }
   | { readonly type: 'reticle'; readonly reticle: ReticleAction | null; readonly ts: number }
-  | { readonly type: 'config'; readonly config: LiveHudConfig; readonly ts: number };
+  | { readonly type: 'config'; readonly config: LiveHudConfig; readonly ts: number }
+  | { readonly type: 'overlay'; readonly overlay: { readonly running: boolean; readonly pid: number | null }; readonly ts: number };
 
 export type LiveHudRecapTrigger = 'overlay_close' | 'watch_stop' | 'play_stop' | 'manual';
 
@@ -682,6 +726,14 @@ export function createLiveHudBus(
     };
   }
 
+  function notifyOverlay(overlay: { running: boolean; pid: number | null }): void {
+    emit({
+      type: 'overlay',
+      overlay: { running: Boolean(overlay.running), pid: overlay.pid ?? null },
+      ts: now(),
+    });
+  }
+
   return {
     getConfig: () => config,
     getSnapshot,
@@ -692,6 +744,7 @@ export function createLiveHudBus(
     enqueueAssistantSpeech,
     evaluatePartialSpeech,
     interrupt,
+    notifyOverlay,
     subscribe,
     consumePendingRecap,
     nextSpeechChunk: () => speechQueue.next(),

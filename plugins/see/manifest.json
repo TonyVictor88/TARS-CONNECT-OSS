@@ -17,6 +17,20 @@
     "license": "AGPL-3.0-only",
     "notice": "设计思路参考上游并按 TARS 插件架构重写适配；详情见 THIRD_PARTY_NOTICES.md。"
   },
+  "references": [
+    { "name": "k2-fsa / sherpa-onnx", "category": "ASR", "license": "Apache-2.0", "repo": "https://github.com/k2-fsa/sherpa-onnx", "note": "0 GB GPU · 纯 CPU ONNX 运行时，承载 SenseVoice / Silero VAD" },
+    { "name": "FunAudioLLM / SenseVoice", "category": "ASR", "license": "MIT", "repo": "https://github.com/FunAudioLLM/SenseVoice", "note": "0 GB GPU · 陪看首选离线语音识别（中英粤日韩）" },
+    { "name": "ggml-org / whisper.cpp", "category": "ASR", "license": "MIT", "repo": "https://github.com/ggml-org/whisper.cpp", "note": "0 GB GPU · 纯 C++ 单二进制 /inference" },
+    { "name": "andimarafioti / faster-qwen3-tts", "category": "TTS", "license": "Apache-2.0", "repo": "https://github.com/andimarafioti/faster-qwen3-tts", "note": "~4.5 GB (1.7B) / ~2.1 GB (0.6B) · CUDA Graphs + SDPA" },
+    { "name": "RVC-Boss / GPT-SoVITS", "category": "TTS", "license": "MIT", "repo": "https://github.com/RVC-Boss/GPT-SoVITS", "note": "~2.0 GB GPU · 本地微调权重兼容" },
+    { "name": "walidboulanouar / freefall", "category": "浮窗", "license": "MIT", "repo": "https://github.com/walidboulanouar/freefall", "note": "透明可折叠 HUD + 点击穿透标注层参考" },
+    { "name": "icodehq / icode-dive", "category": "浮窗", "license": "MIT", "repo": "https://github.com/icodehq/icode-dive", "note": "多屏穿透操作涟漪与准星轨迹参考" },
+    { "name": "moeru-ai / airi", "category": "伴侣", "license": "MIT", "repo": "https://github.com/moeru-ai/airi", "note": "自托管桌面虚拟伴侣与实时语音生态参考" },
+    { "name": "Open-LLM-VTuber", "category": "伴侣", "license": "MIT", "repo": "https://github.com/Open-LLM-VTuber/Open-LLM-VTuber", "note": "桌面透明悬浮宠物与全双工语音交互参考" },
+    { "name": "mini-yifan / deepseek-harness-orb", "category": "浮窗", "license": "MIT", "repo": "https://github.com/mini-yifan/deepseek-harness-orb", "note": "边缘吸附浮球与前后台双轨交互参考" },
+    { "name": "cyanseek / OpenSkydive-Windows", "category": "浮窗", "license": "MIT", "repo": "https://github.com/cyanseek/OpenSkydive-Windows", "note": "Windows 透明字幕浮窗与视觉准星操控参考" },
+    { "name": "TunahanBasri / GroundEar", "category": "音频", "license": "MIT", "repo": "https://github.com/TunahanBasri/GroundEar", "note": "WASAPI 零注入系统音频回环采集参考" }
+  ],
   "updatePolicy": "manual",
   "deps": [],
   "featureIds": [],
@@ -176,6 +190,16 @@
     {
       "method": "POST",
       "path": "/api/see/hud/recap",
+      "readOnly": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/see/hud/audio-devices",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/hud/audio-devices",
       "readOnly": false
     }
   ],
@@ -354,6 +378,17 @@
       "path": "/api/see/hud/recap",
       "method": "POST",
       "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "hud-audio-devices",
+      "family": "see",
+      "label": "音频设备设置",
+      "path": "/api/see/hud/audio-devices",
+      "method": "POST",
+      "style": "primary",
       "enableWhen": "always",
       "multi": "single",
       "body": {}

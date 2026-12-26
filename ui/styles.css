@@ -271,7 +271,7 @@ a.setting-value:hover, a.setting-value:focus-visible { text-decoration: none; }
 /* 外层骨架闭合（2026-11-17 滚动条治理）：视口层 html 与 body 钉 100vh、隐藏溢出，
    纵向/横向滚动只允许发生在页内主容器 .page-body（overflow-y:auto、min-height:0）。
    overflow:hidden 只加在 html/body/.app 这一外层链；不得用它藏内容——内层必须可滚到底、末元素可见。 */
-html { height: 100vh; overflow: hidden; }
+html { height: 100vh; overflow: hidden; color-scheme: dark; }
 
 body {
   height: 100vh;
@@ -5528,201 +5528,6 @@ html[data-wireframe-glow='on'] .set-pane-host > .blocks > .block::before {
 }
 /* ===================== W226-SECTION-HAIRLINE-END ===================== */
 
-/* ===================== W189-BEGIN ===================== */
-/* 原版美术铁律 + 全站 1px 单像素分割线体系：去深灰底、去冗余封闭重框、留恰到好处的 1px 主题细线 */
-html { background-color: var(--bg); }
-
-.blocks > .rule,
-.blocks > hr,
-#page-body > .rule,
-#page-body > hr { display: none; }
-
-.blocks > .block ~ .block::before,
-#page-body > .block ~ .block::before {
-  content: "";
-  position: absolute;
-  left: 16px;
-  right: 16px;
-  top: 0;
-  height: 1px;
-  background: var(--line);
-  pointer-events: none;
-}
-
-.block .block::before { content: none; }
-
-:root {
-  --lit-border: transparent;
-  --lit-row-line: transparent;
-}
-
-/* 默认态：仅最外层独立结构框保留 1px 主题微亮边；豁免陪看舞台与三栏竖线 */
-html:not([data-style='oled']) :is(.panel, .card, .block, .section-card, .kpi-card, .svc-card, .offline-card, [data-wf="frame"]):not(.inverse):not(.see-obs-stage):not(.see-obs-dock) {
-  border-color: var(--lit-border);
-}
-
-.info-row,
-.setting-row,
-.feature-row,
-.readout-board tbody tr,
-.panel table tbody tr {
-  border-bottom-color: var(--lit-row-line);
-}
-
-.info-row:last-child,
-.setting-row:last-child,
-.feature-row:last-child,
-.readout-board tbody tr:last-child,
-.panel table tbody tr:last-child {
-  border-bottom-color: transparent;
-}
-
-/* ===================== 纯框 / 单像素分割线模式（Wireframe Glow） ===================== */
-
-html[data-wireframe-glow='on'] {
-  --surface: transparent;
-  --surface-alt: transparent;
-  --line: transparent;
-  --line-soft: transparent;
-  --line-strong: transparent;
-  --text: color-mix(in srgb, var(--led) 92%, var(--bg) 8%);
-  --text-dim: color-mix(in srgb, var(--led) 68%, var(--bg) 32%);
-  --text-faint: color-mix(in srgb, var(--led) 48%, var(--bg) 52%);
-  --fg: var(--text);
-  --fg-2: var(--text-dim);
-  --fg-3: var(--text-faint);
-  --fg-4: var(--text-faint);
-  --led-ink: var(--text-dim);
-  --muted: var(--text-faint);
-  --oled-text: var(--text);
-
-  /* 仅保留大区块间 1px 横线与弹窗/表单必要边框令牌；其余内部分割线一律归零 */
-  --wf-hairline-block: color-mix(in srgb, var(--led) 36%, transparent);
-  --wf-hairline: transparent;
-  --wf-hairline-soft: transparent;
-  --wf-border: color-mix(in srgb, var(--led) 32%, transparent);
-  --wf-border-sub: transparent;
-  --wf-border-hi: color-mix(in srgb, var(--led) 58%, transparent);
-
-  --lit-border: transparent;
-  --lit-row-line: transparent;
-  --panel-border: var(--wf-border);
-}
-
-/* 1. 全站主块间 1px 横向单像素分割线（替换原 display: none） */
-html[data-wireframe-glow='on'] .blocks > .block ~ .block::before,
-html[data-wireframe-glow='on'] #page-body > .block ~ .block::before {
-  display: block;
-  height: 1px;
-  background-color: var(--wf-hairline-block);
-  border-color: transparent;
-}
-
-/* 2. 壳层主导航与页头：单侧 1px 分割线，不画封闭重框 */
-html[data-wireframe-glow='on'] .page-head,
-html[data-wireframe-glow='on'] .status-band,
-html[data-wireframe-glow='on'] .brand,
-html[data-wireframe-glow='on'] .side,
-html[data-wireframe-glow='on'] .set-nav-rail {
-  border-top-color: transparent;
-  border-bottom-color: transparent;
-  box-shadow: none;
-}
-
-html[data-wireframe-glow='on'] .page-body > *:not(.tui-prompt) {
-  background-color: var(--bg);
-}
-
-html[data-wireframe-glow='on'] :where(.block .block, .panel, .card, .kpi-card, .svc-card, .offline-card) {
-  background: transparent;
-  border-color: transparent;
-}
-
-html[data-wireframe-glow='on'] .block:not(.is-bare) {
-  border-color: transparent;
-}
-
-html[data-wireframe-glow='on'] :where(.svc-modal, .svc-menu-pop, .lp-modal-card, .lp-menu, .rg-dialog, .more-menu, .help-menu, .act-confirm, .set-snackbar, .touch-drawer-panel, .offline-card, .set-modal-dialog) {
-  background: var(--bg);
-  border: 1px solid var(--wf-border);
-}
-
-html[data-wireframe-glow='on'] :where(.inverse, .inverse *, .opt-btn.is-active, .opt-btn[aria-checked="true"], .filter-chip.is-active, .tool-btn.is-active) {
-  color: var(--bg);
-  text-shadow: none;
-}
-
-html[data-wireframe-glow='on'] :where(.panel, .card, .block, .btn, .opt-btn, .tool-btn, .filter-chip, .status-band, .page-head, .side) {
-  box-shadow: none;
-}
-
-html[data-motion='off'],
-html[data-motion='off'] * {
-  transition: none;
-  animation: none;
-}
-
-/* 顶栏、侧栏、页头、状态条：显式去除边框线 */
-html[data-wireframe-glow='on'] :is(.topbar, .sidebar, .app .side, .side, .page-head, .status-band):not(.inverse) {
-  background-color: transparent;
-  border-color: transparent;
-}
-
-/* TUI 容器、卡片、服务组与多栏网格：去封闭重框与网格内线（排除 Material 3） */
-html:not([data-style='oled'])[data-wireframe-glow='on'] .block-grid.c2,
-html:not([data-style='oled'])[data-wireframe-glow='on'] .lp-telemetry-grid,
-html:not([data-style='oled'])[data-wireframe-glow='on']
-  :is(.panel, .card, .block, .section-card, .kpi-card, .svc-card, .svc-group, .offline-card, .readout, .block-grid, .block-grid.c2, .block-grid.c2 > *, .kpi-row, .kpi-row > *, .lp-telemetry-grid, .lp-telemetry-grid > *, .mood-grid, .mood-grid > *):not(.inverse):not(.ok):not(.warn):not(.err):not(.danger):not([data-tone="ok"]):not([data-tone="warn"]):not([data-tone="err"]) {
-  background-color: transparent;
-  border-color: transparent;
-}
-
-/* 全站表格行、表头与插件列表行：统一去行线（保留 1px 占位防高度抖动） */
-html[data-wireframe-glow='on']
-  :is(table, table tr, table td, table th, tbody tr, thead th, .svc-group, .info-table, .info-table thead th, .info-table tbody tr, .info-table tbody td, .readout-head, .readout-row, .route-row, .tui-row, .info-row, .feature-row, .setting-row, .set-nav-rail, .set-content-head, .lp-svc-head, .lp-row-main, .lp-aw-item, .mood-card-head, .mood-focus-row, .mood-guard-row, .mood-meter-row, .gate-master, .gate-thead, .gate-row, .sl-port-bar, .sl-port-bar > *):not(.inverse) {
-  border-color: transparent;
-}
-
-/* 四档 .rule 与水平分隔线静默隐藏，避免与大区块间 1px 横线叠加 */
-html[data-wireframe-glow='on'] :is(.rule, .rule--emph, .rule--v, hr, .divider) {
-  background-color: transparent;
-  border-color: transparent;
-}
-
-/* 显式声明必要外框的载体保留 1px 主题边界框（不干扰陪看三栏竖线） */
-html[data-wireframe-glow='on'] [data-wf="frame"]:not(.inverse):not(.see-obs-stage):not(.see-obs-dock) {
-  background-color: transparent;
-  border-color: var(--wf-border);
-}
-
-/* 12. 弹窗与浮层本体保持纯黑不透明底 + 1px 高亮主题边框防透字（绝不覆盖半透明遮罩层） */
-html[data-wireframe-glow='on']
-  :is(.set-modal-dialog, .settings-modal-shell, .modal-dialog, .drawer, .popover, .dropdown-menu, .ops-menu, .toast, dialog) {
-  background-color: var(--bg);
-  border: 1px solid var(--wf-border-hi);
-}
-
-/* 13. 语义状态保护：去灰底，保留原版红/琥珀/绿语义边框 */
-html[data-wireframe-glow='on']
-  :is(.panel, .card, .block, .section-card, .kpi-card, .svc-card, .offline-card):is(.ok, .warn, .err, .danger, [data-tone="ok"], [data-tone="warn"], [data-tone="err"]):not(.inverse) {
-  background-color: transparent;
-}
-
-/* 14. 表单输入控件零特异度适配：去灰底、留 1px 主题细框，绝不干扰 .inverse 与按钮 */
-:where(html[data-wireframe-glow='on']) :is(input, select, textarea):not(.inverse) {
-  background-color: transparent;
-  border-color: var(--wf-border);
-}
-
-/* 零特异度清除纯框态下标签/次级文字灰白与透明度发灰（不触碰 .inverse / .opt-btn / .active-glow） */
-:where(html[data-wireframe-glow='on']) :is(.setting-label, .page-meta, .page-subtitle, .unit, .sep, .see-obs-banner__detail, .see-obs-hud__source, .see-obs-hud__frames):not(.inverse) {
-  color: var(--text-dim);
-  opacity: 1;
-}
-/* ===================== W189-END ===================== */
-
-
-
 /* ========== 通用插件控制条 (.plugin-chrome-*) 与总览驾驶舱 (.ov-*) ========== */
 .plugin-chrome-slot {
   display: block;
@@ -5777,6 +5582,145 @@ html[data-wireframe-glow='on']
   padding-bottom: 0;
 }
 .plugin-chrome-link:hover { color: var(--led-hi); border-bottom-color: var(--led); }
+.plugin-chrome-ref-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--led);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.plugin-chrome-ref-btn:hover,
+.plugin-chrome-ref-btn[aria-expanded='true'] {
+  border-color: var(--led);
+  color: var(--led-hi);
+  background: var(--hover);
+}
+.plugin-chrome-ref-pop {
+  position: fixed;
+  z-index: 9400;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border: 1px solid var(--led);
+  border-radius: 0;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: var(--rule-glow-weak);
+  overflow: hidden;
+}
+.plugin-chrome-ref-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line-strong);
+  background: var(--surface);
+}
+.plugin-chrome-ref-title {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--led-hi);
+}
+.plugin-chrome-ref-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.plugin-chrome-ref-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.plugin-chrome-ref-item:last-child { border-bottom: 0; }
+.plugin-chrome-ref-item:hover { background: var(--hover); }
+.plugin-chrome-ref-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.plugin-chrome-ref-name {
+  color: var(--led);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-decoration: none;
+}
+a.plugin-chrome-ref-name:hover { color: var(--led-hi); text-decoration: underline; }
+.plugin-chrome-ref-meta { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.plugin-chrome-ref-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--fg-2);
+}
+
+/* 6) 全局悬停提示图标与气泡（减少页面常驻小字说明，移入/聚焦再展示） */
+.tars-tip-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-left: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  cursor: help;
+  vertical-align: middle;
+  user-select: none;
+}
+.tars-tip-dot:hover,
+.tars-tip-dot:focus-visible {
+  border-color: var(--led);
+  color: var(--led-hi);
+  outline: none;
+}
+.tars-tip-pop {
+  position: fixed;
+  z-index: 9600;
+  max-width: 320px;
+  padding: 7px 10px;
+  box-sizing: border-box;
+  border: 1px solid var(--led);
+  border-radius: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-line;
+  pointer-events: none;
+  box-shadow: var(--rule-glow-weak);
+}
+.tars-tip-pop[hidden] { display: none; }
+
+/* #see 实时伴随浮窗与双工语音精简布局 */
+.see-hud-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+.see-hud-drawer[hidden] { display: none; }
 .plugin-chrome-actions {
   display: flex;
   flex-wrap: wrap;
@@ -6007,3 +5951,522 @@ html[data-wireframe-glow='on'] .ov-node.is-selected.is-down {
   .ov-map-left { border-right: 0; border-bottom: 1px solid var(--line-strong); padding: 12px 0; }
   .ov-inspector { padding: 12px 0; }
 }
+
+/* ========== 全局表单小控件与定制下拉框美术同步（2026-12-26） ==========
+   覆盖范围：全站所有 <select>（经 ui/tars-select.js 渐进增强）、checkbox、radio、range、
+   text input 与 textarea；统一走冷峻青蓝 LED 仪表规范（0px 直角 / 1px 冷相暗线 / var(--led) 激活芯 /
+   暗色浮层菜单 / 零裸 hex / 零浏览器默认亮蓝或白底弹层）。 */
+
+/* 1) 原生 <select> 暗色兜底（未增强前或 data-tars-native="1" 时） */
+select {
+  color-scheme: dark;
+  border-radius: 0;
+  font-family: var(--font-mono);
+}
+select option,
+select optgroup {
+  background: var(--bg);
+  color: var(--fg);
+}
+select:focus-visible {
+  border-color: var(--led);
+  outline: 1px solid var(--led);
+  outline-offset: -1px;
+}
+
+/* 2) 全局定制下拉框（ui/tars-select.js 挂载，彻底替换 Windows 原生白底弹出列表） */
+.tars-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 120px;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.tars-select-wrap.is-full {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+.tars-select-native {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+}
+.tars-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  box-sizing: border-box;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.tars-select-trigger:hover:not(.is-disabled) {
+  border-color: var(--led);
+  color: var(--led-hi);
+  background: var(--hover);
+}
+.tars-select-trigger:focus-visible,
+.tars-select-trigger.is-open {
+  outline: none;
+  border-color: var(--led);
+  color: var(--led-hi);
+  box-shadow: var(--rule-glow-weak);
+}
+.tars-select-trigger.is-disabled {
+  color: var(--fg-3);
+  border-color: var(--line);
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.tars-select-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+/* 纯 CSS 几何青蓝尖角（无外链、无 emoji、无裸 hex） */
+.tars-select-caret {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--led);
+  border-bottom: 1.5px solid var(--led);
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 140ms ease, border-color 120ms ease;
+}
+.tars-select-trigger:hover:not(.is-disabled) .tars-select-caret,
+.tars-select-trigger.is-open .tars-select-caret {
+  border-color: var(--led-hi);
+}
+.tars-select-trigger.is-open .tars-select-caret {
+  transform: translateY(1px) rotate(225deg);
+}
+.tars-select-trigger.is-disabled .tars-select-caret {
+  border-color: var(--fg-3);
+}
+
+/* Portal 弹出菜单（直接挂 document.body，永不被卡片 overflow 裁切） */
+.tars-select-menu {
+  position: fixed;
+  z-index: 9500;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 2px 0;
+  max-height: 280px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border: 1px solid var(--led);
+  border-radius: 0;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: var(--rule-glow-weak);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.tars-select-menu[hidden] { display: none; }
+.tars-select-group-label {
+  padding: 6px 10px 3px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: .08em;
+  color: var(--fg-3);
+  border-bottom: 1px solid var(--line);
+}
+.tars-select-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-left: 2px solid transparent;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--fg-2);
+  cursor: pointer;
+  user-select: none;
+}
+.tars-select-opt:last-child { border-bottom: 0; }
+.tars-select-opt-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-break: break-word;
+}
+.tars-select-opt-check {
+  flex: 0 0 auto;
+  color: var(--led);
+  font-size: 11px;
+  line-height: 1;
+}
+.tars-select-opt.is-active:not(.is-disabled) {
+  background: var(--focus);
+  color: var(--led-hi);
+}
+.tars-select-opt.is-selected {
+  border-left-color: var(--led);
+  background: var(--led-dim);
+  color: var(--led-hi);
+}
+.tars-select-opt.is-selected.is-active:not(.is-disabled) {
+  background: var(--focus);
+  border-left-color: var(--led-hi);
+  color: var(--led-hi);
+}
+.tars-select-opt.is-disabled {
+  color: var(--fg-3);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.tars-select-empty {
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+
+/* 3) 全局文本输入 / 文本域焦点同步（青蓝细边，无浏览器默认灰白框） */
+input:where(:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='range']):not([type='button']):not([type='submit']):not([type='reset'])),
+textarea {
+  border-radius: 0;
+  color-scheme: dark;
+}
+input:where(:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='range']):not([type='button']):not([type='submit']):not([type='reset'])):focus-visible,
+textarea:focus-visible {
+  border-color: var(--led);
+  outline: none;
+  box-shadow: var(--rule-glow-weak);
+}
+
+/* 4) 全局复选框 / 单选框（淘汰浏览器默认亮蓝色，统一 0px 直角青蓝仪表芯） */
+input[type='checkbox'],
+input[type='radio'] {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-content: center;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  flex: 0 0 auto;
+  vertical-align: middle;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--bg);
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+input[type='checkbox']:hover:not(:disabled),
+input[type='radio']:hover:not(:disabled) {
+  border-color: var(--led);
+}
+input[type='checkbox']:focus-visible,
+input[type='radio']:focus-visible {
+  outline: 1px solid var(--led);
+  outline-offset: 2px;
+}
+input[type='checkbox']:checked {
+  border-color: var(--led);
+  background: var(--led);
+}
+input[type='checkbox']:checked::after {
+  content: '';
+  width: 8px;
+  height: 4px;
+  border-left: 2px solid var(--bg);
+  border-bottom: 2px solid var(--bg);
+  transform: translateY(-1px) rotate(-45deg);
+}
+input[type='radio']:checked {
+  border-color: var(--led);
+  background: var(--bg);
+}
+input[type='radio']:checked::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  background: var(--led);
+}
+input[type='checkbox']:disabled,
+input[type='radio']:disabled {
+  border-color: var(--line);
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 5) 全局范围滑块（对齐 .glow-slider：冷相细轨 + 直角青蓝滑块芯，淘汰默认亮蓝圆钮） */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--line-strong);
+  cursor: pointer;
+  vertical-align: middle;
+}
+input[type='range']::-webkit-slider-runnable-track {
+  height: 2px;
+  border-radius: 0;
+  background: var(--line-strong);
+}
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 14px;
+  margin-top: -6px;
+  border: 1px solid var(--led);
+  border-radius: 0;
+  background: var(--led);
+  box-shadow: var(--rule-glow-weak);
+  cursor: pointer;
+}
+input[type='range']::-moz-range-track {
+  height: 2px;
+  border-radius: 0;
+  background: var(--line-strong);
+}
+input[type='range']::-moz-range-thumb {
+  width: 10px;
+  height: 14px;
+  border: 1px solid var(--led);
+  border-radius: 0;
+  background: var(--led);
+  box-shadow: var(--rule-glow-weak);
+  cursor: pointer;
+}
+input[type='range']:hover:not(:disabled)::-webkit-slider-thumb {
+  background: var(--led-hi);
+  border-color: var(--led-hi);
+}
+input[type='range']:hover:not(:disabled)::-moz-range-thumb {
+  background: var(--led-hi);
+  border-color: var(--led-hi);
+}
+input[type='range']:focus-visible {
+  outline: 1px solid var(--led);
+  outline-offset: 4px;
+}
+input[type='range']:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ===================== W189-BEGIN ===================== */
+/* 原版美术铁律 + 全站 1px 单像素分割线体系：去深灰底、去冗余封闭重框、留恰到好处的 1px 主题细线 */
+html { background-color: var(--bg); }
+
+.blocks > .rule,
+.blocks > hr,
+#page-body > .rule,
+#page-body > hr { display: none; }
+
+.blocks > .block ~ .block::before,
+#page-body > .block ~ .block::before {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  top: 0;
+  height: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+
+.block .block::before { content: none; }
+
+:root {
+  --lit-border: transparent;
+  --lit-row-line: transparent;
+}
+
+/* 默认态：仅最外层独立结构框保留 1px 主题微亮边；豁免陪看舞台与三栏竖线 */
+html:not([data-style='oled']) :is(.panel, .card, .block, .section-card, .kpi-card, .svc-card, .offline-card, [data-wf="frame"]):not(.inverse):not(.see-obs-stage):not(.see-obs-dock) {
+  border-color: var(--lit-border);
+}
+
+.info-row,
+.setting-row,
+.feature-row,
+.readout-board tbody tr,
+.panel table tbody tr {
+  border-bottom-color: var(--lit-row-line);
+}
+
+.info-row:last-child,
+.setting-row:last-child,
+.feature-row:last-child,
+.readout-board tbody tr:last-child,
+.panel table tbody tr:last-child {
+  border-bottom-color: transparent;
+}
+
+/* ===================== 纯框 / 单像素分割线模式（Wireframe Glow） ===================== */
+
+html[data-wireframe-glow='on'] {
+  --surface: transparent;
+  --surface-alt: transparent;
+  --line: transparent;
+  --line-soft: transparent;
+  --line-strong: transparent;
+  --text: color-mix(in srgb, var(--led) 92%, var(--bg) 8%);
+  --text-dim: color-mix(in srgb, var(--led) 68%, var(--bg) 32%);
+  --text-faint: color-mix(in srgb, var(--led) 48%, var(--bg) 52%);
+  --fg: var(--text);
+  --fg-2: var(--text-dim);
+  --fg-3: var(--text-faint);
+  --fg-4: var(--text-faint);
+  --led-ink: var(--text-dim);
+  --muted: var(--text-faint);
+  --oled-text: var(--text);
+
+  /* 仅保留大区块间 1px 横线与弹窗/表单必要边框令牌；其余内部分割线一律归零 */
+  --wf-hairline-block: color-mix(in srgb, var(--led) 36%, transparent);
+  --wf-hairline: transparent;
+  --wf-hairline-soft: transparent;
+  --wf-border: color-mix(in srgb, var(--led) 32%, transparent);
+  --wf-border-sub: transparent;
+  --wf-border-hi: color-mix(in srgb, var(--led) 58%, transparent);
+
+  --lit-border: transparent;
+  --lit-row-line: transparent;
+  --panel-border: var(--wf-border);
+}
+
+/* 1. 全站主块间 1px 横向单像素分割线（替换原 display: none） */
+html[data-wireframe-glow='on'] .blocks > .block ~ .block::before,
+html[data-wireframe-glow='on'] #page-body > .block ~ .block::before {
+  display: block;
+  height: 1px;
+  background-color: var(--wf-hairline-block);
+  border-color: transparent;
+}
+
+/* 2. 壳层主导航与页头：单侧 1px 分割线，不画封闭重框 */
+html[data-wireframe-glow='on'] .page-head,
+html[data-wireframe-glow='on'] .status-band,
+html[data-wireframe-glow='on'] .brand,
+html[data-wireframe-glow='on'] .side,
+html[data-wireframe-glow='on'] .set-nav-rail {
+  border-top-color: transparent;
+  border-bottom-color: transparent;
+  box-shadow: none;
+}
+
+html[data-wireframe-glow='on'] .page-body > *:not(.tui-prompt) {
+  background-color: var(--bg);
+}
+
+html[data-wireframe-glow='on'] :where(.block .block, .panel, .card, .kpi-card, .svc-card, .offline-card) {
+  background: transparent;
+  border-color: transparent;
+}
+
+html[data-wireframe-glow='on'] .block:not(.is-bare) {
+  border-color: transparent;
+}
+
+html[data-wireframe-glow='on'] :where(.svc-modal, .svc-menu-pop, .lp-modal-card, .lp-menu, .rg-dialog, .more-menu, .help-menu, .act-confirm, .set-snackbar, .touch-drawer-panel, .offline-card, .set-modal-dialog, .tars-select-menu, .plugin-chrome-ref-pop, .tars-tip-pop) {
+  background: var(--bg);
+  border: 1px solid var(--wf-border);
+}
+
+html[data-wireframe-glow='on'] :where(.inverse, .inverse *, .opt-btn.is-active, .opt-btn[aria-checked="true"], .filter-chip.is-active, .tool-btn.is-active) {
+  color: var(--bg);
+  text-shadow: none;
+}
+
+html[data-wireframe-glow='on'] :where(.panel, .card, .block, .btn, .opt-btn, .tool-btn, .filter-chip, .status-band, .page-head, .side) {
+  box-shadow: none;
+}
+
+html[data-motion='off'],
+html[data-motion='off'] * {
+  transition: none;
+  animation: none;
+}
+
+/* 顶栏、侧栏、页头、状态条：显式去除边框线 */
+html[data-wireframe-glow='on'] :is(.topbar, .sidebar, .app .side, .side, .page-head, .status-band):not(.inverse) {
+  background-color: transparent;
+  border-color: transparent;
+}
+
+/* TUI 容器、卡片、服务组与多栏网格：去封闭重框与网格内线（排除 Material 3） */
+html:not([data-style='oled'])[data-wireframe-glow='on'] .block-grid.c2,
+html:not([data-style='oled'])[data-wireframe-glow='on'] .lp-telemetry-grid,
+html:not([data-style='oled'])[data-wireframe-glow='on']
+  :is(.panel, .card, .block, .section-card, .kpi-card, .svc-card, .svc-group, .offline-card, .readout, .block-grid, .block-grid.c2, .block-grid.c2 > *, .kpi-row, .kpi-row > *, .lp-telemetry-grid, .lp-telemetry-grid > *, .mood-grid, .mood-grid > *):not(.inverse):not(.ok):not(.warn):not(.err):not(.danger):not([data-tone="ok"]):not([data-tone="warn"]):not([data-tone="err"]) {
+  background-color: transparent;
+  border-color: transparent;
+}
+
+/* 全站表格行、表头与插件列表行：统一去行线（保留 1px 占位防高度抖动） */
+html[data-wireframe-glow='on']
+  :is(table, table tr, table td, table th, tbody tr, thead th, .svc-group, .info-table, .info-table thead th, .info-table tbody tr, .info-table tbody td, .readout-head, .readout-row, .route-row, .tui-row, .info-row, .feature-row, .setting-row, .set-nav-rail, .set-content-head, .lp-svc-head, .lp-row-main, .lp-aw-item, .mood-card-head, .mood-focus-row, .mood-guard-row, .mood-meter-row, .gate-master, .gate-thead, .gate-row, .sl-port-bar, .sl-port-bar > *):not(.inverse) {
+  border-color: transparent;
+}
+
+/* 四档 .rule 与水平分隔线静默隐藏，避免与大区块间 1px 横线叠加 */
+html[data-wireframe-glow='on'] :is(.rule, .rule--emph, .rule--v, hr, .divider) {
+  background-color: transparent;
+  border-color: transparent;
+}
+
+/* 显式声明必要外框的载体保留 1px 主题边界框（不干扰陪看三栏竖线） */
+html[data-wireframe-glow='on'] [data-wf="frame"]:not(.inverse):not(.see-obs-stage):not(.see-obs-dock) {
+  background-color: transparent;
+  border-color: var(--wf-border);
+}
+
+/* 12. 弹窗与浮层本体保持纯黑不透明底 + 1px 高亮主题边框防透字（绝不覆盖半透明遮罩层） */
+html[data-wireframe-glow='on']
+  :is(.set-modal-dialog, .settings-modal-shell, .modal-dialog, .drawer, .popover, .dropdown-menu, .ops-menu, .toast, dialog) {
+  background-color: var(--bg);
+  border: 1px solid var(--wf-border-hi);
+}
+
+/* 13. 语义状态保护：去灰底，保留原版红/琥珀/绿语义边框 */
+html[data-wireframe-glow='on']
+  :is(.panel, .card, .block, .section-card, .kpi-card, .svc-card, .offline-card):is(.ok, .warn, .err, .danger, [data-tone="ok"], [data-tone="warn"], [data-tone="err"]):not(.inverse) {
+  background-color: transparent;
+}
+
+/* 14. 表单输入控件零特异度适配：去灰底、留 1px 主题细框，绝不干扰 .inverse 与按钮 */
+:where(html[data-wireframe-glow='on']) :is(input, select, textarea):not(.inverse) {
+  background-color: transparent;
+  border-color: var(--wf-border);
+}
+
+/* 零特异度清除纯框态下标签/次级文字灰白与透明度发灰（不触碰 .inverse / .opt-btn / .active-glow） */
+:where(html[data-wireframe-glow='on']) :is(.setting-label, .page-meta, .page-subtitle, .unit, .sep, .see-obs-banner__detail, .see-obs-hud__source, .see-obs-hud__frames):not(.inverse) {
+  color: var(--text-dim);
+  opacity: 1;
+}
+/* ===================== W189-END ===================== */

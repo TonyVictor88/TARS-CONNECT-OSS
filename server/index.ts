@@ -217,6 +217,7 @@ const MIME: Record<string, string> = {
   'side-cursor.css': 'text/css; charset=utf-8',
   'tui-log.css': 'text/css; charset=utf-8',
   'tui-log.js': 'text/javascript; charset=utf-8',
+  'tars-select.js': 'text/javascript; charset=utf-8',
   'layout-wide.css': 'text/css; charset=utf-8',
   'theme-oled.css': 'text/css; charset=utf-8',
   'm3.css': 'text/css; charset=utf-8',

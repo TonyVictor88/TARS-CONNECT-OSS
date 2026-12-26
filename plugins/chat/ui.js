@@ -797,7 +797,7 @@ export default {
       root.appendChild(style);
     }
 
-    const control = makeBlock(ui, '模型与会话控制', { sub: '线上云端 / 本地 LMC · 控制面板' });
+    const control = makeBlock(ui, '模型与会话控制');
     const ctrlPanel = ui.el('div', 'chat-ctrl-panel');
     control.body.appendChild(ctrlPanel);
     /* 默认收起顶部控制区，把主视口高度留给直聊流与输入框；折叠态标题栏实时展示当前模型与链路摘要。 */
@@ -863,7 +863,7 @@ export default {
 
     /* --- 块 2：VIVIAN 直聊 TUI ------------------------------------ */
 
-    const chat = makeBlock(ui, 'VIVIAN 直聊', { sub: 'console:owner · Enter 发送' });
+    const chat = makeBlock(ui, 'VIVIAN 直聊', { sub: 'console:owner' });
 
     const scope = ui.el('div', 'tui-scope');
     const frame = ui.el('div', 'tlx-frame');

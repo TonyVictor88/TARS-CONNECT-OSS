@@ -40,7 +40,20 @@ test('live-hud config enforces loopback-only endpoints and clamps ranges', () =>
   assert.equal(badUserinfo.field, 'ttsEndpoint');
 
   const clamped = sanitizeLiveHudConfig(
-    { mode: 'control', asrBackend: 'whisper-cpp', asrEndpoint: 'http://localhost:8178', opacity: 1.5, bargeInMs: 50 },
+    {
+      mode: 'control',
+      asrBackend: 'whisper-cpp',
+      asrEndpoint: 'http://localhost:8178',
+      opacity: 1.5,
+      bargeInMs: 50,
+      vadThreshold: 0.99,
+      micDevice: '7',
+      outputDevice: 'default',
+      loopbackDevice: '12',
+      autoBargeIn: false,
+      micListening: true,
+      loopbackListening: true,
+    },
     DEFAULT_LIVE_HUD_CONFIG,
   );
   assert.equal(clamped.ok, true);
@@ -48,6 +61,13 @@ test('live-hud config enforces loopback-only endpoints and clamps ranges', () =>
     assert.equal(clamped.config.opacity, 0.98);
     assert.equal(clamped.config.bargeInMs, 200);
     assert.equal(clamped.config.asrEndpoint, 'http://localhost:8178');
+    assert.equal(clamped.config.vadThreshold, 0.9);
+    assert.equal(clamped.config.micDevice, '7');
+    assert.equal(clamped.config.outputDevice, 'default');
+    assert.equal(clamped.config.loopbackDevice, '12');
+    assert.equal(clamped.config.autoBargeIn, false);
+    assert.equal(clamped.config.micListening, true);
+    assert.equal(clamped.config.loopbackListening, true);
   }
 });
 
@@ -83,6 +103,11 @@ test('live-hud bus hard-blocks reticle in companion mode and supports barge-in i
   assert.equal(bus.getSnapshot().activeReticle, null);
   assert.equal(bus.getSnapshot().pendingSpeechChunks, 0);
   assert.ok(events.some((e) => e.type === 'interrupt' && e.generation === 1));
+
+  bus.notifyOverlay({ running: true, pid: 12345 });
+  bus.notifyOverlay({ running: false, pid: null });
+  assert.ok(events.some((e) => e.type === 'overlay' && e.overlay.running === true && e.overlay.pid === 12345));
+  assert.ok(events.some((e) => e.type === 'overlay' && e.overlay.running === false && e.overlay.pid === null));
 
   unsub();
 });
@@ -204,10 +229,13 @@ test('live-hud is merged into plugins/see v2.0.0 (no duplicate plugin) and plugi
     'POST /api/see/hud/overlay/open',
     'POST /api/see/hud/overlay/close',
     'POST /api/see/hud/recap',
+    'GET /api/see/hud/audio-devices',
+    'POST /api/see/hud/audio-devices',
   ]) {
     assert.ok(seePaths.has(ep), `see manifest missing merged HUD route: ${ep}`);
   }
   assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'live-hud-overlay.ps1')), true);
+  assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'sensevoice-server.py')), true);
   assert.equal(fs.existsSync(path.join(ROOT, 'server', 'data', 'local', 'live-hud-ops.ts')), true);
 
   const tts = byId.get('tts');

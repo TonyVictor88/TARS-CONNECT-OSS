@@ -167,6 +167,7 @@ function publicItem(r: PluginRecord, metaRaw?: unknown, serviceDecl?: PluginServ
     capabilities: r.capabilities,
     compatibleOnHost: r.compatibleOnHost,
     upstream: r.upstream ?? null,
+    references: Array.isArray(r.references) ? r.references : [],
     updatePolicy: r.updatePolicy ?? 'manual',
     navCategory: r.navCategory ?? null,
     topologyRole: r.topologyRole ?? null,

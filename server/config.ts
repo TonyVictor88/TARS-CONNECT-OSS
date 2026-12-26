@@ -144,7 +144,7 @@ export function resolvePhoneBridgeConfig(env: NodeJS.ProcessEnv = process.env): 
  * 静态资源白名单（防目录穿越），SPEC §2.1。
  * `layout-touch.css` 是 W34-P1-C 的移动端/触屏适配样式层（仅新增入口，不改既有顺序）。
  */
-export const STATIC_ALLOWLIST = ['index.html', 'styles.css', 'app.js', 'motion.css', 'motion.js', 'side-cursor.css', 'tui-log.css', 'tui-log.js', 'layout-wide.css', 'theme-oled.css', 'm3.css', 'style-profile.css', 'layout-touch.css'] as const;
+export const STATIC_ALLOWLIST = ['index.html', 'styles.css', 'app.js', 'motion.css', 'motion.js', 'side-cursor.css', 'tui-log.css', 'tui-log.js', 'tars-select.js', 'layout-wide.css', 'theme-oled.css', 'm3.css', 'style-profile.css', 'layout-touch.css'] as const;
 
 /** 桥配置文件（DSH 端口来源）；路径真源在 data/local/paths.ts（BRIDGE_DIR/config.json） */
 import { BRIDGE_CONFIG } from './data/local/paths.ts';

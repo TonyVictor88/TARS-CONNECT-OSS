@@ -66,15 +66,16 @@ function field(ui, label, control) {
 /** 输入控件统一深色皮肤（壳层无该类，inline 落地）。 */
 function skin(node, opts) {
   const o = opts || {};
-  node.style.background = 'rgba(255,255,255,.02)';
+  node.style.background = 'var(--surface)';
   node.style.color = 'var(--fg)';
   node.style.border = '1px solid var(--line-strong)';
   node.style.borderRadius = '0';
-  node.style.outline = 'none';
   node.style.fontFamily = MONO;
   node.style.fontSize = o.fontSize || '13px';
   node.style.padding = o.padding || '5px 8px';
   if (o.height) node.style.height = o.height;
+  if (o.minWidth) node.style.minWidth = o.minWidth;
+  if (o.maxWidth) node.style.maxWidth = o.maxWidth;
   return node;
 }
 
@@ -752,7 +753,7 @@ export default {
     root.appendChild(st.headerBar.el);
 
     /* --- 引擎与模型热切块（Qwen3-TTS 1.7B/0.6B / Breeze TTS 2 / OpenAI 兼容） --- */
-    const engineBlock = makeBlock(ui, '引擎与模型', { sub: '复用 refs.json · 热切落盘 user-data/tts-engine.json' });
+    const engineBlock = makeBlock(ui, '引擎与模型');
     const engRowTop = ui.el('div');
     engRowTop.style.display = 'flex';
     engRowTop.style.flexWrap = 'wrap';
@@ -794,13 +795,6 @@ export default {
     engSpecLine.style.color = DIM;
     engSpecLine.style.marginTop = '6px';
     engSpecLine.style.lineHeight = '1.45';
-
-    const engLink = ui.el('a', 'tars-link', '');
-    engLink.target = '_blank';
-    engLink.rel = 'noopener noreferrer';
-    engLink.style.fontSize = '11.5px';
-    engLink.style.fontFamily = MONO;
-    engLink.style.display = 'none';
 
     const engStatusLine = ui.el('div', null, '');
     engStatusLine.style.fontSize = '11.5px';
@@ -844,15 +838,9 @@ export default {
     function renderEngineSpec(selectedId) {
       const spec = engineCatalog.find((item) => item.id === selectedId);
       if (!spec) return;
-      const modelHint = liveActiveModel && selectedId === liveActiveProvider ? `当前运行模型：${liveActiveModel} · ` : '';
-      engSpecLine.textContent = `${modelHint}${spec.vramHint} · ${spec.latencyHint} — ${spec.summary}`;
-      if (spec.repo && /^https:\/\//.test(spec.repo)) {
-        engLink.href = spec.repo;
-        engLink.textContent = `上游项目（${spec.license}）→`;
-        engLink.style.display = '';
-      } else {
-        engLink.style.display = 'none';
-      }
+      const modelHint = liveActiveModel && selectedId === liveActiveProvider ? `${liveActiveModel} · ` : '';
+      engSpecLine.textContent = `${modelHint}${spec.vramHint} · ${spec.latencyHint}`;
+      engSpecLine.setAttribute('data-tars-tip', String(spec.summary || ''));
     }
 
     engSelect.addEventListener('change', () => {
@@ -921,7 +909,7 @@ export default {
     engMetaRow.style.justifyContent = 'space-between';
     engMetaRow.style.gap = '10px';
     engMetaRow.style.flexWrap = 'wrap';
-    engMetaRow.append(engLink, engStatusLine);
+    engMetaRow.append(engStatusLine);
     engineBlock.body.append(engRowTop, engRowBot, engSpecLine, engMetaRow);
     root.appendChild(engineBlock.block);
 
@@ -949,7 +937,7 @@ export default {
 
     /* --- ① 合成面板 ------------------------------------------------ */
 
-    const synthBlock = makeBlock(ui, '语音合成', { sub: '多后端复用 refs.json 音色档案' });
+    const synthBlock = makeBlock(ui, '语音合成');
 
     st.textInput = ui.el('textarea');
     st.textInput.rows = 5;
@@ -964,20 +952,20 @@ export default {
     const vDefault = ui.el('option', null, '默认音色');
     vDefault.value = '';
     st.voiceSelect.appendChild(vDefault);
-    skin(st.voiceSelect, { height: '26px' });
+    skin(st.voiceSelect, { height: '28px' });
 
     st.emotionSelect = ui.el('select', 'tts-emotion-select');
     const eNone = ui.el('option', null, '不指定情绪');
     eNone.value = '';
     st.emotionSelect.appendChild(eNone);
-    skin(st.emotionSelect, { height: '26px' });
+    skin(st.emotionSelect, { height: '28px' });
     st.emotionSelect.addEventListener('change', () => onEmotionChange(st));
 
     st.instructionInput = ui.el('input', 'tts-instruction-input');
     st.instructionInput.type = 'text';
     st.instructionInput.maxLength = 40;
     st.instructionInput.placeholder = '可选：覆盖默认语气（≤40字）';
-    skin(st.instructionInput, { height: '26px', minWidth: '220px', fontSize: '12px', padding: '0 8px' });
+    skin(st.instructionInput, { height: '28px', minWidth: '240px', fontSize: '12px', padding: '0 8px' });
 
     /* 语速：五档滑动条，吸附到最近档位；当前值在右侧小字回显。 */
     st.speedInput = ui.el('input', 'tts-speed-range');
@@ -987,7 +975,6 @@ export default {
     st.speedInput.step = '0.1';
     st.speedInput.value = '1.0';
     st.speedInput.classList.add('tts-plugin-range');
-    st.speedInput.style.accentColor = LED;
     st.speedInput.addEventListener('input', () => {
       const snapped = snapSpeed(st.speedInput.value);
       st.speedInput.value = String(snapped);
@@ -1000,24 +987,21 @@ export default {
     st.speedValue.style.color = HI;
     st.speedValue.style.textShadow = '0 0 5px rgba(var(--led-rgb), .32), 0 0 14px rgba(var(--led-rgb), .10)';
 
-    const speedCaption = ui.el('div', null, '0.8 慢 · 1.0 正常 · 1.2 快');
-    speedCaption.style.fontSize = '11px';
-    speedCaption.style.lineHeight = '14px';
-    speedCaption.style.color = DIM;
-    speedCaption.style.fontFamily = MONO;
+    const speedCaption = ui.el('span', 'tars-tip-dot', '?');
+    speedCaption.tabIndex = 0;
+    speedCaption.setAttribute('data-tars-tip', '语速五档：0.8 慢 · 1.0 正常 · 1.2 快');
 
     const speedWrap = ui.el('div');
     speedWrap.style.display = 'flex';
-    speedWrap.style.flexDirection = 'column';
-    speedWrap.style.gap = '4px';
+    speedWrap.style.alignItems = 'center';
     const speedRow = ui.el('div');
     speedRow.style.display = 'flex';
     speedRow.style.alignItems = 'center';
     speedRow.style.gap = '8px';
     speedRow.appendChild(st.speedInput);
     speedRow.appendChild(st.speedValue);
+    speedRow.appendChild(speedCaption);
     speedWrap.appendChild(speedRow);
-    speedWrap.appendChild(speedCaption);
 
     st.synthBtn = pseudoButton(ui, '合成', 'opt-btn is-primary', () => runSynth(ctx, st));
     st.synthBtn.setAttribute('aria-disabled', 'false');

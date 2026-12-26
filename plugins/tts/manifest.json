@@ -13,8 +13,13 @@
     "name": "Breeze TTS 2",
     "repo": "https://github.com/breezeblue-ai/breeze-tts",
     "license": "Apache-2.0",
-    "notice": "独立 Python venv 与模型权重托管于本地 9881 引擎；升级前请先备份模型与参考音。"
+    "notice": "独立 Python venv 与模型权重托管于本地引擎；升级前请先备份模型与参考音。"
   },
+  "references": [
+    { "name": "andimarafioti / faster-qwen3-tts", "category": "TTS", "license": "Apache-2.0", "repo": "https://github.com/andimarafioti/faster-qwen3-tts", "note": "Qwen3-TTS 1.7B/0.6B · CUDA Graphs + SDPA 首选主引擎（:9888）" },
+    { "name": "breezeblue-ai / breeze-tts", "category": "TTS", "license": "Apache-2.0", "repo": "https://github.com/breezeblue-ai/breeze-tts", "note": "Breeze TTS 2 独立托管引擎（:9881）" },
+    { "name": "RVC-Boss / GPT-SoVITS", "category": "TTS", "license": "MIT", "repo": "https://github.com/RVC-Boss/GPT-SoVITS", "note": "GPT-SoVITS v2Pro 微调权重兼容引擎（:9880）" }
+  ],
   "updatePolicy": "external_managed",
   "deps": [],
   "featureIds": [],

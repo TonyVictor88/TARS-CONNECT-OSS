@@ -595,14 +595,17 @@ function renderScope(ui, box, scope) {
     box.appendChild(row);
   });
 
-  const notes = [
-    '范围随已启用功能 / 插件清单自动扩展：往 vivian/plugins 放新插件目录即自动纳入，不需要改备份配置。',
-    '依赖目录 node_modules 与根级运行日志 logs 由「全量备份」统一剔除并标注来源；人格备份只收人格白名单内的文件。',
-  ];
+  const noteTipText = [
+    '范围随已启用功能 / 插件清单自动扩展，放新插件目录即自动纳入。',
+    'node_modules 与根级运行日志 logs 由全量备份剔除并标注来源；人格备份只收白名单内文件。',
+  ].join('\n');
   if (view.depsFiles > 0) {
-    notes.push('注意：当前人格范围里仍有 ' + view.depsFiles + ' 个依赖文件（' + humanSize(view.depsBytes) + '），会计入人格档体积。');
+    const warnEl = ui.el('div', 'archive-scope-note', '当前人格范围含 ' + view.depsFiles + ' 个依赖文件（' + humanSize(view.depsBytes) + '）');
+    warnEl.setAttribute('data-tars-tip', noteTipText);
+    box.appendChild(warnEl);
+  } else {
+    head.setAttribute('data-tars-tip', noteTipText);
   }
-  box.appendChild(ui.el('div', 'archive-scope-note', notes.join(' ')));
 }
 
 function buildScopeSection(ui, box, state, scope) {
@@ -614,12 +617,14 @@ function buildScopeSection(ui, box, state, scope) {
 }
 
 function buildActionSection(ui, box, state, ctx, onToggleFeature) {
-  const intro = ui.el('div', 'action-hint',
-    '手动备份是本地快照，写入 archives/；与下方「持续自动备份」是两件事。写动作每次现签一次性 token，' +
-    '同一时刻只允许一个在飞；校验 / 删除 / 导出可多选逐条执行，恢复一次只针对 1 条；执行前先在确认条上核对目标。');
-  box.appendChild(intro);
-
-  box.appendChild(ui.el('div', 'action-hint', '人格备份（轻量）：打包维持 VIVIAN 人格必需的几件（人格设定 / 记忆 / 情绪 / 工具组 / 状态 / 引用 / 插件），范围随已启用插件清单自动扩展；全量备份：整份 vivian 瘦身归档，node_modules、运行日志与可下载二进制不复制，在清单中标注来源。'));
+  const introRow = ui.el('div', 'action-hint');
+  introRow.style.cssText = 'display:inline-flex;align-items:center;gap:4px;';
+  introRow.appendChild(ui.el('span', null, '手动快照写入 archives/'));
+  const introTip = ui.el('span', 'tars-tip-dot', '?');
+  introTip.tabIndex = 0;
+  introTip.setAttribute('data-tars-tip', '手动备份写入 archives/（独立于持续自动备份）。\n· 人格备份（轻量）：人格设定 / 记忆 / 情绪 / 工具组 / 状态 / 引用 / 插件。\n· 全量备份：整份瘦身归档（剔除 node_modules / 运行日志 / 大型二进制）。\n每次写动作现签一次性 token，执行前先在确认条核对目标。');
+  introRow.appendChild(introTip);
+  box.appendChild(introRow);
 
   /* 自动纳入范围清单：直接读 /api/archive 的 discoveredScopes，旧响应缺省时退成一行说明。 */
   buildScopeSection(ui, box, state, state.scope);

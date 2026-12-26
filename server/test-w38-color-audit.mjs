@@ -653,6 +653,49 @@ function addFileViolations(list, file, text, matches, note) {
     violations.length === 0 ? 'lp-num=0，tars-input 已接入' : '');
 }
 
+{
+  // 全局表单小控件与定制下拉框美术同步门禁（淘汰浏览器默认白底弹层与亮蓝控件）
+  const violations = [];
+  const cssFile = path.join(ROOT, 'ui/styles.css');
+  const selFile = path.join(ROOT, 'ui/tars-select.js');
+  const appFile = path.join(ROOT, 'ui/app.js');
+  const cfgFile = path.join(ROOT, 'server/config.ts');
+  const idxFile = path.join(ROOT, 'server/index.ts');
+
+  const cssRaw = fs.existsSync(cssFile) ? stripComments(readText(cssFile), '.css') : '';
+  if (!/color-scheme\s*:\s*dark/.test(cssRaw)) {
+    violations.push({ file: rel(cssFile), line: 0, col: 0, note: '缺少全局 color-scheme: dark', snippet: '' });
+  }
+  for (const token of ['.tars-select-trigger', '.tars-select-menu', '.tars-select-opt', "input[type='checkbox']", "input[type='range']"]) {
+    if (!cssRaw.includes(token)) {
+      violations.push({ file: rel(cssFile), line: 0, col: 0, note: `缺少全局控件样式 ${token}`, snippet: '' });
+    }
+  }
+  if (!fs.existsSync(selFile)) {
+    violations.push(missing(selFile));
+  } else {
+    const selRaw = readText(selFile);
+    const selSrc = stripComments(selRaw, '.js');
+    if (/\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(selSrc)) {
+      violations.push({ file: rel(selFile), line: 0, col: 0, note: 'ui/tars-select.js 禁用 HTML 注入 API', snippet: '' });
+    }
+    for (const m of collectHex(selSrc)) {
+      violations.push(item(selFile, selRaw, m.index, `ui/tars-select.js 禁止裸 hex ${m.value}`));
+    }
+  }
+  if (!fs.existsSync(appFile) || !readText(appFile).includes('initGlobalTarsSelects')) {
+    violations.push({ file: rel(appFile), line: 0, col: 0, note: 'ui/app.js 未挂载 initGlobalTarsSelects()', snippet: '' });
+  }
+  if (!fs.existsSync(cfgFile) || !readText(cfgFile).includes("'tars-select.js'")) {
+    violations.push({ file: rel(cfgFile), line: 0, col: 0, note: "STATIC_ALLOWLIST 缺少 'tars-select.js'", snippet: '' });
+  }
+  if (!fs.existsSync(idxFile) || !readText(idxFile).includes("'tars-select.js'")) {
+    violations.push({ file: rel(idxFile), line: 0, col: 0, note: "MIME 映射缺少 'tars-select.js'", snippet: '' });
+  }
+  finish('2.8 全局下拉框与表单小控件美术同步（color-scheme / tars-select / checkbox / range）', violations,
+    violations.length === 0 ? 'ui/tars-select.js + styles.css + app.js + 白名单已闭环' : '');
+}
+
 // ---------- 汇总 ----------
 
 const total = rulePass + ruleFail;

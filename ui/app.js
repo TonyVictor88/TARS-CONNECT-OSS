@@ -18,6 +18,7 @@ import { renderSettingsPanel } from '/plugins/_shared/settings-panel.js';
 import { NAV_GROUP_OF, groupSummary } from '/plugins/_shared/alert-group.js';
 import { applyStyle, applyTuiFontSize } from '/plugins/_shared/style-map.js';
 import { respectReducedMotion, spring, createDriver, attachCursor } from '/motion.js?v=20261117b';
+import { initGlobalTarsSelects } from '/tars-select.js?v=20261226c';
 
 const ENDPOINTS = {
   overview: '/api/overview',
@@ -4029,6 +4030,7 @@ function startPolling() {
 }
 
 async function boot() {
+  initGlobalTarsSelects();
   const parsed0 = resolveHash(hashId());
   if (parsed0.redirected) history.replaceState(null, '', '#' + parsed0.raw);
   state.helpSection = parsed0.section;

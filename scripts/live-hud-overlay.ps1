@@ -368,6 +368,9 @@ $btnInput.Add_Click({
 $btnClose.Add_Click({
   $state.Closing = $true
   Stop-LocalAudio
+  if ($PidFile -and (Test-Path $PidFile)) {
+    try { Remove-Item -Path $PidFile -Force } catch { }
+  }
   $hudWin.Close()
 })
 $btnSend.Add_Click({ Submit-Utterance })

@@ -92,6 +92,20 @@ export function describePluginChromeModel(plugin, serviceRow = null) {
     }
     : null;
 
+  const rawRefs = Array.isArray(p.references) ? p.references : [];
+  const references = [];
+  for (const r of rawRefs) {
+    if (!r || typeof r !== 'object' || !r.name) continue;
+    const repoUrl = safeHttpsUrl(r.repo);
+    references.push({
+      name: String(r.name),
+      category: r.category ? String(r.category) : '',
+      license: r.license ? String(r.license) : '',
+      note: r.note ? String(r.note) : '',
+      repoUrl,
+    });
+  }
+
   const hasManagedService = Boolean(
     serviceRow
     && typeof serviceRow === 'object'
@@ -137,6 +151,7 @@ export function describePluginChromeModel(plugin, serviceRow = null) {
     updatePolicy,
     updatePolicyLabel: UPDATE_POLICY_TEXT[updatePolicy] || UPDATE_POLICY_TEXT.manual,
     upstream,
+    references,
     service,
     hasNativeServiceBar,
     showChromeServiceButtons: Boolean(service && service.route && !hasNativeServiceBar),
@@ -206,20 +221,120 @@ export async function mountPluginChrome(hostEl, options) {
   left.appendChild(polEl);
 
   if (model.upstream) {
-    const upParts = [model.upstream.name];
-    if (model.upstream.version) upParts.push('v' + model.upstream.version);
-    if (model.upstream.license) upParts.push(model.upstream.license);
+    const shortName = String(model.upstream.name || '').replace(/\s*\([^)]*\)\s*$/, '').trim() || model.upstream.name;
+    const tipParts = [model.upstream.name];
+    if (model.upstream.version) tipParts.push('v' + model.upstream.version);
+    if (model.upstream.license) tipParts.push(model.upstream.license);
+    if (model.upstream.notice) tipParts.push(model.upstream.notice);
+    const tipText = tipParts.join(' · ');
     if (model.upstream.repoUrl) {
       const link = document.createElement('a');
       link.className = 'plugin-chrome-link';
       link.href = model.upstream.repoUrl;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
-      link.textContent = '上游：' + upParts.join(' · ') + ' ↗';
+      link.textContent = '上游：' + shortName + ' ↗';
+      link.setAttribute('data-tars-tip', tipText);
       left.appendChild(link);
     } else {
-      left.appendChild(el('span', 'plugin-chrome-pill', '上游：' + upParts.join(' · ')));
+      const pill = el('span', 'plugin-chrome-pill', '上游：' + shortName);
+      pill.setAttribute('data-tars-tip', tipText);
+      left.appendChild(pill);
     }
+  }
+
+  let refPop = null;
+  let refCleanup = null;
+  if (model.references && model.references.length > 0) {
+    const refBtn = el('button', 'plugin-chrome-ref-btn', '参考仓库（' + String(model.references.length) + '）▾');
+    refBtn.type = 'button';
+    refBtn.setAttribute('aria-haspopup', 'true');
+    refBtn.setAttribute('aria-expanded', 'false');
+
+    const closeRefPop = () => {
+      if (refPop && refPop.parentNode) refPop.parentNode.removeChild(refPop);
+      refPop = null;
+      refBtn.setAttribute('aria-expanded', 'false');
+      if (refCleanup) { refCleanup(); refCleanup = null; }
+    };
+
+    refBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (refPop) { closeRefPop(); return; }
+      const pop = el('div', 'plugin-chrome-ref-pop');
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', '上游生态与参考仓库');
+
+      const popHead = el('div', 'plugin-chrome-ref-head');
+      popHead.appendChild(el('span', 'plugin-chrome-ref-title', '上游生态与参考仓库（' + String(model.references.length) + '）'));
+      const popClose = el('button', 'tool-btn', '关闭');
+      popClose.type = 'button';
+      popClose.addEventListener('click', closeRefPop);
+      popHead.appendChild(popClose);
+      pop.appendChild(popHead);
+
+      const list = el('div', 'plugin-chrome-ref-list');
+      for (const item of model.references) {
+        const row = el('div', 'plugin-chrome-ref-item');
+        const top = el('div', 'plugin-chrome-ref-top');
+        if (item.repoUrl) {
+          const a = document.createElement('a');
+          a.className = 'plugin-chrome-ref-name';
+          a.href = item.repoUrl;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = item.name + ' ↗';
+          top.appendChild(a);
+        } else {
+          top.appendChild(el('span', 'plugin-chrome-ref-name', item.name));
+        }
+        const meta = el('span', 'plugin-chrome-ref-meta');
+        if (item.category) meta.appendChild(el('span', 'plugin-chrome-pill', item.category));
+        if (item.license) meta.appendChild(el('span', 'plugin-chrome-pill', item.license));
+        top.appendChild(meta);
+        row.appendChild(top);
+        if (item.note) row.appendChild(el('div', 'plugin-chrome-ref-note', item.note));
+        list.appendChild(row);
+      }
+      pop.appendChild(list);
+
+      pop.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+      document.body.appendChild(pop);
+      refPop = pop;
+      refBtn.setAttribute('aria-expanded', 'true');
+
+      const rect = refBtn.getBoundingClientRect();
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 720;
+      const popW = Math.min(540, vw - 16);
+      pop.style.width = String(popW) + 'px';
+      const maxH = Math.max(160, Math.min(420, vh - rect.bottom - 18));
+      pop.style.maxHeight = String(Math.floor(maxH)) + 'px';
+      let leftPos = Math.round(rect.left);
+      if (leftPos + popW > vw - 8) leftPos = Math.max(8, vw - 8 - popW);
+      if (leftPos < 8) leftPos = 8;
+      pop.style.left = String(leftPos) + 'px';
+      pop.style.top = String(Math.round(rect.bottom + 4)) + 'px';
+
+      const onOutside = (e) => {
+        if (refPop && refPop.contains(e.target)) return;
+        if (refBtn.contains(e.target)) return;
+        closeRefPop();
+      };
+      const onKey = (e) => { if (e.key === 'Escape') closeRefPop(); };
+      const onResize = () => closeRefPop();
+      document.addEventListener('pointerdown', onOutside, true);
+      document.addEventListener('keydown', onKey);
+      window.addEventListener('resize', onResize);
+      refCleanup = () => {
+        document.removeEventListener('pointerdown', onOutside, true);
+        document.removeEventListener('keydown', onKey);
+        window.removeEventListener('resize', onResize);
+      };
+    });
+
+    left.appendChild(refBtn);
   }
 
   const right = el('div', 'plugin-chrome-actions');

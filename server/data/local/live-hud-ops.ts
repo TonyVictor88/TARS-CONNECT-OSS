@@ -179,6 +179,7 @@ export async function startLiveHudOverlay(opts: {
   opacity?: number;
   clickThrough?: boolean;
   voice?: string;
+  onExit?: (pid: number) => void;
 }): Promise<LiveHudOverlayOpResult> {
   if (process.platform !== 'win32') {
     return { ok: false, action: 'open', running: false, pid: null, error: 'windows_only' };
@@ -239,6 +240,14 @@ export async function startLiveHudOverlay(opts: {
       stdio: 'ignore',
     });
     const childPid = typeof child.pid === 'number' && child.pid > 0 ? child.pid : null;
+    if (childPid) {
+      child.once('exit', () => {
+        if (readPidFile(pidFile) === childPid) removePidFileQuiet(pidFile);
+        if (typeof opts.onExit === 'function') {
+          try { opts.onExit(childPid); } catch { /* isolate exit callback */ }
+        }
+      });
+    }
     child.unref();
 
     if (!childPid) {
