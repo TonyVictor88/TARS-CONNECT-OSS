@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: GitHub Discussions（问答 / 角色卡与插件 Showcase）
+    url: https://github.com/TonyVictor88/TARS-CONNECT-OSS/discussions
+    about: 部署咨询、新插件想法交流与角色卡分享优先发在讨论区
+  - name: AI 助手全自动部署指引（AGENT-SETUP.md）
+    url: https://github.com/TonyVictor88/TARS-CONNECT-OSS/blob/main/AGENT-SETUP.md
+    about: 遇到安装或配置问题，可直接把此文档交给你的 AI 编程助手自动排障

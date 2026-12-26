@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 280" width="1280" height="280" role="img" aria-label="TARS-CONNECT-OSS Dark OLED Instrument Banner">
+  <defs>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#121B21" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <!-- Pure OLED dark canvas -->
+  <rect width="1280" height="280" fill="#07090A"/>
+  <rect width="1280" height="280" fill="url(#grid)" opacity="0.65"/>
+  <!-- Outer precision instrument hairline -->
+  <rect x="16" y="16" width="1248" height="248" fill="none" stroke="#22313B" stroke-width="1"/>
+  <!-- Corner calibration ticks -->
+  <path d="M 16 36 L 16 16 L 36 16 M 1244 16 L 1264 16 L 1264 36 M 16 244 L 16 264 L 36 264 M 1244 264 L 1264 264 L 1264 244" fill="none" stroke="#6CBBD8" stroke-width="2"/>
+
+  <!-- Left glowing 3px vertical accent bar -->
+  <rect x="52" y="54" width="4" height="172" fill="#6CBBD8"/>
+
+  <!-- Top telemetry micro-label -->
+  <rect x="74" y="56" width="8" height="8" fill="#3DDC97"/>
+  <text x="92" y="64" fill="#9BB2BE" font-family="ui-monospace, Consolas, Menlo, monospace" font-size="13" letter-spacing="2.2">LOCAL-FIRST AI COMPANION &amp; DYNAMIC PLUGIN CONSOLE  //  NODE 24 ZERO-BUILD</text>
+
+  <!-- Main Wordmark -->
+  <text x="72" y="130" fill="#EEF3F5" font-family="Segoe UI, Microsoft YaHei, system-ui, sans-serif" font-size="54" font-weight="700" letter-spacing="3.5">TARS-CONNECT</text>
+  <rect x="518" y="96" width="64" height="28" fill="none" stroke="#6CBBD8" stroke-width="1.5"/>
+  <text x="550" y="115" text-anchor="middle" fill="#6CBBD8" font-family="ui-monospace, Consolas, Menlo, monospace" font-size="14" letter-spacing="1.5">OSS</text>
+
+  <!-- Tagline -->
+  <text x="74" y="168" fill="#C4D0D6" font-family="Segoe UI, Microsoft YaHei, system-ui, sans-serif" font-size="19" letter-spacing="0.6">把你的 AI 伙伴接进桌面与聊天频道 · 换脑不失忆 · 600ms 一键急停 · 全动态插件总线</text>
+
+  <!-- Bottom capability pills (0-1px industrial sharp corners) -->
+  <g font-family="ui-monospace, Consolas, Menlo, monospace" font-size="12.5">
+    <rect x="74" y="194" width="150" height="28" fill="#0B1115" stroke="#28404D" stroke-width="1"/>
+    <rect x="74" y="194" width="3" height="28" fill="#3DDC97"/>
+    <text x="90" y="213" fill="#A9EBD0">.tars-save 记忆总线</text>
+
+    <rect x="236" y="194" width="154" height="28" fill="#0B1115" stroke="#28404D" stroke-width="1"/>
+    <rect x="236" y="194" width="3" height="28" fill="#6CBBD8"/>
+    <text x="252" y="213" fill="#9AD6EC">BrainRegistry 多脑切换</text>
+
+    <rect x="402" y="194" width="154" height="28" fill="#0B1115" stroke="#28404D" stroke-width="1"/>
+    <rect x="402" y="194" width="3" height="28" fill="#F5B041"/>
+    <text x="418" y="213" fill="#F4D392">统一动作闸 + 600ms 急停</text>
+
+    <rect x="568" y="194" width="144" height="28" fill="#0B1115" stroke="#28404D" stroke-width="1"/>
+    <rect x="568" y="194" width="3" height="28" fill="#6CBBD8"/>
+    <text x="584" y="213" fill="#C4D0D6">裸跑仅需 Node 24</text>
+  </g>
+
+  <!-- Right side crisp dynamic topology schematic -->
+  <g transform="translate(768, 56)" font-family="ui-monospace, Consolas, Menlo, monospace">
+    <!-- Wires -->
+    <path d="M 106 84 L 154 84" fill="none" stroke="#6CBBD8" stroke-width="1.5"/>
+    <path d="M 278 72 L 314 72 L 314 34 L 348 34" fill="none" stroke="#6CBBD8" stroke-width="1.5"/>
+    <path d="M 278 84 L 348 84" fill="none" stroke="#3DDC97" stroke-width="1.5"/>
+    <path d="M 278 96 L 314 96 L 314 134 L 348 134" fill="none" stroke="#F5B041" stroke-width="1.5" stroke-dasharray="5 4"/>
+
+    <!-- Node 01: Adapters -->
+    <rect x="0" y="54" width="106" height="60" fill="#0B1014" stroke="#2C424F" stroke-width="1"/>
+    <rect x="92" y="62" width="6" height="6" fill="#3DDC97"/>
+    <text x="10" y="70" fill="#6E828C" font-size="10">01 INGRESS</text>
+    <text x="10" y="90" fill="#E6F3F8" font-size="12.5">Web / QQ</text>
+    <text x="10" y="105" fill="#7C919B" font-size="10">Adapters</text>
+
+    <!-- Node 02: Entity Hub -->
+    <rect x="154" y="48" width="124" height="72" fill="#0B1116" stroke="#6CBBD8" stroke-width="1.5"/>
+    <rect x="262" y="57" width="7" height="7" fill="#6CBBD8"/>
+    <text x="166" y="66" fill="#6CBBD8" font-size="10">02 CORE HUB</text>
+    <text x="166" y="88" fill="#EEF3F5" font-size="13.5">Entity Hub</text>
+    <text x="166" y="106" fill="#9BB2BE" font-size="10">Save · Gate · Bus</text>
+
+    <!-- Node 03: Brain -->
+    <rect x="348" y="10" width="114" height="46" fill="#0B1014" stroke="#2C424F" stroke-width="1"/>
+    <rect x="448" y="18" width="6" height="6" fill="#3DDC97"/>
+    <text x="358" y="27" fill="#6E828C" font-size="9.5">03 BRAIN</text>
+    <text x="358" y="45" fill="#E6F3F8" font-size="12">Local / Cloud</text>
+
+    <!-- Node 04: Memory -->
+    <rect x="348" y="61" width="114" height="46" fill="#0B1014" stroke="#2C424F" stroke-width="1"/>
+    <rect x="448" y="69" width="6" height="6" fill="#3DDC97"/>
+    <text x="358" y="78" fill="#6E828C" font-size="9.5">04 MEMORY</text>
+    <text x="358" y="96" fill="#E6F3F8" font-size="12">4-Layer Save</text>
+
+    <!-- Node 05: Actuators -->
+    <rect x="348" y="112" width="114" height="46" fill="#0B1014" stroke="#4D3D24" stroke-width="1"/>
+    <rect x="448" y="120" width="6" height="6" fill="#F5B041"/>
+    <text x="358" y="129" fill="#B5935A" font-size="9.5">05 ACTUATOR</text>
+    <text x="358" y="147" fill="#F2C97D" font-size="12">TTS · See · UI</text>
+  </g>
+</svg>
