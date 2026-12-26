@@ -106,6 +106,28 @@ const CTRL_CSS = `
   line-height: 1.35;
 }
 .chat-ctrl-panel .chat-ctrl-btn.is-fill { border-style: dashed; }
+.chat-composer {
+  border-top: 1px solid rgba(var(--led-rgb), .28);
+  background: var(--surface, var(--bg));
+}
+.chat-composer .chat-composer-input {
+  background: var(--bg);
+  border: 1px solid rgba(var(--led-rgb), .46);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px rgba(var(--led-rgb), .10);
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.chat-composer .chat-composer-input:hover {
+  border-color: rgba(var(--led-rgb), .75);
+}
+.chat-composer .chat-composer-input:focus {
+  border-color: var(--led);
+  box-shadow: inset 0 0 0 1px var(--led), 0 0 12px rgba(var(--led-rgb), .26);
+}
+.chat-composer .chat-composer-input::placeholder {
+  color: var(--text-dim);
+  opacity: .92;
+}
 @media (max-width: 680px) {
   .chat-ctrl-panel .chat-ctrl-key { flex: 1 1 100%; width: 100%; }
   .chat-ctrl-panel .chat-ctrl-value { flex: 1 1 100%; }
@@ -836,11 +858,11 @@ export default {
       }
     });
 
-    const prompt = ui.el('div', 'tlx-prompt');
+    const prompt = ui.el('div', 'tlx-prompt chat-composer');
     prompt.style.alignItems = 'center';
     prompt.style.gap = '8px';
     prompt.style.flexWrap = 'wrap';
-    prompt.style.padding = '10px calc(10px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px))';
+    prompt.style.padding = '12px calc(12px + env(safe-area-inset-right, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px))';
 
     const attachBtn = pseudoButton(ui, '[+ 文件/图片]', 'opt-btn is-ghost', () => {
       fileInput.click();
@@ -857,14 +879,14 @@ export default {
     };
     touch(attachBtn);
     const glyph = ui.el('span', 'tlx-prompt-glyph', '>');
-    const input = ui.el('textarea', 'tlx-filter');
+    const input = ui.el('textarea', 'tlx-filter chat-composer-input');
     input.rows = 2;
     input.style.resize = 'vertical';
     input.style.minHeight = '58px';
     input.style.maxHeight = '148px';
     input.style.boxSizing = 'border-box';
     input.style.lineHeight = '1.45';
-    input.style.padding = '8px 10px';
+    input.style.padding = '9px 12px';
     input.placeholder = '输入消息（Enter 发送 · Shift+Enter 换行 · 支持拖拽/粘贴文件，或输入 /help /compact /model local）';
     input.autocomplete = 'off';
     input.addEventListener('keydown', (event) => {
