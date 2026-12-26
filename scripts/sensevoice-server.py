@@ -288,6 +288,8 @@ class AudioCaptureWorker:
         self.device_id: Optional[str] = None
         self.auto_barge_in = not is_loopback
         self.vad_threshold = 0.50
+        self.speaker_playing = False
+        self.echo_ducking = True
         self.last_error: Optional[str] = None
         self.utterances = 0
 
@@ -369,7 +371,10 @@ class AudioCaptureWorker:
                 mono16 = _resample_to_16k(arr, sr)
 
                 vad.accept_waveform(mono16.tolist())
-                if self.auto_barge_in and vad.is_speech_detected() and not speech_active:
+                rms = float(np.sqrt(np.mean(mono16 * mono16))) if mono16.size > 0 else 0.0
+                # Soft echo ducking: while TTS is playing through external speakers, require louder near-field speech
+                duck_blocked = (not self.is_loopback) and self.echo_ducking and self.speaker_playing and rms < 0.065
+                if self.auto_barge_in and vad.is_speech_detected() and not speech_active and not duck_blocked:
                     speech_active = True
                     now = time.time()
                     if now - last_barge_ts > 0.85:
@@ -386,6 +391,9 @@ class AudioCaptureWorker:
                     seg = np.asarray(vad.front.samples, dtype=np.float32)
                     vad.pop()
                     if seg.size < int(TARGET_SR * 0.25):
+                        continue
+                    seg_rms = float(np.sqrt(np.mean(seg * seg)))
+                    if (not self.is_loopback) and self.echo_ducking and self.speaker_playing and seg_rms < 0.065:
                         continue
                     with self.rec_lock:
                         s = self.recognizer.create_stream()
@@ -441,6 +449,8 @@ def create_app(
         "loopbackListening": False,
         "autoBargeIn": True,
         "vadThreshold": 0.50,
+        "speaking": False,
+        "echoDucking": True,
     }
 
     @app.get("/health")
@@ -510,6 +520,16 @@ def create_app(
             if val != state["autoBargeIn"]:
                 state["autoBargeIn"] = val
                 mic_worker.auto_barge_in = val
+
+        if "speaking" in body:
+            s_val = bool(body["speaking"])
+            state["speaking"] = s_val
+            mic_worker.speaker_playing = s_val
+
+        if "echoDucking" in body:
+            e_val = bool(body["echoDucking"])
+            state["echoDucking"] = e_val
+            mic_worker.echo_ducking = e_val
 
         if "vadThreshold" in body:
             try:

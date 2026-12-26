@@ -40,6 +40,7 @@ import {
   startLiveHudOverlay,
   stopLiveHudOverlay,
 } from '../../server/data/local/live-hud-ops.ts';
+import { getForegroundUiaTree } from '../../server/data/local/uia-ops.ts';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
@@ -1675,6 +1676,40 @@ export default {
       });
     }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
 
+    ctx.addRoute('GET', '/api/see/uia', async (req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const maxNodes = Number(url.searchParams.get('max') || 40);
+      const data = await getForegroundUiaTree(maxNodes);
+      ctx.json(res, data.ok ? 200 : 503, data);
+    }, { readOnly: true, timeoutMs: 8000 });
+
+    ctx.addRoute('POST', '/api/see/hud/speaking', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-speaking', 'speaking', 'hud-audio-devices'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const speaking = Boolean(body?.speaking);
+          const cfg = hudBus.getConfig();
+          let synced = false;
+          if (cfg.asrBackend === 'sherpa-onnx-sensevoice' && cfg.asrEndpoint) {
+            try {
+              const r = await fetch(`${cfg.asrEndpoint}/control`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ speaking, echoDucking: cfg.echoDucking !== false }),
+              });
+              synced = r.ok;
+            } catch {
+              synced = false;
+            }
+          }
+          ctx.json(res, 200, { ok: true, speaking, synced });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 4000, delegateTokenGate: true });
+
     ctx.addRoute('POST', '/api/see/hud/utterance', async (req, res) => {
       await handleWrite(req, res, {
         pluginId: 'see',
@@ -1691,94 +1726,182 @@ export default {
             return ctx.json(res, 200, { ok: true, userSubtitle, assistantReply: null, speechChunks: [] });
           }
           const selfOrigin = resolveHudSelfOrigin(req);
+          const cfg = hudBus.getConfig();
           const genBefore = hudBus.getSnapshot().generation;
           let replyText = '';
           let brainError: string | null = null;
-          const fetchChatMessages = async (): Promise<Array<{ id?: string; role?: string; text?: string; at?: number | string }>> => {
-            const ctl = new AbortController();
-            const timer = setTimeout(() => ctl.abort(), 3000);
+          let brainLane: 'local-fast' | 'bridge' = 'bridge';
+          const brainStartedAt = Date.now();
+
+          // P1-A: Optionally attach fresh live screen watch summary/OCR context for multimodal voice queries
+          let screenContext = '';
+          if (cfg.attachWatchContext !== false) {
             try {
-              const r = await fetch(`${selfOrigin}/api/chat/state?key=console:owner`, { method: 'GET', signal: ctl.signal });
-              if (!r.ok) return [];
-              const j = (await r.json().catch(() => ({}))) as { messages?: Array<{ id?: string; role?: string; text?: string; at?: number | string }> };
-              return Array.isArray(j.messages) ? j.messages : [];
+              const w = (await seeWatch()) as { running?: boolean; lastCaption?: string; events?: Array<{ text?: string; summary?: string }> } | null;
+              if (w && w.running) {
+                const evs = Array.isArray(w.events) ? w.events.slice(-2) : [];
+                const lines = evs.map((e) => String(e?.summary || e?.text || '').trim()).filter(Boolean);
+                if (w.lastCaption) lines.push(String(w.lastCaption).trim());
+                if (lines.length > 0) screenContext = lines.join(' / ').slice(0, 260);
+              }
             } catch {
-              return [];
+              screenContext = '';
+            }
+          }
+
+          // P0: Try ultra-fast local loopback OpenAI-compatible lane (:8080 NO-THINK -> :8085 NO-THINK) first (~150-550ms)
+          const fastCandidates: Array<{ base: string; model: string }> = [];
+          if (cfg.fastBrainEndpoint) {
+            fastCandidates.push({
+              base: cfg.fastBrainEndpoint.replace(/\/+$/, ''),
+              model: cfg.fastBrainModel || 'LMC CHAT NO-THINK',
+            });
+          }
+          if (!fastCandidates.some((c) => c.base.includes(':8085'))) {
+            fastCandidates.push({ base: 'http://127.0.0.1:8085/v1', model: 'gemma-4-e4b-q4_k_m' });
+          }
+          const recentSubs = hudBus.getSnapshot().subtitles
+            .filter((s) => s.id !== userSubtitle?.id && (s.role === 'user' || s.role === 'assistant'))
+            .slice(-8);
+          const sysParts = [
+            '你是陪伴在用户桌面旁的 AI 伙伴。用自然简短的中文口语直接回应，通常 1 到 2 句话，不要使用 Markdown、星号或多余解释。',
+          ];
+          if (screenContext) {
+            sysParts.push(`用户此刻屏幕/陪看画面参考：${screenContext}`);
+          }
+          const fastMessages = [
+            { role: 'system', content: sysParts.join('\n') },
+            ...recentSubs.map((s) => ({
+              role: s.role === 'assistant' ? 'assistant' : 'user',
+              content: s.text,
+            })),
+            { role: 'user', content: text },
+          ];
+          for (const cand of fastCandidates) {
+            if (replyText || hudBus.getSnapshot().generation !== genBefore) break;
+            const ctl = new AbortController();
+            const timer = setTimeout(() => ctl.abort(), 8000);
+            try {
+              const r = await fetch(`${cand.base}/chat/completions`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  model: cand.model,
+                  messages: fastMessages,
+                  max_tokens: 96,
+                  temperature: 0.7,
+                  chat_template_kwargs: { enable_thinking: false },
+                }),
+                signal: ctl.signal,
+              });
+              if (r.ok) {
+                const j = (await r.json().catch(() => ({}))) as {
+                  choices?: Array<{ message?: { content?: string } }>;
+                };
+                const content = String(j?.choices?.[0]?.message?.content || '').trim();
+                if (content) {
+                  replyText = content;
+                  brainLane = 'local-fast';
+                  break;
+                }
+              }
+            } catch {
+              /* fall through to next fast candidate or bridge */
             } finally {
               clearTimeout(timer);
             }
-          };
-          const beforeMsgs = await fetchChatMessages();
-          const beforeIds = new Set(
-            beforeMsgs
-              .filter((m) => m && m.role === 'assistant')
-              .map((m) => String(m.id || m.at || '')),
-          );
-          const beforeCount = beforeMsgs.length;
-          try {
-            const tokResp = await fetch(`${selfOrigin}/api/tokens`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ pluginId: 'chat', family: 'chat', action: 'chat-reset' }),
-            });
-            const tokData = (await tokResp.json().catch(() => ({}))) as { token?: string; error?: string };
-            if (!tokResp.ok || !tokData.token) {
-              brainError = String(tokData.error || `token_mint_http_${tokResp.status}`);
-            } else {
-              const chatResp = await fetch(`${selfOrigin}/api/chat/send`, {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-Tars-Token': tokData.token,
-                },
-                body: JSON.stringify({ text, source: 'see-hud' }),
-              });
-              const chatJson = (await chatResp.json().catch(() => ({}))) as {
-                ok?: boolean; reply?: string; text?: string; queued?: boolean; assistant?: { text?: string }; error?: string;
-              };
-              if (chatResp.ok && chatJson.ok !== false) {
-                replyText = String(chatJson.reply || chatJson.assistant?.text || chatJson.text || '').trim();
-                if (!replyText && chatJson.queued === true) {
-                  const deadline = Date.now() + 45_000;
-                  while (Date.now() < deadline) {
-                    if (hudBus.getSnapshot().generation !== genBefore) break;
-                    await new Promise((r) => setTimeout(r, 150));
-                    const nowMsgs = await fetchChatMessages();
-                    for (let i = nowMsgs.length - 1; i >= 0; i--) {
-                      const m = nowMsgs[i];
-                      if (!m || m.role !== 'assistant') continue;
-                      const key = String(m.id || m.at || '');
-                      const isNew = (key && !beforeIds.has(key)) || i >= beforeCount;
-                      if (isNew && typeof m.text === 'string' && m.text.trim()) {
-                        replyText = m.text.trim();
-                        break;
-                      }
-                    }
-                    if (replyText) break;
-                  }
-                }
-              } else {
-                brainError = String(chatJson.error || `chat_http_${chatResp.status}`);
-              }
-            }
-          } catch (err) {
-            brainError = String((err as Error)?.message || 'chat_unreachable');
           }
+
+          if (!replyText && hudBus.getSnapshot().generation === genBefore) {
+            const fetchChatMessages = async (): Promise<Array<{ id?: string; role?: string; text?: string; at?: number | string }>> => {
+              const ctl = new AbortController();
+              const timer = setTimeout(() => ctl.abort(), 3000);
+              try {
+                const r = await fetch(`${selfOrigin}/api/chat/state?key=console:owner`, { method: 'GET', signal: ctl.signal });
+                if (!r.ok) return [];
+                const j = (await r.json().catch(() => ({}))) as { messages?: Array<{ id?: string; role?: string; text?: string; at?: number | string }> };
+                return Array.isArray(j.messages) ? j.messages : [];
+              } catch {
+                return [];
+              } finally {
+                clearTimeout(timer);
+              }
+            };
+            const beforeMsgs = await fetchChatMessages();
+            const beforeIds = new Set(
+              beforeMsgs
+                .filter((m) => m && m.role === 'assistant')
+                .map((m) => String(m.id || m.at || '')),
+            );
+            const beforeCount = beforeMsgs.length;
+            try {
+              const tokResp = await fetch(`${selfOrigin}/api/tokens`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pluginId: 'chat', family: 'chat', action: 'chat-reset' }),
+              });
+              const tokData = (await tokResp.json().catch(() => ({}))) as { token?: string; error?: string };
+              if (!tokResp.ok || !tokData.token) {
+                brainError = String(tokData.error || `token_mint_http_${tokResp.status}`);
+              } else {
+                const chatResp = await fetch(`${selfOrigin}/api/chat/send`, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'X-Tars-Token': tokData.token,
+                  },
+                  body: JSON.stringify({ text, source: 'see-hud' }),
+                });
+                const chatJson = (await chatResp.json().catch(() => ({}))) as {
+                  ok?: boolean; reply?: string; text?: string; queued?: boolean; assistant?: { text?: string }; error?: string;
+                };
+                if (chatResp.ok && chatJson.ok !== false) {
+                  replyText = String(chatJson.reply || chatJson.assistant?.text || chatJson.text || '').trim();
+                  if (!replyText && chatJson.queued === true) {
+                    const deadline = Date.now() + 45_000;
+                    while (Date.now() < deadline) {
+                      if (hudBus.getSnapshot().generation !== genBefore) break;
+                      await new Promise((r) => setTimeout(r, 150));
+                      const nowMsgs = await fetchChatMessages();
+                      for (let i = nowMsgs.length - 1; i >= 0; i--) {
+                        const m = nowMsgs[i];
+                        if (!m || m.role !== 'assistant') continue;
+                        const key = String(m.id || m.at || '');
+                        const isNew = (key && !beforeIds.has(key)) || i >= beforeCount;
+                        if (isNew && typeof m.text === 'string' && m.text.trim()) {
+                          replyText = m.text.trim();
+                          break;
+                        }
+                      }
+                      if (replyText) break;
+                    }
+                  }
+                } else {
+                  brainError = String(chatJson.error || `chat_http_${chatResp.status}`);
+                }
+              }
+            } catch (err) {
+              brainError = String((err as Error)?.message || 'chat_unreachable');
+            }
+          }
+          const brainMs = Date.now() - brainStartedAt;
           if (hudBus.getSnapshot().generation !== genBefore) {
-            return ctx.json(res, 200, { ok: true, interrupted: true, userSubtitle, assistantReply: null, speechChunks: [] });
+            return ctx.json(res, 200, { ok: true, interrupted: true, brainLane, brainMs, userSubtitle, assistantReply: null, speechChunks: [] });
           }
           if (!replyText) {
             const notice = brainError
               ? `主脑暂未回复（${brainError}），字幕已记录。`
               : '主脑已收到消息，正在后台响应。';
             const sysSub = hudBus.pushSubtitle({ role: 'system', speaker: '系统', text: notice });
-            return ctx.json(res, 200, { ok: true, userSubtitle, systemSubtitle: sysSub, brainError, speechChunks: [] });
+            return ctx.json(res, 200, { ok: true, brainLane, brainMs, userSubtitle, systemSubtitle: sysSub, brainError, speechChunks: [] });
           }
           const enqueued = hudBus.enqueueAssistantSpeech(replyText, {
             speaker: typeof body?.assistantSpeaker === 'string' ? body.assistantSpeaker : '伙伴',
           });
           ctx.json(res, 200, {
             ok: true,
+            brainLane,
+            brainMs,
             userSubtitle,
             assistantSubtitle: enqueued.subtitle,
             assistantReply: replyText,

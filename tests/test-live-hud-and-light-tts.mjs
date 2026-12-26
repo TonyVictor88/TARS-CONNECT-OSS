@@ -11,6 +11,7 @@ import {
   buildCompanionRecap,
   createLiveHudBus,
   DEFAULT_LIVE_HUD_CONFIG,
+  detectHumanPointerOverride,
   normalizeLoopbackEndpoint,
   sanitizeLiveHudConfig,
   UPSTREAM_ECOSYSTEM,
@@ -84,6 +85,24 @@ test('live-hud bus hard-blocks reticle in companion mode and supports barge-in i
   assert.equal(blocked.ok, false);
   assert.equal(blocked.blocked, true);
   assert.equal(blocked.reason, 'companion_input_locked');
+
+  // Safe draw-only annotations (circle / box / arrow / highlight) are allowed in companion mode
+  const box = bus.setReticle({ kind: 'box', x: 0.1, y: 0.2, w: 0.25, h: 0.12, label: '看这里' });
+  assert.equal(box.ok, true);
+  if (box.ok) {
+    assert.equal(box.reticle.kind, 'box');
+    assert.equal(box.reticle.w, 0.25);
+  }
+  const arrow = bus.setReticle({ kind: 'arrow', x: 0.1, y: 0.1, toX: 0.5, toY: 0.5, label: '点此' });
+  assert.equal(arrow.ok, true);
+
+  assert.equal(detectHumanPointerOverride({ x: 100, y: 100 }, { x: 110, y: 115 }, 42), false);
+  assert.equal(detectHumanPointerOverride({ x: 200, y: 100 }, { x: 110, y: 115 }, 42), true);
+  assert.equal(detectHumanPointerOverride({ x: 200, y: 100 }, null, 42), false);
+
+  const badFast = sanitizeLiveHudConfig({ fastBrainEndpoint: 'https://evil.example.com/v1' }, DEFAULT_LIVE_HUD_CONFIG);
+  assert.equal(badFast.ok, false);
+  assert.equal(badFast.field, 'fastBrainEndpoint');
 
   const switched = bus.setMode('control');
   assert.equal(switched.ok, true);
@@ -234,12 +253,16 @@ test('live-hud is merged into plugins/see v2.0.0 (no duplicate plugin) and plugi
     'POST /api/see/hud/recap',
     'GET /api/see/hud/audio-devices',
     'POST /api/see/hud/audio-devices',
+    'GET /api/see/uia',
+    'POST /api/see/hud/speaking',
   ]) {
     assert.ok(seePaths.has(ep), `see manifest missing merged HUD route: ${ep}`);
   }
   assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'live-hud-overlay.ps1')), true);
   assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'sensevoice-server.py')), true);
+  assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'uia-tree.ps1')), true);
   assert.equal(fs.existsSync(path.join(ROOT, 'server', 'data', 'local', 'live-hud-ops.ts')), true);
+  assert.equal(fs.existsSync(path.join(ROOT, 'server', 'data', 'local', 'uia-ops.ts')), true);
 
   const tts = byId.get('tts');
   assert.ok(tts, 'tts plugin must load');

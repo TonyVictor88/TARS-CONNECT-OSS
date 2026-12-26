@@ -178,6 +178,16 @@
       "readOnly": true
     },
     {
+      "method": "GET",
+      "path": "/api/see/uia",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/hud/speaking",
+      "readOnly": false
+    },
+    {
       "method": "POST",
       "path": "/api/see/hud/overlay/open",
       "readOnly": false
@@ -389,6 +399,17 @@
       "path": "/api/see/hud/audio-devices",
       "method": "POST",
       "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "hud-speaking",
+      "family": "see",
+      "label": "播报回声避让",
+      "path": "/api/see/hud/speaking",
+      "method": "POST",
+      "style": "ghost",
       "enableWhen": "always",
       "multi": "single",
       "body": {}

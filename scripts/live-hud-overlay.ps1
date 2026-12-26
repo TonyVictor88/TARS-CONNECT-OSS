@@ -575,6 +575,11 @@ $ttsPs.Runspace = $ttsRunspace
     try {
       $wavBytes = Fetch-TtsWav $txt ([string]$shared.TtsVoice) ([string]$shared.Origin)
       if (-not $wavBytes -or $gen -ne [int]$shared.Generation -or $shared.Closing) { continue }
+      # Soft echo ducking: notify SenseVoice :6006 while speaking over external speakers
+      try {
+        $spOn = New-Object System.Net.Http.StringContent('{"speaking":true}', [System.Text.Encoding]::UTF8, 'application/json')
+        $null = $client.PostAsync('http://127.0.0.1:6006/control', $spOn).GetAwaiter().GetResult()
+      } catch { }
       $ms = New-Object System.IO.MemoryStream(,$wavBytes)
       $player = New-Object System.Media.SoundPlayer($ms)
       $shared.ActivePlayer = $player
@@ -584,6 +589,13 @@ $ttsPs.Runspace = $ttsRunspace
       $shared.ActivePlayer = $null
     } catch {
       $shared.ActivePlayer = $null
+    } finally {
+      if ($shared.SpeechQueue.Count -eq 0 -or $gen -ne [int]$shared.Generation) {
+        try {
+          $spOff = New-Object System.Net.Http.StringContent('{"speaking":false}', [System.Text.Encoding]::UTF8, 'application/json')
+          $null = $client.PostAsync('http://127.0.0.1:6006/control', $spOff).GetAwaiter().GetResult()
+        } catch { }
+      }
     }
   }
   $client.Dispose()
@@ -713,40 +725,83 @@ $uiTimer.Add_Tick({
     }
   }
 
-  # Reticle overlay rendering
+  # Reticle & safe draw-only annotation overlay rendering
   if ($state.ReticleDirty) {
     $state.ReticleDirty = $false
     $retCanvas.Children.Clear()
     $ret = $state.PendingReticle
-    if ($null -ne $ret -and $state.Mode -eq 'control') {
+    $isDrawOnly = ($null -ne $ret -and $ret.kind -in @('circle', 'box', 'arrow', 'highlight'))
+    if ($null -ne $ret -and ($isDrawOnly -or $state.Mode -eq 'control')) {
       $rx = [double]$ret.x * $retWin.Width
       $ry = [double]$ret.y * $retWin.Height
-      $ring = New-Object System.Windows.Shapes.Ellipse
-      $ring.Width = 34
-      $ring.Height = 34
-      $ring.Stroke = $brushCyan
-      $ring.StrokeThickness = 2
-      [System.Windows.Controls.Canvas]::SetLeft($ring, $rx - 17)
-      [System.Windows.Controls.Canvas]::SetTop($ring, $ry - 17)
-      [void]$retCanvas.Children.Add($ring)
+      $rw = if ($null -ne $ret.w) { [Math]::Max(24.0, [double]$ret.w * $retWin.Width) } else { 96.0 }
+      $rh = if ($null -ne $ret.h) { [Math]::Max(24.0, [double]$ret.h * $retWin.Height) } else { 56.0 }
+      $accentBrush = if ($isDrawOnly) { $brushCyan } else { $brushWarn }
 
-      $dot = New-Object System.Windows.Shapes.Ellipse
-      $dot.Width = 6
-      $dot.Height = 6
-      $dot.Fill = $brushWarn
-      [System.Windows.Controls.Canvas]::SetLeft($dot, $rx - 3)
-      [System.Windows.Controls.Canvas]::SetTop($dot, $ry - 3)
-      [void]$retCanvas.Children.Add($dot)
-
-      if ($ret.kind -eq 'arc_drag' -and $null -ne $ret.toX -and $null -ne $ret.toY) {
+      if ($ret.kind -eq 'box' -or $ret.kind -eq 'highlight') {
+        $rect = New-Object System.Windows.Shapes.Rectangle
+        $rect.Width = $rw
+        $rect.Height = $rh
+        $rect.Stroke = $accentBrush
+        $rect.StrokeThickness = 2
+        if ($ret.kind -eq 'highlight') {
+          $rect.Fill = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#266CBBD8')
+        }
+        [System.Windows.Controls.Canvas]::SetLeft($rect, $rx)
+        [System.Windows.Controls.Canvas]::SetTop($rect, $ry)
+        [void]$retCanvas.Children.Add($rect)
+      } elseif ($ret.kind -eq 'circle') {
+        $ring = New-Object System.Windows.Shapes.Ellipse
+        $ring.Width = $rw
+        $ring.Height = $rw
+        $ring.Stroke = $accentBrush
+        $ring.StrokeThickness = 2.5
+        [System.Windows.Controls.Canvas]::SetLeft($ring, $rx - ($rw / 2.0))
+        [System.Windows.Controls.Canvas]::SetTop($ring, $ry - ($rw / 2.0))
+        [void]$retCanvas.Children.Add($ring)
+      } elseif ($ret.kind -eq 'arrow' -and $null -ne $ret.toX -and $null -ne $ret.toY) {
+        $tx = [double]$ret.toX * $retWin.Width
+        $ty = [double]$ret.toY * $retWin.Height
         $line = New-Object System.Windows.Shapes.Line
         $line.X1 = $rx; $line.Y1 = $ry
-        $line.X2 = [double]$ret.toX * $retWin.Width
-        $line.Y2 = [double]$ret.toY * $retWin.Height
-        $line.Stroke = $brushCyan
-        $line.StrokeThickness = 2
-        $line.StrokeDashArray = New-Object System.Windows.Media.DoubleCollection(@(4, 3))
+        $line.X2 = $tx; $line.Y2 = $ty
+        $line.Stroke = $accentBrush
+        $line.StrokeThickness = 2.5
         [void]$retCanvas.Children.Add($line)
+        $headDot = New-Object System.Windows.Shapes.Ellipse
+        $headDot.Width = 10; $headDot.Height = 10
+        $headDot.Fill = $brushWarn
+        [System.Windows.Controls.Canvas]::SetLeft($headDot, $tx - 5)
+        [System.Windows.Controls.Canvas]::SetTop($headDot, $ty - 5)
+        [void]$retCanvas.Children.Add($headDot)
+      } else {
+        $ring = New-Object System.Windows.Shapes.Ellipse
+        $ring.Width = 34
+        $ring.Height = 34
+        $ring.Stroke = $brushCyan
+        $ring.StrokeThickness = 2
+        [System.Windows.Controls.Canvas]::SetLeft($ring, $rx - 17)
+        [System.Windows.Controls.Canvas]::SetTop($ring, $ry - 17)
+        [void]$retCanvas.Children.Add($ring)
+
+        $dot = New-Object System.Windows.Shapes.Ellipse
+        $dot.Width = 6
+        $dot.Height = 6
+        $dot.Fill = $brushWarn
+        [System.Windows.Controls.Canvas]::SetLeft($dot, $rx - 3)
+        [System.Windows.Controls.Canvas]::SetTop($dot, $ry - 3)
+        [void]$retCanvas.Children.Add($dot)
+
+        if ($ret.kind -eq 'arc_drag' -and $null -ne $ret.toX -and $null -ne $ret.toY) {
+          $line = New-Object System.Windows.Shapes.Line
+          $line.X1 = $rx; $line.Y1 = $ry
+          $line.X2 = [double]$ret.toX * $retWin.Width
+          $line.Y2 = [double]$ret.toY * $retWin.Height
+          $line.Stroke = $brushCyan
+          $line.StrokeThickness = 2
+          $line.StrokeDashArray = New-Object System.Windows.Media.DoubleCollection(@(4, 3))
+          [void]$retCanvas.Children.Add($line)
+        }
       }
 
       if ($ret.label) {

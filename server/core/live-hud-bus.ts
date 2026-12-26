@@ -44,6 +44,10 @@ export interface LiveHudConfig {
   readonly loopbackDevice: string;
   readonly micListening: boolean;
   readonly loopbackListening: boolean;
+  readonly fastBrainEndpoint: string;
+  readonly fastBrainModel: string;
+  readonly attachWatchContext: boolean;
+  readonly echoDucking: boolean;
   readonly bargeInMs: number;
   readonly opacity: number;
   readonly showSpeakerLabel: boolean;
@@ -60,7 +64,23 @@ export interface SubtitleItem {
   readonly meta?: Record<string, unknown>;
 }
 
-export type ReticleKind = 'click' | 'double_click' | 'arc_drag' | 'type' | 'scroll';
+export type ReticleKind =
+  | 'click'
+  | 'double_click'
+  | 'arc_drag'
+  | 'type'
+  | 'scroll'
+  | 'circle'
+  | 'box'
+  | 'arrow'
+  | 'highlight';
+
+export const DRAW_ONLY_ANNOTATION_KINDS: ReadonlySet<ReticleKind> = new Set([
+  'circle',
+  'box',
+  'arrow',
+  'highlight',
+]);
 
 export interface ReticleAction {
   readonly id: string;
@@ -69,8 +89,28 @@ export interface ReticleAction {
   readonly y: number;
   readonly toX?: number;
   readonly toY?: number;
+  readonly w?: number;
+  readonly h?: number;
+  readonly ttlMs?: number;
   readonly label: string;
   readonly ts: number;
+}
+
+/**
+ * Pure helper detecting physical user pointer takeover during autonomous control.
+ * Returns true if the real cursor moved beyond thresholdPx from the AI's last expected spot.
+ */
+export function detectHumanPointerOverride(
+  cur: { readonly x: number; readonly y: number },
+  expected: { readonly x: number; readonly y: number } | null,
+  thresholdPx = 42,
+): boolean {
+  if (!expected) return false;
+  if (!Number.isFinite(cur.x) || !Number.isFinite(cur.y)) return false;
+  if (!Number.isFinite(expected.x) || !Number.isFinite(expected.y)) return false;
+  const dx = cur.x - expected.x;
+  const dy = cur.y - expected.y;
+  return dx * dx + dy * dy >= Math.max(12, thresholdPx) ** 2;
 }
 
 export interface UpstreamProjectRef {
@@ -260,7 +300,17 @@ const VALID_TTS = new Set<LiveHudTtsBackend>([
   'gpt-sovits',
   'browser-speech',
 ]);
-const VALID_RETICLE = new Set<ReticleKind>(['click', 'double_click', 'arc_drag', 'type', 'scroll']);
+const VALID_RETICLE = new Set<ReticleKind>([
+  'click',
+  'double_click',
+  'arc_drag',
+  'type',
+  'scroll',
+  'circle',
+  'box',
+  'arrow',
+  'highlight',
+]);
 
 export const DEFAULT_LIVE_HUD_CONFIG: LiveHudConfig = {
   mode: 'companion',
@@ -280,6 +330,10 @@ export const DEFAULT_LIVE_HUD_CONFIG: LiveHudConfig = {
   loopbackDevice: 'default',
   micListening: false,
   loopbackListening: false,
+  fastBrainEndpoint: 'http://127.0.0.1:8080/v1',
+  fastBrainModel: 'LMC CHAT NO-THINK',
+  attachWatchContext: true,
+  echoDucking: true,
   bargeInMs: 600,
   opacity: 0.88,
   showSpeakerLabel: true,
@@ -397,6 +451,30 @@ export function sanitizeLiveHudConfig(
   const outputDevice = 'outputDevice' in input ? cleanDevId(input.outputDevice, base.outputDevice) : base.outputDevice;
   const loopbackDevice = 'loopbackDevice' in input ? cleanDevId(input.loopbackDevice, base.loopbackDevice) : base.loopbackDevice;
 
+  let fastBrainEndpoint = base.fastBrainEndpoint;
+  if ('fastBrainEndpoint' in input && input.fastBrainEndpoint !== undefined) {
+    const rawFast = String(input.fastBrainEndpoint || '').trim();
+    if (!rawFast) {
+      fastBrainEndpoint = '';
+    } else {
+      const ep = normalizeLoopbackEndpoint(rawFast, base.fastBrainEndpoint || 'http://127.0.0.1:8080/v1');
+      if (!ep.ok) return { ok: false, error: ep.error, field: 'fastBrainEndpoint' };
+      fastBrainEndpoint = ep.value;
+    }
+  }
+  const fastBrainModel =
+    'fastBrainModel' in input && input.fastBrainModel !== undefined
+      ? String(input.fastBrainModel || '').trim().slice(0, 80)
+      : base.fastBrainModel;
+  const attachWatchContext =
+    'attachWatchContext' in input && input.attachWatchContext !== undefined
+      ? Boolean(input.attachWatchContext)
+      : base.attachWatchContext;
+  const echoDucking =
+    'echoDucking' in input && input.echoDucking !== undefined
+      ? Boolean(input.echoDucking)
+      : base.echoDucking;
+
   let bargeInMs = base.bargeInMs;
   if ('bargeInMs' in input && input.bargeInMs !== undefined) {
     const n = Number(input.bargeInMs);
@@ -431,6 +509,10 @@ export function sanitizeLiveHudConfig(
       loopbackDevice,
       micListening,
       loopbackListening,
+      fastBrainEndpoint,
+      fastBrainModel,
+      attachWatchContext,
+      echoDucking,
       bargeInMs,
       opacity,
       showSpeakerLabel,
@@ -622,27 +704,37 @@ export function createLiveHudBus(
     toY?: unknown;
     label?: unknown;
   }) {
-    if (config.mode === 'companion' && config.companionLockNoInput) {
-      return { ok: false as const, blocked: true as const, reason: 'companion_input_locked' };
-    }
-    if (config.mode !== 'control') {
-      return { ok: false as const, blocked: true as const, reason: 'control_mode_required' };
-    }
     const kind = String(raw.kind ?? 'click').trim() as ReticleKind;
     if (!VALID_RETICLE.has(kind)) {
       return { ok: false as const, blocked: false as const, reason: 'invalid_reticle_kind' };
+    }
+    const isDrawOnly = DRAW_ONLY_ANNOTATION_KINDS.has(kind);
+    // Allow safe draw-only visual annotations in companion mode while hard-blocking interactive input actions.
+    if (!isDrawOnly) {
+      if (config.mode === 'companion' && config.companionLockNoInput) {
+        return { ok: false as const, blocked: true as const, reason: 'companion_input_locked' };
+      }
+      if (config.mode !== 'control') {
+        return { ok: false as const, blocked: true as const, reason: 'control_mode_required' };
+      }
     }
     const clamp01 = (v: unknown) => {
       const n = Number(v);
       if (!Number.isFinite(n)) return 0.5;
       return Math.round(Math.max(0, Math.min(1, n)) * 1000) / 1000;
     };
+    const w = raw.w !== undefined ? Math.round(Math.max(0.02, Math.min(1, Number(raw.w))) * 1000) / 1000 : undefined;
+    const h = raw.h !== undefined ? Math.round(Math.max(0.02, Math.min(1, Number(raw.h))) * 1000) / 1000 : undefined;
+    const ttlMs = raw.ttlMs !== undefined ? Math.max(1000, Math.min(12000, Math.round(Number(raw.ttlMs)))) : undefined;
     const action: ReticleAction = {
       id: `ret-${++seq}`,
       kind,
       x: clamp01(raw.x),
       y: clamp01(raw.y),
-      ...(kind === 'arc_drag' ? { toX: clamp01(raw.toX), toY: clamp01(raw.toY) } : {}),
+      ...(kind === 'arc_drag' || kind === 'arrow' ? { toX: clamp01(raw.toX), toY: clamp01(raw.toY) } : {}),
+      ...(Number.isFinite(w) ? { w } : {}),
+      ...(Number.isFinite(h) ? { h } : {}),
+      ...(Number.isFinite(ttlMs) ? { ttlMs } : {}),
       label: String(raw.label ?? kind).trim().slice(0, 60) || kind,
       ts: now(),
     };
