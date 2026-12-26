@@ -3410,7 +3410,7 @@ function buildLiveHudDock(ui, ctx, state) {
 
   const followSelect = ui.el('select');
   followSelect.style.cssText = 'padding:3px 6px;border:1px solid var(--line-strong);background:var(--bg);color:var(--fg);font-family:var(--font-mono);font-size:11.5px;';
-  for (const [val, lbl] of [['bottom', '固定底栏'], ['virtual-cursor', '跟随虚拟鼠标'], ['mouse', '跟随本机鼠标']]) {
+  for (const [val, lbl] of [['orb', '跟随状态标（推荐）'], ['virtual-cursor', '跟随虚拟鼠标'], ['mouse', '跟随本机鼠标'], ['bottom', '固定底栏']]) {
     const opt = ui.el('option', null, lbl);
     opt.value = val;
     followSelect.append(opt);

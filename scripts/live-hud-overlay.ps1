@@ -1,16 +1,21 @@
 ﻿# SPDX-License-Identifier: MIT
-# TARS-CONNECT Skydive-style Windows Transparent Always-On-Top Live HUD Overlay.
-# Zero external dependencies: uses built-in WPF + Win32 layered window + SSE client + pipelined TTS.
+# TARS-CONNECT Skydive-style 3-Window Dynamic Windows Desktop Overlay:
+#   Window A ($orbWin)     : Fixed-size always-draggable Status Orb / Pill (never resizes on subtitles!)
+#   Window B ($retWin)     : Full 3-monitor click-through AI Virtual Cursor + Shimmer Halo + Reticle + Ripple
+#   Window C ($captionWin) : Detached 100% click-through Subtitle Bubble following Orb / Virtual Cursor / Mouse / Bottom
+#   Window D ($inputWin)   : Lightweight quick-input popover anchored beside the Orb (shown only while typing)
 #
+# Zero external dependencies: built-in WPF + Win32 layered windows + SSE client + pipelined TTS.
 # Hotkeys:
-#   Alt+Shift+H     Toggle HUD visibility
-#   Alt+Shift+L     Toggle click-through lock (WS_EX_TRANSPARENT) & sync config
-#   Alt+Shift+X     Instant barge-in interrupt (stops audio + POST /api/see/hud/interrupt)
-#   Alt+Shift+Space Show HUD, unlock click-through, focus quick input box
+#   Alt+Shift+H     Toggle Orb visibility
+#   Alt+Shift+L     Toggle click-through lock on Orb (WS_EX_TRANSPARENT) & sync config
+#   Alt+Shift+X     Instant barge-in interrupt
+#   Alt+Shift+Space Show Orb, unlock click-through, focus quick input popover
+#   Esc x2          Human emergency stop during active agent turn / speech
 
 param(
   [string]$Origin = 'http://127.0.0.1:3210',
-  [double]$Opacity = 0.88,
+  [double]$Opacity = 0.90,
   [switch]$ClickThrough,
   [string]$Voice = 'daily_bright',
   [string]$PidFile = ''
@@ -23,7 +28,6 @@ if ($Origin -notmatch '^https?://(127\.0\.0\.1|localhost)(:\d{1,5})?$') {
   exit 2
 }
 
-# Write PID file before WPF/Add-Type so lifecycle probe detects startup immediately
 if ($PidFile) {
   $pidDir = Split-Path -Parent $PidFile
   if ($pidDir -and -not (Test-Path $pidDir)) {
@@ -35,13 +39,10 @@ if ($PidFile) {
 $port = 3210
 if ($Origin -match ':(\d{1,5})$') { $port = [int]$matches[1] }
 
-# Single-instance mutex per TARS port
 $createdNew = $false
 $mutexName = "Local\TarsLiveHudOverlay_$port"
 $mutex = New-Object System.Threading.Mutex($true, $mutexName, [ref]$createdNew)
-if (-not $createdNew) {
-  exit 0
-}
+if (-not $createdNew) { exit 0 }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Net.Http, System.Windows.Forms
 
@@ -58,6 +59,12 @@ public static class TarsHudWin32 {
     public const uint MOD_ALT = 0x0001;
     public const uint MOD_SHIFT = 0x0004;
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT {
+        public int X;
+        public int Y;
+    }
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
@@ -70,12 +77,6 @@ public static class TarsHudWin32 {
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
-    [StructLayout(LayoutKind.Sequential)]
-    public struct POINT {
-        public int X;
-        public int Y;
-    }
-
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool GetCursorPos(out POINT lpPoint);
 
@@ -87,8 +88,6 @@ public static class TarsHudWin32 {
 
     public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     public const uint SWP_NOACTIVATE = 0x0010;
-    public const uint SWP_SHOWWINDOW = 0x0040;
-    public const uint SWP_NOZORDER = 0x0004;
 
     public static void SpanVirtualScreen(IntPtr hWnd, int x, int y, int w, int h) {
         if (hWnd == IntPtr.Zero) return;
@@ -106,7 +105,6 @@ public static class TarsHudWin32 {
 }
 "@
 
-# Thread-safe shared state
 $state = [hashtable]::Synchronized(@{
   Origin = $Origin
   Mode = 'companion'
@@ -117,7 +115,7 @@ $state = [hashtable]::Synchronized(@{
   OverlayAudioEnabled = $true
   ShowSpeakerLabel = $true
   VirtualCursorEnabled = $true
-  FollowMode = 'bottom'
+  FollowMode = 'orb'
   Generation = 0
   SseConnected = $false
   Closing = $false
@@ -128,9 +126,7 @@ $state = [hashtable]::Synchronized(@{
   CursorSeq = 0
   AgentStatus = 'idle'
   AgentStatusLabel = ''
-  LastActivityUtc = [DateTime]::UtcNow
-  Collapsed = $false
-  CollapseDirty = $false
+  LastSubUtc = [DateTime]::UtcNow.AddSeconds(-30)
   StatusFlash = ''
   StatusFlashUntil = [DateTime]::MinValue
   SpeechQueue = [System.Collections.Queue]::Synchronized((New-Object System.Collections.Queue))
@@ -138,103 +134,143 @@ $state = [hashtable]::Synchronized(@{
   Dirty = $true
   ConfigDirty = $true
   ReticleDirty = $false
-  LastSseEvent = ''
 })
 
-# Main HUD XAML
-$hudXaml = @"
+# ==================== Window A: Fixed Always-Draggable Status Orb / Pill ====================
+$orbXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="TARS LIVE HUD"
-        Width="560"
-        SizeToContent="Height"
+        Title="TARS ORB"
+        Width="252"
+        Height="42"
         WindowStyle="None"
+        WindowStartupLocation="Manual"
         AllowsTransparency="True"
         Background="Transparent"
         Topmost="True"
         ShowInTaskbar="False"
         ResizeMode="NoResize">
-  <Border x:Name="RootCard"
-          CornerRadius="6"
-          BorderBrush="#4658c4dc"
+  <Border x:Name="OrbCard"
+          CornerRadius="16"
+          BorderBrush="#6658c4dc"
           BorderThickness="1"
-          Background="#E00B1118"
-          Padding="10,8,10,7"
-          Margin="8">
+          Background="#E60B1118"
+          Padding="10,4,6,4"
+          Margin="4"
+          Cursor="SizeAll">
     <Border.Effect>
-      <DropShadowEffect BlurRadius="14" ShadowDepth="0" Color="#000000" Opacity="0.65"/>
+      <DropShadowEffect BlurRadius="10" ShadowDepth="0" Color="#000000" Opacity="0.65"/>
     </Border.Effect>
-    <StackPanel>
-      <Grid x:Name="HeaderBar" Background="Transparent" Margin="0,0,0,6">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="Auto"/>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Grid.Column="0">
-          <Ellipse x:Name="LedDot" Width="7" Height="7" Fill="#3fb950" Margin="0,0,6,0" VerticalAlignment="Center"/>
-          <TextBlock x:Name="TitleText" Text="TARS LIVE HUD" FontFamily="Consolas" FontSize="11" FontWeight="SemiBold" Foreground="#58c4dc" VerticalAlignment="Center"/>
-          <Border x:Name="ModePill" Margin="8,0,0,0" Padding="5,1,5,1" CornerRadius="3" BorderBrush="#4058c4dc" BorderThickness="1" Background="#1A58c4dc">
-            <TextBlock x:Name="ModeText" Text="伴随只读" FontFamily="Microsoft YaHei UI" FontSize="10" Foreground="#b8dce8"/>
-          </Border>
-          <Border x:Name="LockPill" Margin="5,0,0,0" Padding="5,1,5,1" CornerRadius="3" BorderBrush="#35ffffff" BorderThickness="1" Background="#14ffffff">
-            <TextBlock x:Name="LockText" Text="可交互" FontFamily="Microsoft YaHei UI" FontSize="10" Foreground="#9bb2c2"/>
-          </Border>
-        </StackPanel>
-        <TextBlock x:Name="StatusText" Grid.Column="1" Text="" FontFamily="Consolas" FontSize="10" Foreground="#e3b341" Margin="8,0,8,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-        <StackPanel Orientation="Horizontal" Grid.Column="2" VerticalAlignment="Center">
-          <Button x:Name="BtnExpand" Content="展开" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="10" Padding="6,2,6,2" Margin="0,0,4,0" Background="#1858c4dc" Foreground="#b9ecfa" BorderBrush="#4458c4dc" BorderThickness="1" Cursor="Hand"/>
-          <Button x:Name="BtnLock" Content="穿透" FontFamily="Microsoft YaHei UI" FontSize="10" Padding="6,2,6,2" Margin="0,0,4,0" Background="#18ffffff" Foreground="#cfe4f0" BorderBrush="#35ffffff" BorderThickness="1" Cursor="Hand"/>
-          <Button x:Name="BtnInterrupt" Content="打断" FontFamily="Microsoft YaHei UI" FontSize="10" Padding="6,2,6,2" Margin="0,0,4,0" Background="#22f85149" Foreground="#ff9a95" BorderBrush="#55f85149" BorderThickness="1" Cursor="Hand"/>
-          <Button x:Name="BtnInput" Content="输入" FontFamily="Microsoft YaHei UI" FontSize="10" Padding="6,2,6,2" Margin="0,0,4,0" Background="#1858c4dc" Foreground="#b9ecfa" BorderBrush="#4458c4dc" BorderThickness="1" Cursor="Hand"/>
-          <Button x:Name="BtnClose" Content="×" FontFamily="Consolas" FontSize="11" Padding="6,1,6,2" Background="Transparent" Foreground="#9bb2c2" BorderBrush="Transparent" BorderThickness="0" Cursor="Hand"/>
-        </StackPanel>
-      </Grid>
-
-      <Border x:Name="SubSection" BorderBrush="#1FFFFFFF" BorderThickness="0,1,0,0" Padding="0,5,0,2">
-        <StackPanel x:Name="SubBox" MinHeight="44"/>
-      </Border>
-
-      <Grid x:Name="InputRow" Visibility="Collapsed" Margin="0,6,0,2">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <TextBox x:Name="InputBox"
-                 Grid.Column="0"
-                 FontFamily="Microsoft YaHei UI"
-                 FontSize="12"
-                 Foreground="#e6f1f8"
-                 Background="#CC060A0F"
-                 BorderBrush="#4458c4dc"
-                 BorderThickness="1"
-                 Padding="6,4,6,4"
-                 CaretBrush="#58c4dc"/>
-        <Button x:Name="BtnSend"
-                Grid.Column="1"
-                Content="发送"
-                Margin="6,0,0,0"
-                Padding="10,3,10,3"
-                FontFamily="Microsoft YaHei UI"
-                FontSize="11"
-                Foreground="#0b1118"
-                Background="#58c4dc"
-                BorderThickness="0"
-                Cursor="Hand"/>
-      </Grid>
-
-      <TextBlock x:Name="HotkeyHint"
-                 Text="Alt+Shift+H 显隐 · Alt+Shift+L 穿透 · Alt+Shift+X 打断 · Alt+Shift+Space 输入"
-                 FontFamily="Consolas"
-                 FontSize="9.5"
-                 Foreground="#6d8696"
-                 Margin="0,4,0,0"/>
-    </StackPanel>
+    <Grid x:Name="OrbDragBar" Background="Transparent">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Grid.Column="0">
+        <Ellipse x:Name="LedDot" Width="8" Height="8" Fill="#3fb950" Margin="0,0,6,0" VerticalAlignment="Center"/>
+        <TextBlock x:Name="OrbLabel" Text="TARS" FontFamily="Consolas" FontSize="11" FontWeight="SemiBold" Foreground="#58c4dc" VerticalAlignment="Center"/>
+        <Border x:Name="ModePill" Margin="6,0,0,0" Padding="4,1,4,1" CornerRadius="3" BorderBrush="#4458c4dc" BorderThickness="1" Background="#1A58c4dc">
+          <TextBlock x:Name="ModeText" Text="只读" FontFamily="Microsoft YaHei UI" FontSize="9.5" Foreground="#b8dce8"/>
+        </Border>
+      </StackPanel>
+      <TextBlock x:Name="OrbStatus" Grid.Column="1" Text="" FontFamily="Microsoft YaHei UI" FontSize="9.5" Foreground="#e3b341" Margin="6,0,4,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+      <StackPanel Orientation="Horizontal" Grid.Column="2" VerticalAlignment="Center">
+        <Button x:Name="BtnStop" Content="停" ToolTip="打断 (Alt+Shift+X / Esc×2)" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,3,0" Background="#28f85149" Foreground="#ff9a95" BorderBrush="#66f85149" BorderThickness="1" Cursor="Hand"/>
+        <Button x:Name="BtnInput" Content="说" ToolTip="输入对话 (Alt+Shift+Space)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#1A58c4dc" Foreground="#b9ecfa" BorderBrush="#4458c4dc" BorderThickness="1" Cursor="Hand"/>
+        <Button x:Name="BtnLock" Content="锁" ToolTip="切换穿透锁 (Alt+Shift+L)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#18ffffff" Foreground="#cfe4f0" BorderBrush="#35ffffff" BorderThickness="1" Cursor="Hand"/>
+        <Button x:Name="BtnClose" Content="×" ToolTip="关闭浮窗" FontFamily="Consolas" FontSize="11" Padding="4,0,4,1" Background="Transparent" Foreground="#9bb2c2" BorderBrush="Transparent" BorderThickness="0" Cursor="Hand"/>
+      </StackPanel>
+    </Grid>
   </Border>
 </Window>
 "@
 
-# Full-screen click-through reticle overlay XAML (Window B)
+# ==================== Window C: Detached 100% Click-Through Subtitle Bubble ====================
+$captionXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="TARS CAPTION"
+        MaxWidth="480"
+        MinWidth="160"
+        SizeToContent="WidthAndHeight"
+        WindowStyle="None"
+        WindowStartupLocation="Manual"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        IsHitTestVisible="False"
+        Opacity="0">
+  <Border CornerRadius="6"
+          BorderBrush="#4658c4dc"
+          BorderThickness="1"
+          Background="#D80B1118"
+          Padding="10,6,10,6"
+          Margin="4"
+          IsHitTestVisible="False">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="10" ShadowDepth="0" Color="#000000" Opacity="0.55"/>
+    </Border.Effect>
+    <StackPanel x:Name="SubBox" MaxWidth="448" IsHitTestVisible="False"/>
+  </Border>
+</Window>
+"@
+
+# ==================== Window D: Quick-Input Popover (anchored beside Orb) ====================
+$inputXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="TARS INPUT"
+        Width="380"
+        Height="52"
+        WindowStyle="None"
+        WindowStartupLocation="Manual"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        Visibility="Collapsed">
+  <Border CornerRadius="6"
+          BorderBrush="#6658c4dc"
+          BorderThickness="1"
+          Background="#EE0B1118"
+          Padding="7,6,7,6"
+          Margin="4">
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <TextBox x:Name="InputBox"
+               Grid.Column="0"
+               FontFamily="Microsoft YaHei UI"
+               FontSize="12"
+               Foreground="#e6f1f8"
+               Background="#CC060A0F"
+               BorderBrush="#4458c4dc"
+               BorderThickness="1"
+               Padding="6,3,6,3"
+               CaretBrush="#58c4dc"/>
+      <Button x:Name="BtnSend"
+              Grid.Column="1"
+              Content="发送"
+              Margin="6,0,0,0"
+              Padding="10,3,10,3"
+              FontFamily="Microsoft YaHei UI"
+              FontSize="11"
+              Foreground="#0b1118"
+              Background="#58c4dc"
+              BorderThickness="0"
+              Cursor="Hand"/>
+    </Grid>
+  </Border>
+</Window>
+"@
+
+# ==================== Window B: Full 3-Monitor Click-Through AI Virtual Cursor & Reticle ====================
 $reticleXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -255,30 +291,25 @@ $reticleXaml = @"
 </Window>
 "@
 
-$hudReader = New-Object System.Xml.XmlNodeReader ([xml]$hudXaml)
-$hudWin = [Windows.Markup.XamlReader]::Load($hudReader)
-$rootCard = $hudWin.FindName('RootCard')
-$headerBar = $hudWin.FindName('HeaderBar')
-$titleText = $hudWin.FindName('TitleText')
-$lockPill = $hudWin.FindName('LockPill')
-$ledDot = $hudWin.FindName('LedDot')
-$modeText = $hudWin.FindName('ModeText')
-$lockText = $hudWin.FindName('LockText')
-$statusText = $hudWin.FindName('StatusText')
-$btnExpand = $hudWin.FindName('BtnExpand')
-$btnLock = $hudWin.FindName('BtnLock')
-$btnInterrupt = $hudWin.FindName('BtnInterrupt')
-$btnInput = $hudWin.FindName('BtnInput')
-$btnClose = $hudWin.FindName('BtnClose')
-$subSection = $hudWin.FindName('SubSection')
-$subBox = $hudWin.FindName('SubBox')
-$hotkeyHint = $hudWin.FindName('HotkeyHint')
-$inputRow = $hudWin.FindName('InputRow')
-$inputBox = $hudWin.FindName('InputBox')
-$btnSend = $hudWin.FindName('BtnSend')
+$orbWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$orbXaml)))
+$orbCard = $orbWin.FindName('OrbCard')
+$orbDragBar = $orbWin.FindName('OrbDragBar')
+$ledDot = $orbWin.FindName('LedDot')
+$modeText = $orbWin.FindName('ModeText')
+$orbStatus = $orbWin.FindName('OrbStatus')
+$btnStop = $orbWin.FindName('BtnStop')
+$btnInput = $orbWin.FindName('BtnInput')
+$btnLock = $orbWin.FindName('BtnLock')
+$btnClose = $orbWin.FindName('BtnClose')
 
-$retReader = New-Object System.Xml.XmlNodeReader ([xml]$reticleXaml)
-$retWin = [Windows.Markup.XamlReader]::Load($retReader)
+$captionWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$captionXaml)))
+$subBox = $captionWin.FindName('SubBox')
+
+$inputWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$inputXaml)))
+$inputBox = $inputWin.FindName('InputBox')
+$btnSend = $inputWin.FindName('BtnSend')
+
+$retWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$reticleXaml)))
 $retCanvas = $retWin.FindName('ReticleCanvas')
 $cursorCanvas = $retWin.FindName('CursorCanvas')
 $retWin.Left = [System.Windows.SystemParameters]::VirtualScreenLeft
@@ -286,7 +317,7 @@ $retWin.Top = [System.Windows.SystemParameters]::VirtualScreenTop
 $retWin.Width = [System.Windows.SystemParameters]::VirtualScreenWidth
 $retWin.Height = [System.Windows.SystemParameters]::VirtualScreenHeight
 
-# Persistent AI virtual cursor elements (smooth easing + click ripple + pill label)
+# Persistent AI virtual cursor elements
 $brushCursorFill = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#E80B1118')
 $brushCursorBadgeBg = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#D80B1118')
 $cursorRipple = New-Object System.Windows.Shapes.Ellipse
@@ -336,15 +367,15 @@ $cursorLabel.Text = ''
 $cursorBadge.Child = $cursorLabel
 [void]$cursorCanvas.Children.Add($cursorBadge)
 
-# Place bottom-center above taskbar
+# Initial placement: bottom-right corner above taskbar (unobtrusive Orb)
 $work = [System.Windows.SystemParameters]::WorkArea
-$defaultHudLeft = $work.Left + ($work.Width - $hudWin.Width) / 2.0
-$defaultHudTop = $work.Bottom - 160
-$hudWin.Left = $defaultHudLeft
-$hudWin.Top = $defaultHudTop
+$orbWin.Left = $work.Right - $orbWin.Width - 28
+$orbWin.Top = $work.Bottom - $orbWin.Height - 22
+$defaultCapLeft = $work.Left + ($work.Width - 360.0) / 2.0
+$defaultCapTop = $work.Bottom - 150.0
+$captionWin.Left = $defaultCapLeft
+$captionWin.Top = $defaultCapTop
 
-# Virtual cursor runtime state (UI thread only, spans full multi-monitor VirtualScreen)
-$vsWinForms = [System.Windows.Forms.SystemInformation]::VirtualScreen
 $vcCurX = $work.Left - $retWin.Left + ($work.Width / 2.0)
 $vcCurY = $work.Top - $retWin.Top + ($work.Height - 180.0)
 $vcTargetX = $vcCurX
@@ -355,6 +386,7 @@ $vcRippleStart = [DateTime]::MinValue
 $vcLastSeq = 0
 $vcIsControl = $false
 $retHwndRef = [IntPtr]::Zero
+$orbHwndRef = [IntPtr]::Zero
 $escWasDown = $false
 $lastEscTapUtc = [DateTime]::MinValue
 $lastMousePt = $null
@@ -368,27 +400,23 @@ $brushBad = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('
 $brushText = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#e6f1f8')
 $brushDim = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#8fa8b8')
 
-$modeLabels = @{
-  companion = '伴随只读'
-  control = '鼠标操控'
-  passive = '静默旁观'
+$modeShortLabels = @{
+  companion = '只读'
+  control = '操控'
+  passive = '旁观'
 }
 
-# Helper for background HTTP calls (with write token acquisition)
 $sendHudActionScript = {
   param($shared, $method, $path, $payloadObj, $pluginId, $family, $action)
   try {
     $client = New-Object System.Net.Http.HttpClient
     $client.Timeout = [TimeSpan]::FromSeconds(120)
-    $headers = @{}
     if ($method -eq 'POST' -and $pluginId -and $action) {
       $tokBody = (@{ pluginId = $pluginId; family = $family; action = $action } | ConvertTo-Json -Compress)
       $tokContent = New-Object System.Net.Http.StringContent($tokBody, [System.Text.Encoding]::UTF8, 'application/json')
       $tokResp = $client.PostAsync("$($shared.Origin)/api/tokens", $tokContent).GetAwaiter().GetResult()
       $tokJson = $tokResp.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
-      if ($tokJson.token) {
-        $client.DefaultRequestHeaders.Add('X-Tars-Token', [string]$tokJson.token)
-      }
+      if ($tokJson.token) { $client.DefaultRequestHeaders.Add('X-Tars-Token', [string]$tokJson.token) }
     }
     if ($method -eq 'POST') {
       $bodyStr = if ($payloadObj) { ($payloadObj | ConvertTo-Json -Compress -Depth 6) } else { '{}' }
@@ -408,10 +436,7 @@ $sendHudActionScript = {
 function Stop-LocalAudio {
   try {
     $p = $state.ActivePlayer
-    if ($p) {
-      $p.Stop()
-      $state.ActivePlayer = $null
-    }
+    if ($p) { $p.Stop(); $state.ActivePlayer = $null }
   } catch { }
 }
 
@@ -424,63 +449,46 @@ function Invoke-BgAction($method, $path, $payloadObj, $pluginId, $family, $actio
   [void]$ps.BeginInvoke()
 }
 
-function Set-HudCollapsed([bool]$collapse) {
-  $cur = [bool]$state.Collapsed
-  if ($cur -eq $collapse -and -not $state.CollapseDirty) { return }
-  $state.Collapsed = $collapse
-  $state.CollapseDirty = $false
-  $prevCenterX = $hudWin.Left + ($hudWin.Width / 2.0)
-  $prevBottomY = $hudWin.Top + $(if ($hudWin.ActualHeight -gt 0) { $hudWin.ActualHeight } else { 120.0 })
-  if ($collapse) {
-    $subSection.Visibility = [System.Windows.Visibility]::Collapsed
-    $inputRow.Visibility = [System.Windows.Visibility]::Collapsed
-    $state.InputOpen = $false
-    $hotkeyHint.Visibility = [System.Windows.Visibility]::Collapsed
-    $lockPill.Visibility = [System.Windows.Visibility]::Collapsed
-    $btnLock.Visibility = [System.Windows.Visibility]::Collapsed
-    $btnInterrupt.Visibility = [System.Windows.Visibility]::Collapsed
-    $btnInput.Visibility = [System.Windows.Visibility]::Collapsed
-    $btnExpand.Visibility = [System.Windows.Visibility]::Visible
-    $titleText.Text = 'TARS'
-    $headerBar.Margin = New-Object System.Windows.Thickness(0, 0, 0, 0)
-    $rootCard.Padding = New-Object System.Windows.Thickness(8, 5, 8, 5)
-    $hudWin.Width = 248
-  } else {
-    $subSection.Visibility = [System.Windows.Visibility]::Visible
-    $hotkeyHint.Visibility = [System.Windows.Visibility]::Visible
-    $lockPill.Visibility = [System.Windows.Visibility]::Visible
-    $btnLock.Visibility = [System.Windows.Visibility]::Visible
-    $btnInterrupt.Visibility = [System.Windows.Visibility]::Visible
-    $btnInput.Visibility = [System.Windows.Visibility]::Visible
-    $btnExpand.Visibility = [System.Windows.Visibility]::Collapsed
-    $titleText.Text = 'TARS LIVE HUD'
-    $headerBar.Margin = New-Object System.Windows.Thickness(0, 0, 0, 6)
-    $rootCard.Padding = New-Object System.Windows.Thickness(10, 8, 10, 7)
-    $hudWin.Width = 560
-  }
-  $hudWin.UpdateLayout()
-  $newH = if ($hudWin.ActualHeight -gt 0) { $hudWin.ActualHeight } else { 44.0 }
-  $hudWin.Left = $prevCenterX - ($hudWin.Width / 2.0)
-  $hudWin.Top = $prevBottomY - $newH
-}
-
 function Set-Flash([string]$msg) {
   $state.StatusFlash = $msg
   $state.StatusFlashUntil = [DateTime]::UtcNow.AddSeconds(2.6)
   $state.ConfigDirty = $true
 }
 
+function Position-InputPopover {
+  $vsL = [System.Windows.SystemParameters]::VirtualScreenLeft
+  $vsT = [System.Windows.SystemParameters]::VirtualScreenTop
+  $vsR = $vsL + [System.Windows.SystemParameters]::VirtualScreenWidth
+  $vsB = $vsT + [System.Windows.SystemParameters]::VirtualScreenHeight
+  $wantL = $orbWin.Left + ($orbWin.Width - $inputWin.Width) / 2.0
+  $wantT = $orbWin.Top - $inputWin.Height - 6
+  if ($wantT -lt ($vsT + 8)) { $wantT = $orbWin.Top + $orbWin.Height + 6 }
+  $inputWin.Left = [Math]::Max($vsL + 8, [Math]::Min($vsR - $inputWin.Width - 8, $wantL))
+  $inputWin.Top = [Math]::Max($vsT + 8, [Math]::Min($vsB - $inputWin.Height - 8, $wantT))
+}
+
+function Set-InputOpen([bool]$open) {
+  $state.InputOpen = $open
+  if ($open) {
+    if ($state.ClickThrough) { Toggle-ClickThrough $true }
+    Position-InputPopover
+    $inputWin.Visibility = [System.Windows.Visibility]::Visible
+    $inputWin.Activate() | Out-Null
+    $inputBox.Focus() | Out-Null
+  } else {
+    $inputWin.Visibility = [System.Windows.Visibility]::Collapsed
+  }
+}
+
 function Toggle-ClickThrough([bool]$syncServer) {
   $next = -not [bool]$state.ClickThrough
   $state.ClickThrough = $next
-  $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($hudWin)).Handle
-  [TarsHudWin32]::SetClickThrough($hwnd, $next)
-  if ($next) {
-    $state.InputOpen = $false
-    $inputRow.Visibility = [System.Windows.Visibility]::Collapsed
+  if ($script:orbHwndRef -ne [IntPtr]::Zero) {
+    [TarsHudWin32]::SetClickThrough($script:orbHwndRef, $next)
   }
+  if ($next) { Set-InputOpen $false }
   $state.ConfigDirty = $true
-  Set-Flash ($(if ($next) { '已锁定穿透' } else { '已解锁交互' }))
+  Set-Flash ($(if ($next) { '穿透' } else { '可拖' }))
   if ($syncServer) {
     Invoke-BgAction 'POST' '/api/see/hud/config' @{ clickThrough = $next } 'see' 'see' 'hud-config'
   }
@@ -494,6 +502,7 @@ function Trigger-Interrupt([string]$reason = 'overlay_hotkey', [string]$flashMsg
   Stop-LocalAudio
   $state.PendingReticle = $null
   $state.ReticleDirty = $true
+  $shimmerRing.Opacity = 0.0
   Set-Flash $flashMsg
   Invoke-BgAction 'POST' '/api/see/hud/interrupt' @{ reason = $reason } 'see' 'see' 'hud-interrupt'
 }
@@ -502,39 +511,29 @@ function Submit-Utterance {
   $txt = $inputBox.Text.Trim()
   if (-not $txt) { return }
   $inputBox.Text = ''
-  Set-Flash '已发送…'
+  Set-InputOpen $false
+  $state.LastSubUtc = [DateTime]::UtcNow
+  Set-Flash '已发送'
   Invoke-BgAction 'POST' '/api/see/hud/utterance' @{ text = $txt; forwardToBrain = $true } 'see' 'see' 'hud-utterance'
 }
 
-# Wire UI events
-$headerBar.Add_MouseLeftButtonDown({
+# Wire Orb drag & button events (Orb NEVER resizes, always draggable!)
+$orbDragBar.Add_MouseLeftButtonDown({
   if (-not $state.ClickThrough) {
-    try { $hudWin.DragMove() } catch { }
+    try { $orbWin.DragMove() } catch { }
+    if ($state.InputOpen) { Position-InputPopover }
   }
 })
-$btnExpand.Add_Click({
-  $state.LastActivityUtc = [DateTime]::UtcNow
-  Set-HudCollapsed $false
-})
+$btnStop.Add_Click({ Trigger-Interrupt 'overlay_stop_btn' '已打断' })
+$btnInput.Add_Click({ Set-InputOpen (-not [bool]$state.InputOpen) })
 $btnLock.Add_Click({ Toggle-ClickThrough $true })
-$btnInterrupt.Add_Click({ Trigger-Interrupt })
-$btnInput.Add_Click({
-  $state.LastActivityUtc = [DateTime]::UtcNow
-  if ($state.Collapsed) { Set-HudCollapsed $false }
-  $state.InputOpen = -not $state.InputOpen
-  $inputRow.Visibility = if ($state.InputOpen) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-  if ($state.InputOpen) {
-    $hudWin.Activate() | Out-Null
-    $inputBox.Focus() | Out-Null
-  }
-})
 $btnClose.Add_Click({
   $state.Closing = $true
   Stop-LocalAudio
   if ($PidFile -and (Test-Path $PidFile)) {
     try { Remove-Item -Path $PidFile -Force } catch { }
   }
-  $hudWin.Close()
+  $orbWin.Close()
 })
 $btnSend.Add_Click({ Submit-Utterance })
 $inputBox.Add_KeyDown({
@@ -543,13 +542,12 @@ $inputBox.Add_KeyDown({
     Submit-Utterance
     $e.Handled = $true
   } elseif ($e.Key -eq [System.Windows.Input.Key]::Escape) {
-    $state.InputOpen = $false
-    $inputRow.Visibility = [System.Windows.Visibility]::Collapsed
+    Set-InputOpen $false
     $e.Handled = $true
   }
 })
 
-# Background SSE listener runspace
+# ==================== Background SSE Listener Runspace ====================
 $sseRunspace = [runspacefactory]::CreateRunspace()
 $sseRunspace.Open()
 $ssePs = [powershell]::Create()
@@ -579,10 +577,7 @@ $ssePs.Runspace = $sseRunspace
         $line = $reader.ReadLine()
         if ($null -eq $line) { break }
         if ($line.StartsWith(':')) { continue }
-        if ($line.StartsWith('event:')) {
-          $evName = $line.Substring(6).Trim()
-          continue
-        }
+        if ($line.StartsWith('event:')) { $evName = $line.Substring(6).Trim(); continue }
         if ($line.StartsWith('data:')) {
           if ($dataBuf.Length -gt 0) { [void]$dataBuf.Append("`n") }
           [void]$dataBuf.Append($line.Substring(5).TrimStart())
@@ -610,11 +605,7 @@ $ssePs.Runspace = $sseRunspace
                 $shared.Subtitles.Clear()
                 if ($payload.subtitles) {
                   foreach ($it in $payload.subtitles) {
-                    [void]$shared.Subtitles.Add(@{
-                      role = [string]$it.role
-                      speaker = [string]$it.speaker
-                      text = [string]$it.text
-                    })
+                    [void]$shared.Subtitles.Add(@{ role = [string]$it.role; speaker = [string]$it.speaker; text = [string]$it.text })
                   }
                 }
                 $shared.Dirty = $true
@@ -622,15 +613,9 @@ $ssePs.Runspace = $sseRunspace
               }
               'subtitle' {
                 if ($payload.item) {
-                  [void]$shared.Subtitles.Add(@{
-                    role = [string]$payload.item.role
-                    speaker = [string]$payload.item.speaker
-                    text = [string]$payload.item.text
-                  })
+                  [void]$shared.Subtitles.Add(@{ role = [string]$payload.item.role; speaker = [string]$payload.item.speaker; text = [string]$payload.item.text })
                   while ($shared.Subtitles.Count -gt 40) { $shared.Subtitles.RemoveAt(0) }
-                  $shared.LastActivityUtc = [DateTime]::UtcNow
-                  $shared.Collapsed = $false
-                  $shared.CollapseDirty = $true
+                  $shared.LastSubUtc = [DateTime]::UtcNow
                   $shared.Dirty = $true
                 }
               }
@@ -661,23 +646,21 @@ $ssePs.Runspace = $sseRunspace
               'status' {
                 $shared.AgentStatus = if ($payload.status) { [string]$payload.status } else { 'idle' }
                 $shared.AgentStatusLabel = if ($payload.label) { [string]$payload.label } else { '' }
-                if ($shared.AgentStatus -ne 'idle') {
-                  $shared.LastActivityUtc = [DateTime]::UtcNow
-                  $shared.Collapsed = $false
-                  $shared.CollapseDirty = $true
-                }
+                if ($shared.AgentStatus -ne 'idle') { $shared.LastSubUtc = [DateTime]::UtcNow }
                 $shared.ConfigDirty = $true
               }
               'reticle' {
                 $shared.PendingReticle = $payload.reticle
                 $shared.ReticleHideAt = [DateTime]::UtcNow.AddMilliseconds(2200)
                 $shared.CursorSeq = [int]$shared.CursorSeq + 1
-                $shared.LastActivityUtc = [DateTime]::UtcNow
+                $shared.LastSubUtc = [DateTime]::UtcNow
                 $shared.ReticleDirty = $true
               }
               'interrupt' {
                 if ($null -ne $payload.generation) { $shared.Generation = [int]$payload.generation }
                 else { $shared.Generation = [int]$shared.Generation + 1 }
+                $shared.AgentStatus = 'idle'
+                $shared.AgentStatusLabel = ''
                 $shared.SpeechQueue.Clear()
                 $p = $shared.ActivePlayer
                 if ($p) { try { $p.Stop() } catch { }; $shared.ActivePlayer = $null }
@@ -691,10 +674,7 @@ $ssePs.Runspace = $sseRunspace
                 if ($shared.AutoSpeakReplies -and $shared.OverlayAudioEnabled -and $payload.chunks) {
                   $gen = [int]$payload.generation
                   foreach ($ch in $payload.chunks) {
-                    $shared.SpeechQueue.Enqueue(@{
-                      generation = $gen
-                      text = [string]$ch.text
-                    })
+                    $shared.SpeechQueue.Enqueue(@{ generation = $gen; text = [string]$ch.text })
                   }
                 }
               }
@@ -716,7 +696,7 @@ $ssePs.Runspace = $sseRunspace
 }).AddArgument($state)
 $null = $ssePs.BeginInvoke()
 
-# Background pipelined TTS worker runspace
+# ==================== Background Pipelined TTS Worker Runspace ====================
 $ttsRunspace = [runspacefactory]::CreateRunspace()
 $ttsRunspace.Open()
 $ttsPs = [powershell]::Create()
@@ -739,15 +719,11 @@ $ttsPs.Runspace = $ttsRunspace
     $resp = $client.SendAsync($req).GetAwaiter().GetResult()
     $resJson = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
     if (-not $resp.IsSuccessStatusCode -or -not $resJson.id) { return $null }
-    $audioBytes = $client.GetByteArrayAsync("$origin/api/tts/audio?id=$([Uri]::EscapeDataString([string]$resJson.id))").GetAwaiter().GetResult()
-    return $audioBytes
+    return $client.GetByteArrayAsync("$origin/api/tts/audio?id=$([Uri]::EscapeDataString([string]$resJson.id))").GetAwaiter().GetResult()
   }
 
   while (-not $shared.Closing) {
-    if ($shared.SpeechQueue.Count -eq 0) {
-      Start-Sleep -Milliseconds 60
-      continue
-    }
+    if ($shared.SpeechQueue.Count -eq 0) { Start-Sleep -Milliseconds 60; continue }
     $item = $shared.SpeechQueue.Dequeue()
     if (-not $item) { continue }
     $gen = [int]$item.generation
@@ -757,7 +733,6 @@ $ttsPs.Runspace = $ttsRunspace
     try {
       $wavBytes = Fetch-TtsWav $txt ([string]$shared.TtsVoice) ([string]$shared.Origin)
       if (-not $wavBytes -or $gen -ne [int]$shared.Generation -or $shared.Closing) { continue }
-      # Soft echo ducking: notify SenseVoice :6006 while speaking over external speakers
       try {
         $spOn = New-Object System.Net.Http.StringContent('{"speaking":true}', [System.Text.Encoding]::UTF8, 'application/json')
         $null = $client.PostAsync('http://127.0.0.1:6006/control', $spOn).GetAwaiter().GetResult()
@@ -784,54 +759,44 @@ $ttsPs.Runspace = $ttsRunspace
 }).AddArgument($state)
 $null = $ttsPs.BeginInvoke()
 
-# Register Win32 global hotkeys & apply initial window styles on SourceInitialized
-$hwndRef = [IntPtr]::Zero
-$hudWin.Add_SourceInitialized({
-  $script:hwndRef = (New-Object System.Windows.Interop.WindowInteropHelper($hudWin)).Handle
-  [TarsHudWin32]::SetClickThrough($script:hwndRef, [bool]$state.ClickThrough)
-  $src = [System.Windows.Interop.HwndSource]::FromHwnd($script:hwndRef)
+# ==================== Win32 Styles & Global Hotkeys ====================
+$orbWin.Add_SourceInitialized({
+  $script:orbHwndRef = (New-Object System.Windows.Interop.WindowInteropHelper($orbWin)).Handle
+  [TarsHudWin32]::SetClickThrough($script:orbHwndRef, [bool]$state.ClickThrough)
+  $src = [System.Windows.Interop.HwndSource]::FromHwnd($script:orbHwndRef)
   $src.AddHook({
     param($hwnd, $msg, $wParam, $lParam, [ref]$handled)
     if ($msg -eq [TarsHudWin32]::WM_HOTKEY) {
-      $id = $wParam.ToInt32()
-      switch ($id) {
+      switch ($wParam.ToInt32()) {
         9001 {
-          # Toggle visibility
-          if ($hudWin.Visibility -eq [System.Windows.Visibility]::Visible) {
-            $hudWin.Visibility = [System.Windows.Visibility]::Collapsed
-          } else {
-            $hudWin.Visibility = [System.Windows.Visibility]::Visible
-          }
+          $nextVis = if ($orbWin.Visibility -eq [System.Windows.Visibility]::Visible) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
+          $orbWin.Visibility = $nextVis
+          $captionWin.Visibility = $nextVis
+          if ($nextVis -ne [System.Windows.Visibility]::Visible) { Set-InputOpen $false }
           $handled.Value = $true
         }
-        9002 {
-          Toggle-ClickThrough $true
-          $handled.Value = $true
-        }
-        9003 {
-          Trigger-Interrupt
-          $handled.Value = $true
-        }
+        9002 { Toggle-ClickThrough $true; $handled.Value = $true }
+        9003 { Trigger-Interrupt 'overlay_hotkey' '已打断'; $handled.Value = $true }
         9004 {
-          $hudWin.Visibility = [System.Windows.Visibility]::Visible
-          if ($state.ClickThrough) { Toggle-ClickThrough $true }
-          $state.LastActivityUtc = [DateTime]::UtcNow
-          Set-HudCollapsed $false
-          $state.InputOpen = $true
-          $inputRow.Visibility = [System.Windows.Visibility]::Visible
-          $hudWin.Activate() | Out-Null
-          $inputBox.Focus() | Out-Null
+          $orbWin.Visibility = [System.Windows.Visibility]::Visible
+          $captionWin.Visibility = [System.Windows.Visibility]::Visible
+          Set-InputOpen $true
           $handled.Value = $true
         }
       }
     }
     return [IntPtr]::Zero
   })
-  # Alt+Shift+H / L / X / Space
-  [void][TarsHudWin32]::RegisterHotKey($script:hwndRef, 9001, ([TarsHudWin32]::MOD_ALT -bor [TarsHudWin32]::MOD_SHIFT), 0x48)
-  [void][TarsHudWin32]::RegisterHotKey($script:hwndRef, 9002, ([TarsHudWin32]::MOD_ALT -bor [TarsHudWin32]::MOD_SHIFT), 0x4C)
-  [void][TarsHudWin32]::RegisterHotKey($script:hwndRef, 9003, ([TarsHudWin32]::MOD_ALT -bor [TarsHudWin32]::MOD_SHIFT), 0x58)
-  [void][TarsHudWin32]::RegisterHotKey($script:hwndRef, 9004, ([TarsHudWin32]::MOD_ALT -bor [TarsHudWin32]::MOD_SHIFT), 0x20)
+  [void][TarsHudWin32]::RegisterHotKey($script:orbHwndRef, 9001, ([TarsHudWin32]::MOD_ALT -bor [TarsHudWin32]::MOD_SHIFT), 0x48)
+  [void][TarsHudWin32]::RegisterHotKey($script:orbHwndRef, 9002, ([TarsHudWin32]::MOD_ALT -bor [TarsHudWin32]::MOD_SHIFT), 0x4C)
+  [void][TarsHudWin32]::RegisterHotKey($script:orbHwndRef, 9003, ([TarsHudWin32]::MOD_ALT -bor [TarsHudWin32]::MOD_SHIFT), 0x58)
+  [void][TarsHudWin32]::RegisterHotKey($script:orbHwndRef, 9004, ([TarsHudWin32]::MOD_ALT -bor [TarsHudWin32]::MOD_SHIFT), 0x20)
+})
+
+# Caption window is ALWAYS 100% click-through (never blocks dragging or apps underneath!)
+$captionWin.Add_SourceInitialized({
+  $ch = (New-Object System.Windows.Interop.WindowInteropHelper($captionWin)).Handle
+  [TarsHudWin32]::SetClickThrough($ch, $true)
 })
 
 $retWin.Add_SourceInitialized({
@@ -841,47 +806,17 @@ $retWin.Add_SourceInitialized({
   [TarsHudWin32]::SpanVirtualScreen($script:retHwndRef, $vs.Left, $vs.Top, $vs.Width, $vs.Height)
 })
 
-# Periodic UI refresh timer (runs on STA thread, lightweight 33ms for smooth cursor & follow damping)
+# ==================== 33ms Animation, Tracking & Safety Loop ====================
 $uiTimer = New-Object System.Windows.Threading.DispatcherTimer
 $uiTimer.Interval = [TimeSpan]::FromMilliseconds(33)
 $lastAppliedClickThrough = $null
+$capCurOpacity = 0.0
+
 $uiTimer.Add_Tick({
-  if ($state.Closing) {
-    $uiTimer.Stop()
-    return
-  }
+  if ($state.Closing) { $uiTimer.Stop(); return }
   $nowUtc = [DateTime]::UtcNow
 
-  # Auto-collapse to compact pill after 12s idle; auto-expand on any conversation/activity
-  if ($state.CollapseDirty) {
-    Set-HudCollapsed ([bool]$state.Collapsed)
-  }
-  $idleSec = ($nowUtc - $state.LastActivityUtc).TotalSeconds
-  if ($agentBusy -or $isSpeakingNow -or $state.InputOpen) {
-    $state.LastActivityUtc = $nowUtc
-    if ($state.Collapsed) { Set-HudCollapsed $false }
-  } elseif (-not $state.Collapsed -and -not $hudWin.IsMouseOver -and $idleSec -ge 12.0) {
-    Set-HudCollapsed $true
-  }
-
-  # Sync click-through & config chrome
-  if ($state.ConfigDirty -or ($lastAppliedClickThrough -ne [bool]$state.ClickThrough)) {
-    $state.ConfigDirty = $false
-    $ct = [bool]$state.ClickThrough
-    if ($script:hwndRef -ne [IntPtr]::Zero -and $lastAppliedClickThrough -ne $ct) {
-      [TarsHudWin32]::SetClickThrough($script:hwndRef, $ct)
-      $lastAppliedClickThrough = $ct
-    }
-    $hudWin.Opacity = [Math]::Max(0.45, [Math]::Min(0.98, [double]$state.Opacity))
-    $ledDot.Fill = if ($state.SseConnected) { $brushOk } else { $brushWarn }
-    $modeText.Text = if ($modeLabels.ContainsKey($state.Mode)) { $modeLabels[$state.Mode] } else { [string]$state.Mode }
-    $modeText.Foreground = if ($state.Mode -eq 'control') { $brushWarn } else { $brushCyan }
-    $lockText.Text = if ($ct) { '穿透中' } else { '可交互' }
-    $lockText.Foreground = if ($ct) { $brushWarn } else { $brushDim }
-    $btnLock.Content = if ($ct) { '解锁' } else { '穿透' }
-  }
-
-  # Layer 4 Safety Takeover: Double-Esc + Aggressive Physical Mouse Shake during active turn
+  # Human Takeover Safety: Double-Esc + Aggressive Mouse Shake
   $agentBusy = [string]$state.AgentStatus -ne 'idle'
   $isSpeakingNow = ($null -ne $state.ActivePlayer)
   $escDown = ([TarsHudWin32]::GetAsyncKeyState(0x1B) -band 0x8000) -ne 0
@@ -890,7 +825,7 @@ $uiTimer.Add_Tick({
       if (($nowUtc - $script:lastEscTapUtc).TotalMilliseconds -le 420 -and ($nowUtc - $script:lastOverrideUtc).TotalMilliseconds -gt 900) {
         $script:lastOverrideUtc = $nowUtc
         $script:lastEscTapUtc = [DateTime]::MinValue
-        Trigger-Interrupt 'human_double_esc' 'Esc×2 已交还控制权'
+        Trigger-Interrupt 'human_double_esc' 'Esc×2 停'
       } else {
         $script:lastEscTapUtc = $nowUtc
       }
@@ -906,7 +841,7 @@ $uiTimer.Add_Tick({
         $mdy = $mp.Y - $script:lastMousePt.Y
         if (($mdx * $mdx + $mdy * $mdy) -ge (180 * 180)) {
           $script:lastOverrideUtc = $nowUtc
-          Trigger-Interrupt 'human_mouse_override' '已检测到手动接管'
+          Trigger-Interrupt 'human_mouse_override' '已接管'
         }
       }
       if (($nowUtc - $script:lastMouseSampleUtc).TotalMilliseconds -ge 120 -or $null -eq $script:lastMousePt) {
@@ -918,46 +853,56 @@ $uiTimer.Add_Tick({
     $script:lastMousePt = $null
   }
 
+  # Sync Orb chrome
+  if ($state.ConfigDirty -or ($lastAppliedClickThrough -ne [bool]$state.ClickThrough)) {
+    $state.ConfigDirty = $false
+    $ct = [bool]$state.ClickThrough
+    if ($script:orbHwndRef -ne [IntPtr]::Zero -and $lastAppliedClickThrough -ne $ct) {
+      [TarsHudWin32]::SetClickThrough($script:orbHwndRef, $ct)
+      $lastAppliedClickThrough = $ct
+    }
+    $orbWin.Opacity = [Math]::Max(0.45, [Math]::Min(0.98, [double]$state.Opacity))
+    $ledDot.Fill = if ($agentBusy) { $brushWarn } elseif ($state.SseConnected) { $brushOk } else { $brushBad }
+    $modeText.Text = if ($modeShortLabels.ContainsKey($state.Mode)) { $modeShortLabels[$state.Mode] } else { [string]$state.Mode }
+    $modeText.Foreground = if ($state.Mode -eq 'control') { $brushWarn } else { $brushCyan }
+    $orbCard.BorderBrush = if ($state.Mode -eq 'control') { $brushWarn } else { (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#6658c4dc') }
+    $btnLock.Content = if ($ct) { '解' } else { '锁' }
+    $btnLock.Foreground = if ($ct) { $brushWarn } else { $brushDim }
+  }
+  $btnStop.Visibility = if ($agentBusy -or $isSpeakingNow) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+
   if ($state.StatusFlash -and $nowUtc -lt $state.StatusFlashUntil) {
-    $statusText.Text = [string]$state.StatusFlash
+    $orbStatus.Text = [string]$state.StatusFlash
   } elseif ($agentBusy) {
-    $phaseLabel = if ($state.AgentStatusLabel) { [string]$state.AgentStatusLabel } else {
+    $orbStatus.Text = if ($state.AgentStatusLabel) { [string]$state.AgentStatusLabel } else {
       switch ([string]$state.AgentStatus) {
-        'observing' { '看屏中…' }
-        'thinking' { '思考中…' }
-        'acting' { '执行中…' }
-        'retrying' { '纠偏重试…' }
+        'observing' { '看屏…' }
+        'thinking' { '思考…' }
+        'acting' { '执行…' }
+        'retrying' { '纠偏…' }
         default { '' }
       }
     }
-    $statusText.Text = $phaseLabel
-  } elseif ($statusText.Text) {
-    $statusText.Text = ''
+  } elseif ($orbStatus.Text) {
+    $orbStatus.Text = ''
     $state.StatusFlash = ''
   }
 
-  # Subtitle rendering
+  # Render Detached Subtitle Bubble (only last 3 lines for clean Skydive feel)
   if ($state.Dirty) {
     $state.Dirty = $false
     $subBox.Children.Clear()
     $count = $state.Subtitles.Count
-    if ($count -eq 0) {
-      $empty = New-Object System.Windows.Controls.TextBlock
-      $empty.Text = '已连接实时伴随字幕流 · 等待对话或陪看旁白…'
-      $empty.FontFamily = New-Object System.Windows.Media.FontFamily('Microsoft YaHei UI')
-      $empty.FontSize = 12
-      $empty.Foreground = $brushDim
-      [void]$subBox.Children.Add($empty)
-    } else {
-      $start = [Math]::Max(0, $count - 5)
+    if ($count -gt 0) {
+      $start = [Math]::Max(0, $count - 3)
       for ($i = $start; $i -lt $count; $i++) {
         $it = $state.Subtitles[$i]
         $tb = New-Object System.Windows.Controls.TextBlock
         $tb.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $tb.FontFamily = New-Object System.Windows.Media.FontFamily('Microsoft YaHei UI')
-        $tb.FontSize = if ($i -eq ($count - 1)) { 13.5 } else { 11.5 }
+        $tb.FontSize = if ($i -eq ($count - 1)) { 13 } else { 11 }
         $tb.Opacity = if ($i -eq ($count - 1)) { 1.0 } else { 0.72 }
-        $tb.Margin = New-Object System.Windows.Thickness(0, 1, 0, 2)
+        $tb.Margin = New-Object System.Windows.Thickness(0, 1, 0, 1)
         if ($state.ShowSpeakerLabel) {
           $rWho = New-Object System.Windows.Documents.Run("[$($it.speaker)] ")
           $rWho.FontFamily = New-Object System.Windows.Media.FontFamily('Consolas')
@@ -972,7 +917,16 @@ $uiTimer.Add_Tick({
     }
   }
 
-  # Reticle & safe draw-only annotation overlay rendering
+  # Smooth auto fade-in / fade-out of the detached click-through caption bubble
+  $idleSec = ($nowUtc - $state.LastSubUtc).TotalSeconds
+  $wantCapOpacity = if ($state.Subtitles.Count -gt 0 -and ($agentBusy -or $isSpeakingNow -or $idleSec -lt 10.0)) { 0.94 } else { 0.0 }
+  if ([Math]::Abs($wantCapOpacity - $capCurOpacity) -gt 0.01) {
+    $step = if ($wantCapOpacity -gt $capCurOpacity) { 0.16 } else { 0.05 }
+    $script:capCurOpacity = if ($wantCapOpacity -gt $capCurOpacity) { [Math]::Min($wantCapOpacity, $capCurOpacity + $step) } else { [Math]::Max($wantCapOpacity, $capCurOpacity - $step) }
+    $captionWin.Opacity = $capCurOpacity
+  }
+
+  # Render Reticle / Annotations on full 3-monitor overlay
   if ($state.ReticleDirty) {
     $state.ReticleDirty = $false
     $retCanvas.Children.Clear()
@@ -987,113 +941,60 @@ $uiTimer.Add_Tick({
 
       if ($ret.kind -eq 'box' -or $ret.kind -eq 'highlight') {
         $rect = New-Object System.Windows.Shapes.Rectangle
-        $rect.Width = $rw
-        $rect.Height = $rh
-        $rect.Stroke = $accentBrush
-        $rect.StrokeThickness = 2
-        if ($ret.kind -eq 'highlight') {
-          $rect.Fill = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#266CBBD8')
-        }
+        $rect.Width = $rw; $rect.Height = $rh; $rect.Stroke = $accentBrush; $rect.StrokeThickness = 2
+        if ($ret.kind -eq 'highlight') { $rect.Fill = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#266CBBD8') }
         [System.Windows.Controls.Canvas]::SetLeft($rect, $rx)
         [System.Windows.Controls.Canvas]::SetTop($rect, $ry)
         [void]$retCanvas.Children.Add($rect)
       } elseif ($ret.kind -eq 'circle') {
         $ring = New-Object System.Windows.Shapes.Ellipse
-        $ring.Width = $rw
-        $ring.Height = $rw
-        $ring.Stroke = $accentBrush
-        $ring.StrokeThickness = 2.5
+        $ring.Width = $rw; $ring.Height = $rw; $ring.Stroke = $accentBrush; $ring.StrokeThickness = 2.5
         [System.Windows.Controls.Canvas]::SetLeft($ring, $rx - ($rw / 2.0))
         [System.Windows.Controls.Canvas]::SetTop($ring, $ry - ($rw / 2.0))
         [void]$retCanvas.Children.Add($ring)
       } elseif ($ret.kind -eq 'arrow' -and $null -ne $ret.toX -and $null -ne $ret.toY) {
-        $tx = [double]$ret.toX * $retWin.Width
-        $ty = [double]$ret.toY * $retWin.Height
+        $tx = [double]$ret.toX * $retWin.Width; $ty = [double]$ret.toY * $retWin.Height
         $line = New-Object System.Windows.Shapes.Line
-        $line.X1 = $rx; $line.Y1 = $ry
-        $line.X2 = $tx; $line.Y2 = $ty
-        $line.Stroke = $accentBrush
-        $line.StrokeThickness = 2.5
+        $line.X1 = $rx; $line.Y1 = $ry; $line.X2 = $tx; $line.Y2 = $ty; $line.Stroke = $accentBrush; $line.StrokeThickness = 2.5
         [void]$retCanvas.Children.Add($line)
-        $headDot = New-Object System.Windows.Shapes.Ellipse
-        $headDot.Width = 10; $headDot.Height = 10
-        $headDot.Fill = $brushWarn
-        [System.Windows.Controls.Canvas]::SetLeft($headDot, $tx - 5)
-        [System.Windows.Controls.Canvas]::SetTop($headDot, $ty - 5)
-        [void]$retCanvas.Children.Add($headDot)
       } else {
         $ring = New-Object System.Windows.Shapes.Ellipse
-        $ring.Width = 34
-        $ring.Height = 34
-        $ring.Stroke = $brushCyan
-        $ring.StrokeThickness = 2
+        $ring.Width = 34; $ring.Height = 34; $ring.Stroke = $brushCyan; $ring.StrokeThickness = 2
         [System.Windows.Controls.Canvas]::SetLeft($ring, $rx - 17)
         [System.Windows.Controls.Canvas]::SetTop($ring, $ry - 17)
         [void]$retCanvas.Children.Add($ring)
-
-        $dot = New-Object System.Windows.Shapes.Ellipse
-        $dot.Width = 6
-        $dot.Height = 6
-        $dot.Fill = $brushWarn
-        [System.Windows.Controls.Canvas]::SetLeft($dot, $rx - 3)
-        [System.Windows.Controls.Canvas]::SetTop($dot, $ry - 3)
-        [void]$retCanvas.Children.Add($dot)
-
         if ($ret.kind -eq 'arc_drag' -and $null -ne $ret.toX -and $null -ne $ret.toY) {
           $line = New-Object System.Windows.Shapes.Line
           $line.X1 = $rx; $line.Y1 = $ry
-          $line.X2 = [double]$ret.toX * $retWin.Width
-          $line.Y2 = [double]$ret.toY * $retWin.Height
-          $line.Stroke = $brushCyan
-          $line.StrokeThickness = 2
+          $line.X2 = [double]$ret.toX * $retWin.Width; $line.Y2 = [double]$ret.toY * $retWin.Height
+          $line.Stroke = $brushCyan; $line.StrokeThickness = 2
           $dashDrag = New-Object System.Windows.Media.DoubleCollection
-          [void]$dashDrag.Add(4.0)
-          [void]$dashDrag.Add(3.0)
+          [void]$dashDrag.Add(4.0); [void]$dashDrag.Add(3.0)
           $line.StrokeDashArray = $dashDrag
           [void]$retCanvas.Children.Add($line)
         }
       }
-
       if ($ret.label) {
         $tag = New-Object System.Windows.Controls.Border
         $tag.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#CC0B1118')
-        $tag.BorderBrush = $brushCyan
-        $tag.BorderThickness = New-Object System.Windows.Thickness(1)
-        $tag.CornerRadius = New-Object System.Windows.CornerRadius(3)
+        $tag.BorderBrush = $brushCyan; $tag.BorderThickness = New-Object System.Windows.Thickness(1); $tag.CornerRadius = New-Object System.Windows.CornerRadius(3)
         $tag.Padding = New-Object System.Windows.Thickness(6, 2, 6, 2)
         $lbl = New-Object System.Windows.Controls.TextBlock
-        $lbl.Text = [string]$ret.label
-        $lbl.FontFamily = New-Object System.Windows.Media.FontFamily('Consolas')
-        $lbl.FontSize = 11
-        $lbl.Foreground = $brushCyan
+        $lbl.Text = [string]$ret.label; $lbl.FontFamily = New-Object System.Windows.Media.FontFamily('Consolas'); $lbl.FontSize = 11; $lbl.Foreground = $brushCyan
         $tag.Child = $lbl
         [System.Windows.Controls.Canvas]::SetLeft($tag, $rx + 20)
         [System.Windows.Controls.Canvas]::SetTop($tag, $ry - 12)
         [void]$retCanvas.Children.Add($tag)
       }
       $retWin.Visibility = [System.Windows.Visibility]::Visible
-      # Trigger smooth AI virtual cursor movement to reticle target
       if ($state.VirtualCursorEnabled -and $vcLastSeq -ne [int]$state.CursorSeq) {
         $script:vcLastSeq = [int]$state.CursorSeq
-        $script:vcTargetX = $rx
-        $script:vcTargetY = $ry
+        $script:vcTargetX = $rx; $script:vcTargetY = $ry
         $script:vcIsControl = -not $isDrawOnly
         $script:vcActiveUntil = $nowUtc.AddSeconds(6.5)
         $script:vcOpacity = 1.0
-        if ($ret.kind -in @('click', 'double_click', 'arc_drag', 'circle', 'box', 'highlight')) {
-          $script:vcRippleStart = $nowUtc
-        }
-        $kLabel = switch ([string]$ret.kind) {
-          'click' { '点击' }
-          'double_click' { '双击' }
-          'arc_drag' { '拖拽' }
-          'circle' { '圈选' }
-          'box' { '框选' }
-          'arrow' { '指向' }
-          'highlight' { '高亮' }
-          default { '定位' }
-        }
-        $cursorLabel.Text = if ($ret.label) { [string]$ret.label } else { $kLabel }
+        if ($ret.kind -in @('click', 'double_click', 'arc_drag', 'circle', 'box', 'highlight')) { $script:vcRippleStart = $nowUtc }
+        $cursorLabel.Text = if ($ret.label) { [string]$ret.label } else { [string]$ret.kind }
       }
     } else {
       $retCanvas.Children.Clear()
@@ -1103,8 +1004,7 @@ $uiTimer.Add_Tick({
     $state.PendingReticle = $null
   }
 
-  # Animate persistent AI virtual cursor, thinking shimmer & click ripple on CursorCanvas
-  # In 'control' (鼠标操控) mode, keep her virtual cursor ALWAYS visible across all monitors
+  # Persistent AI Virtual Cursor + Thinking Shimmer Ring
   $vcAlwaysOn = ($state.Mode -eq 'control') -and [bool]$state.VirtualCursorEnabled
   if ($vcAlwaysOn) {
     $script:vcIsControl = $true
@@ -1112,51 +1012,31 @@ $uiTimer.Add_Tick({
   }
   $vcActive = [bool]$state.VirtualCursorEnabled -and ($vcAlwaysOn -or $agentBusy -or ($nowUtc -lt $vcActiveUntil))
   if ($vcActive -or $vcOpacity -gt 0.02) {
-    $dx = $vcTargetX - $vcCurX
-    $dy = $vcTargetY - $vcCurY
+    $dx = $vcTargetX - $vcCurX; $dy = $vcTargetY - $vcCurY
     if ([Math]::Abs($dx) -gt 0.4 -or [Math]::Abs($dy) -gt 0.4) {
-      $script:vcCurX += $dx * 0.24
-      $script:vcCurY += $dy * 0.24
+      $script:vcCurX += $dx * 0.24; $script:vcCurY += $dy * 0.24
     } else {
-      $script:vcCurX = $vcTargetX
-      $script:vcCurY = $vcTargetY
+      $script:vcCurX = $vcTargetX; $script:vcCurY = $vcTargetY
     }
-    if ($vcActive) {
-      $script:vcOpacity = [Math]::Min(1.0, $vcOpacity + 0.18)
-    } else {
-      $script:vcOpacity = [Math]::Max(0.0, $vcOpacity - 0.08)
-    }
+    $script:vcOpacity = if ($vcActive) { [Math]::Min(1.0, $vcOpacity + 0.18) } else { [Math]::Max(0.0, $vcOpacity - 0.08) }
     $cBrush = if ([string]$state.AgentStatus -eq 'retrying') { $brushBad } elseif ($vcIsControl -or [string]$state.AgentStatus -eq 'acting') { $brushWarn } else { $brushCyan }
-    $cursorArrow.Stroke = $cBrush
-    $cursorBadge.BorderBrush = $cBrush
-    $cursorLabel.Foreground = $cBrush
+    $cursorArrow.Stroke = $cBrush; $cursorBadge.BorderBrush = $cBrush; $cursorLabel.Foreground = $cBrush
     $cursorArrow.Opacity = $vcOpacity
     [System.Windows.Controls.Canvas]::SetLeft($cursorArrow, $vcCurX)
     [System.Windows.Controls.Canvas]::SetTop($cursorArrow, $vcCurY)
-    $showBadge = ($cursorLabel.Text -ne '' -or $agentBusy) -and ($vcOpacity -gt 0.1)
     if ($agentBusy) {
-      $cursorLabel.Text = if ($state.AgentStatusLabel) { [string]$state.AgentStatusLabel } else {
-        switch ([string]$state.AgentStatus) {
-          'observing' { '看屏中…' }
-          'thinking' { '思考中…' }
-          'acting' { '执行中…' }
-          'retrying' { '纠偏中…' }
-          default { 'AI 鼠标' }
-        }
-      }
+      $cursorLabel.Text = if ($state.AgentStatusLabel) { [string]$state.AgentStatusLabel } else { '思考中…' }
     }
+    $showBadge = ($cursorLabel.Text -ne '' -or $agentBusy) -and ($vcOpacity -gt 0.1)
     $cursorBadge.Opacity = if ($showBadge) { $vcOpacity } else { 0.0 }
     if ($showBadge) {
       [System.Windows.Controls.Canvas]::SetLeft($cursorBadge, $vcCurX + 16)
       [System.Windows.Controls.Canvas]::SetTop($cursorBadge, $vcCurY + 14)
     }
-    # Thinking/Observing/Acting Shimmer Ring (Skydive-style living halo)
     if ($agentBusy) {
       $pulse = 0.5 + 0.5 * [Math]::Sin($nowUtc.Ticks / 1200000.0)
       $ssz = 26.0 + ($pulse * 18.0)
-      $shimmerRing.Width = $ssz
-      $shimmerRing.Height = $ssz
-      $shimmerRing.Stroke = $cBrush
+      $shimmerRing.Width = $ssz; $shimmerRing.Height = $ssz; $shimmerRing.Stroke = $cBrush
       $shimmerRing.Opacity = (0.35 + $pulse * 0.55) * $vcOpacity
       [System.Windows.Controls.Canvas]::SetLeft($shimmerRing, $vcCurX - ($ssz / 2.0) + 4)
       [System.Windows.Controls.Canvas]::SetTop($shimmerRing, $vcCurY - ($ssz / 2.0) + 4)
@@ -1165,11 +1045,8 @@ $uiTimer.Add_Tick({
     }
     $ripAge = ($nowUtc - $vcRippleStart).TotalMilliseconds
     if ($ripAge -ge 0 -and $ripAge -lt 650) {
-      $t = $ripAge / 650.0
-      $sz = 12.0 + ($t * 54.0)
-      $cursorRipple.Width = $sz
-      $cursorRipple.Height = $sz
-      $cursorRipple.Stroke = $cBrush
+      $t = $ripAge / 650.0; $sz = 12.0 + ($t * 54.0)
+      $cursorRipple.Width = $sz; $cursorRipple.Height = $sz; $cursorRipple.Stroke = $cBrush
       $cursorRipple.Opacity = (1.0 - $t) * $vcOpacity * 0.9
       [System.Windows.Controls.Canvas]::SetLeft($cursorRipple, $vcTargetX - ($sz / 2.0))
       [System.Windows.Controls.Canvas]::SetTop($cursorRipple, $vcTargetY - ($sz / 2.0))
@@ -1187,68 +1064,60 @@ $uiTimer.Add_Tick({
     $retWin.Visibility = [System.Windows.Visibility]::Collapsed
   }
 
-  # Following caption box damping (mouse / virtual-cursor) with screen edge clamping
-  $fm = [string]$state.FollowMode
-  if ($fm -eq 'mouse' -or $fm -eq 'virtual-cursor') {
-    $anchorX = $null
-    $anchorY = $null
+  # Dynamic Subtitle Bubble Tracking (DEFAULT: follows the draggable Orb!)
+  if ($capCurOpacity -gt 0.01) {
+    $cw = if ($captionWin.ActualWidth -gt 0) { $captionWin.ActualWidth } else { 320.0 }
+    $ch = if ($captionWin.ActualHeight -gt 0) { $captionWin.ActualHeight } else { 56.0 }
+    $vsL = [System.Windows.SystemParameters]::VirtualScreenLeft
+    $vsT = [System.Windows.SystemParameters]::VirtualScreenTop
+    $vsR = $vsL + [System.Windows.SystemParameters]::VirtualScreenWidth
+    $vsB = $vsT + [System.Windows.SystemParameters]::VirtualScreenHeight
+    $fm = [string]$state.FollowMode
+
     if ($fm -eq 'mouse') {
       $pt = New-Object TarsHudWin32+POINT
       if ([TarsHudWin32]::GetCursorPos([ref]$pt)) {
-        $ax = [double]$pt.X
-        $ay = [double]$pt.Y
-        try {
-          $src = [System.Windows.PresentationSource]::FromVisual($hudWin)
-          if ($src -and $src.CompositionTarget) {
-            $m = $src.CompositionTarget.TransformFromDevice
-            $dp = $m.Transform((New-Object System.Windows.Point($ax, $ay)))
-            $ax = $dp.X
-            $ay = $dp.Y
-          }
-        } catch { }
-        $anchorX = $ax
-        $anchorY = $ay
-      }
-    } elseif ($vcActive) {
-      $anchorX = $retWin.Left + $vcCurX
-      $anchorY = $retWin.Top + $vcCurY
+        $wantL = [double]$pt.X + 20.0
+        $wantT = [double]$pt.Y + 24.0
+        if (($wantL + $cw) -gt ($vsR - 8.0)) { $wantL = [double]$pt.X - $cw - 16.0 }
+        if (($wantT + $ch) -gt ($vsB - 48.0)) { $wantT = [double]$pt.Y - $ch - 14.0 }
+      } else { $wantL = $defaultCapLeft; $wantT = $defaultCapTop }
+    } elseif ($fm -eq 'virtual-cursor' -and $vcActive) {
+      $ax = $retWin.Left + $vcCurX; $ay = $retWin.Top + $vcCurY
+      $wantL = $ax + 22.0; $wantT = $ay + 24.0
+      if (($wantL + $cw) -gt ($vsR - 8.0)) { $wantL = $ax - $cw - 16.0 }
+      if (($wantT + $ch) -gt ($vsB - 48.0)) { $wantT = $ay - $ch - 14.0 }
+    } elseif ($fm -eq 'bottom') {
+      $wantL = $work.Left + ($work.Width - $cw) / 2.0
+      $wantT = $work.Bottom - $ch - 26.0
+    } else {
+      # Default 'orb': float cleanly above the draggable Status Orb (auto-flip below near top edge)
+      $wantL = $orbWin.Left + $orbWin.Width - $cw
+      $wantT = $orbWin.Top - $ch - 6.0
+      if ($wantT -lt ($vsT + 8.0)) { $wantT = $orbWin.Top + $orbWin.Height + 6.0 }
     }
 
-    $hw = if ($hudWin.ActualWidth -gt 0) { $hudWin.ActualWidth } else { 560.0 }
-    $hh = if ($hudWin.ActualHeight -gt 0) { $hudWin.ActualHeight } else { 120.0 }
-    if ($null -ne $anchorX -and $null -ne $anchorY) {
-      $vsL = [System.Windows.SystemParameters]::VirtualScreenLeft
-      $vsT = [System.Windows.SystemParameters]::VirtualScreenTop
-      $vsR = $vsL + [System.Windows.SystemParameters]::VirtualScreenWidth
-      $vsB = $vsT + [System.Windows.SystemParameters]::VirtualScreenHeight
-      $wantL = $anchorX + 24.0
-      $wantT = $anchorY + 26.0
-      if (($wantL + $hw) -gt ($vsR - 8.0)) { $wantL = $anchorX - $hw - 20.0 }
-      if (($wantT + $hh) -gt ($vsB - 48.0)) { $wantT = $anchorY - $hh - 18.0 }
-      $wantL = [Math]::Max($vsL + 8.0, [Math]::Min($vsR - $hw - 8.0, $wantL))
-      $wantT = [Math]::Max($vsT + 8.0, [Math]::Min($vsB - $hh - 8.0, $wantT))
-    } else {
-      $wantL = $defaultHudLeft
-      $wantT = $defaultHudTop
-    }
-    $ldx = $wantL - $hudWin.Left
-    $ldy = $wantT - $hudWin.Top
-    if ([Math]::Abs($ldx) -gt 4.0 -or [Math]::Abs($ldy) -gt 4.0) {
-      $hudWin.Left += $ldx * 0.22
-      $hudWin.Top += $ldy * 0.22
+    $wantL = [Math]::Max($vsL + 8.0, [Math]::Min($vsR - $cw - 8.0, $wantL))
+    $wantT = [Math]::Max($vsT + 8.0, [Math]::Min($vsB - $ch - 8.0, $wantT))
+    $ldx = $wantL - $captionWin.Left; $ldy = $wantT - $captionWin.Top
+    if ([Math]::Abs($ldx) -gt 2.0 -or [Math]::Abs($ldy) -gt 2.0) {
+      $captionWin.Left += $ldx * 0.28
+      $captionWin.Top += $ldy * 0.28
     }
   }
 })
 
-$hudWin.Add_Closed({
+$orbWin.Add_Closed({
   $state.Closing = $true
   $uiTimer.Stop()
   Stop-LocalAudio
-  if ($script:hwndRef -ne [IntPtr]::Zero) {
+  if ($script:orbHwndRef -ne [IntPtr]::Zero) {
     foreach ($hk in @(9001, 9002, 9003, 9004)) {
-      try { [void][TarsHudWin32]::UnregisterHotKey($script:hwndRef, $hk) } catch { }
+      try { [void][TarsHudWin32]::UnregisterHotKey($script:orbHwndRef, $hk) } catch { }
     }
   }
+  try { $captionWin.Close() } catch { }
+  try { $inputWin.Close() } catch { }
   try { $retWin.Close() } catch { }
   try { $ssePs.Dispose(); $sseRunspace.Dispose() } catch { }
   try { $ttsPs.Dispose(); $ttsRunspace.Dispose() } catch { }
@@ -1260,5 +1129,8 @@ $hudWin.Add_Closed({
 
 $retWin.Show()
 $retWin.Visibility = [System.Windows.Visibility]::Collapsed
+$inputWin.Show()
+$inputWin.Visibility = [System.Windows.Visibility]::Collapsed
+$captionWin.Show()
 $uiTimer.Start()
-[void]$hudWin.ShowDialog()
+[void]$orbWin.ShowDialog()

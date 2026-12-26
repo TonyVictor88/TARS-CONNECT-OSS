@@ -26,7 +26,7 @@ export type LiveHudTtsBackend =
   | 'gpt-sovits'
   | 'browser-speech';
 
-export type LiveHudFollowMode = 'bottom' | 'virtual-cursor' | 'mouse';
+export type LiveHudFollowMode = 'orb' | 'bottom' | 'virtual-cursor' | 'mouse';
 
 export interface LiveHudConfig {
   readonly mode: LiveHudMode;
@@ -320,7 +320,7 @@ export const UPSTREAM_ECOSYSTEM: readonly UpstreamProjectRef[] = [
   },
 ];
 
-const VALID_FOLLOW = new Set<LiveHudFollowMode>(['bottom', 'virtual-cursor', 'mouse']);
+const VALID_FOLLOW = new Set<LiveHudFollowMode>(['orb', 'bottom', 'virtual-cursor', 'mouse']);
 const VALID_MODES = new Set<LiveHudMode>(['companion', 'control', 'passive']);
 const VALID_ASR = new Set<LiveHudAsrBackend>([
   'browser-webspeech',
@@ -374,7 +374,7 @@ export const DEFAULT_LIVE_HUD_CONFIG: LiveHudConfig = {
   showSpeakerLabel: true,
   autoSpeakReplies: true,
   virtualCursorEnabled: true,
-  followMode: 'bottom',
+  followMode: 'orb',
 };
 
 /** Enforce local loopback-only HTTP(S) endpoints to prevent SSRF or credential leakage. */
