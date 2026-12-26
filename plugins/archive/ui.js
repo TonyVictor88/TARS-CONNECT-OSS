@@ -635,7 +635,14 @@ function buildActionSection(ui, box, state, ctx, onToggleFeature) {
 
   const actionsBox = ui.el('div', 'action-row archive-actions');
   toolbar.appendChild(actionsBox);
-  toolbar.appendChild(ui.el('span', 'spacer'));
+
+  const selectTools = ui.el('div', 'archive-select-tools');
+  selectTools.style.display = 'inline-flex';
+  selectTools.style.alignItems = 'center';
+  selectTools.style.gap = '6px';
+  selectTools.style.marginLeft = 'auto';
+  selectTools.style.flex = '0 0 auto';
+  selectTools.style.whiteSpace = 'nowrap';
 
   const allBtn = makeSpanControl(ui, 'opt-btn is-ghost', '全选', 'checkbox');
   /* 「清空」是动作按钮，不是反相开关：用 role=button + aria-disabled，避免空集时被全局选中态 CSS 点亮反相。 */
@@ -651,8 +658,9 @@ function buildActionSection(ui, box, state, ctx, onToggleFeature) {
     state.selectedIds.clear();
     rerenderList(state);
   });
-  toolbar.appendChild(allBtn);
-  toolbar.appendChild(clearBtn);
+  selectTools.appendChild(allBtn);
+  selectTools.appendChild(clearBtn);
+  toolbar.appendChild(selectTools);
   refreshLocalToggles(state);
 
   const decls = resolveActionDecls(ctx, state);

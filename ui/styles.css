@@ -5555,3 +5555,254 @@ html[data-wireframe-glow='on']
 }
 /* ===================== W189-END ===================== */
 
+
+
+/* ========== 通用插件控制条 (.plugin-chrome-*) 与总览驾驶舱 (.ov-*) ========== */
+.plugin-chrome-slot { display: block; flex: 0 0 auto; width: 100%; margin-bottom: 12px; box-sizing: border-box; }
+.plugin-chrome-slot:empty { display: none; margin-bottom: 0; }
+.plugin-chrome-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  margin-bottom: 0;
+  box-sizing: border-box;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+}
+.plugin-chrome-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.plugin-chrome-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+.plugin-chrome-state { color: var(--fg); font-family: var(--font-ui); }
+.plugin-chrome-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg-2);
+  border: 1px solid var(--line);
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.plugin-chrome-link {
+  color: var(--led);
+  font-size: 12px;
+  text-decoration: none;
+  border-bottom: 1px solid var(--line-strong);
+  padding-bottom: 1px;
+}
+.plugin-chrome-link:hover { color: var(--led-hi); border-bottom-color: var(--led); }
+.plugin-chrome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.plugin-chrome-actions .tool-btn { height: 24px; padding: 0 9px; font-size: 11.5px; }
+.plugin-chrome-actions .tool-btn.is-danger { color: var(--err); border-color: var(--err); }
+.plugin-chrome-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.plugin-chrome-notice[data-tone='ok'] { border-color: var(--ok); color: var(--ok); }
+.plugin-chrome-notice[data-tone='err'] { border-color: var(--err); color: var(--err); }
+
+/* 总览顶部健康总灯带 */
+.ov-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+}
+.ov-hero-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; flex: 1 1 380px; }
+.ov-hero-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.ov-hero-title { font-size: 15px; color: var(--fg); letter-spacing: 0.02em; }
+.ov-hero-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--led);
+  border: 1px solid var(--line-strong);
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+.ov-hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ov-hero-meta strong { color: var(--fg); font-weight: 400; }
+.ov-hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 0 0 auto; }
+
+/* 总览机器人小状态条 */
+.ov-bot-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font-size: 12px;
+}
+.ov-bot-strip-left { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+.ov-bot-strip-name { color: var(--fg); }
+.ov-bot-strip-meta { font-family: var(--font-mono); color: var(--fg-3); font-size: 11.5px; }
+
+/* GPT 方案 3「现场操作」左右双栏实时链路拓扑 */
+.ov-map-area {
+  display: grid;
+  grid-template-columns: minmax(0, 1.9fr) minmax(280px, 1fr);
+  border-top: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line-strong);
+  min-height: 280px;
+}
+.ov-map-left {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 18px 12px 0;
+  border-right: 1px solid var(--line-strong);
+  gap: 10px;
+  min-width: 0;
+}
+.ov-map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ov-map-keys { display: flex; align-items: center; gap: 16px; }
+.ov-map-key { display: inline-flex; align-items: center; gap: 7px; }
+.ov-map-key-line { display: inline-block; width: 22px; border-top: 2px solid var(--led); }
+.ov-map-key-line.is-warn { border-top-style: dashed; border-top-color: var(--warn); }
+.ov-network {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 220px;
+}
+.ov-wires {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.ov-wire { fill: none; stroke: var(--led); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.ov-wire.is-warn { stroke: var(--warn); stroke-dasharray: 6 5; }
+.ov-wire.is-down { stroke: var(--err); stroke-dasharray: 6 5; }
+.ov-wire.is-idle { stroke: var(--line-strong); stroke-dasharray: 4 5; }
+.ov-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  width: 24%;
+  min-width: 118px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--fg);
+  cursor: pointer;
+  text-align: left;
+}
+.ov-node:hover { border-color: var(--led); }
+.ov-node.is-selected {
+  background: var(--led);
+  border-color: var(--led);
+  color: var(--bg);
+}
+.ov-node.is-selected.is-warn,
+.ov-node.is-selected.is-down {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: var(--bg);
+}
+.ov-node.is-selected .ov-node-step,
+.ov-node.is-selected .ov-node-sub { color: var(--bg); opacity: 0.88; }
+.ov-node-head { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 6px; }
+.ov-node-step { font-family: var(--font-mono); font-size: 11px; color: var(--fg-3); }
+.ov-node-title { font-size: 13px; color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.ov-node-sub { font-family: var(--font-mono); font-size: 11px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.ov-map-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.ov-inspector {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 14px 0 12px 18px;
+  gap: 12px;
+  min-width: 0;
+}
+.ov-insp-head { display: flex; flex-direction: column; gap: 4px; }
+.ov-insp-title { font-size: 16px; color: var(--fg); }
+.ov-insp-role { font-size: 12px; color: var(--fg-3); }
+.ov-insp-metrics {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  gap: 10px;
+}
+.ov-insp-metric { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ov-insp-metric + .ov-insp-metric { border-left: 1px solid var(--line); padding-left: 12px; }
+.ov-insp-k { font-size: 11px; color: var(--fg-3); }
+.ov-insp-v { font-family: var(--font-mono); font-size: 15px; color: var(--led-hi); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-insp-detail { font-size: 12px; color: var(--fg-2); line-height: 1.55; word-break: break-word; }
+.ov-insp-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* 总览折叠详情块（严格遵守规范 §1 §2：无底线左侧竖标 + 右侧胶囊旋转纯几何尖角） */
+.ov-fold { border: 1px solid var(--line); background: var(--bg); }
+.ov-fold + .ov-fold { margin-top: 8px; }
+.ov-fold-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+.ov-fold-body { padding: 0 12px 12px; border-top: 1px solid var(--line); }
+
+@media (max-width: 980px) {
+  .ov-map-area { grid-template-columns: 1fr; }
+  .ov-map-left { border-right: 0; border-bottom: 1px solid var(--line-strong); padding: 12px 0; }
+  .ov-inspector { padding: 12px 0; }
+}

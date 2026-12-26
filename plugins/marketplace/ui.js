@@ -325,6 +325,9 @@ function buildMarketplace(ctx) {
     });
     if (res.ok) {
       note.textContent = item.name + (nextEnabled ? ' 已启用，可在左侧栏或「打开页面」进入。' : ' 已停用。如需彻底卸载请移出 plugins/' + item.id + '/ 后在「插件」页重扫。');
+      if (ctx && typeof ctx.refresh === 'function') {
+        await ctx.refresh();
+      }
       await load(ctx);
     } else {
       note.textContent = '操作失败：' + (res.error || (item.id + ' 切换失败'));

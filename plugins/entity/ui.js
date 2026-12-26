@@ -348,6 +348,7 @@ function applySnapshot(st, snap) {
     if (s.slotId === st.currentSlotId) opt.selected = true;
     st.slotSelect.appendChild(opt);
   }
+  syncSlotSwitchState(st);
 
   st.displayNameInput.value = cfg.displayName || '';
   st.nicknamesInput.value = Array.isArray(cfg.nicknames) ? cfg.nicknames.join(', ') : '';
@@ -448,6 +449,15 @@ async function fetchEntitySnapshot(ctx) {
   return ctx.api.get('/api/entity');
 }
 
+function syncSlotSwitchState(st) {
+  if (!st || !st.slotSelect || !st.switchBtn || !st.slotPendingHint) return;
+  const selected = st.slotSelect.value;
+  const changed = Boolean(selected && selected !== st.currentSlotId);
+  styleEntityBtn(st.switchBtn, changed);
+  st.slotPendingHint.hidden = !changed;
+  st.slotPendingHint.textContent = changed ? `已选新槽位「${selected}」，点击「切换挂载槽位」后生效` : '';
+}
+
 function buildEntityView(root, data, ui, ctx) {
   root.replaceChildren();
   root.style.display = 'flex';
@@ -477,12 +487,21 @@ function buildEntityView(root, data, ui, ctx) {
   st.slotSelect.style.fontSize = '12.5px';
   const switchBtn = styleEntityBtn(ui.el('button', 'tool-btn', '切换挂载槽位'), false);
   switchBtn.type = 'button';
+  st.switchBtn = switchBtn;
   const refreshBtn = styleEntityBtn(ui.el('button', 'tool-btn', '刷新'), false);
   refreshBtn.type = 'button';
   slotRow.appendChild(st.slotSelect);
   slotRow.appendChild(switchBtn);
   slotRow.appendChild(refreshBtn);
   b1.appendChild(slotRow);
+
+  st.slotPendingHint = ui.el('div', 'entity-slot-pending', '');
+  st.slotPendingHint.style.fontSize = '11.5px';
+  st.slotPendingHint.style.color = 'var(--warn)';
+  st.slotPendingHint.hidden = true;
+  b1.appendChild(st.slotPendingHint);
+
+  st.slotSelect.addEventListener('change', () => syncSlotSwitchState(st));
 
   st.slotPathEl = ui.el('div', 'entity-slot-path', '正在读取当前槽位…');
   st.slotPathEl.style.fontSize = '11.5px';

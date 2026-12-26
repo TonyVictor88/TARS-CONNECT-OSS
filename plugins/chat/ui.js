@@ -860,11 +860,12 @@ export default {
     const input = ui.el('textarea', 'tlx-filter');
     input.rows = 2;
     input.style.resize = 'vertical';
-    input.style.minHeight = '44px';
-    input.style.maxHeight = '140px';
+    input.style.minHeight = '58px';
+    input.style.maxHeight = '148px';
+    input.style.boxSizing = 'border-box';
     input.style.lineHeight = '1.45';
     input.style.padding = '8px 10px';
-    input.placeholder = '在此输入聊天消息（Enter 发送，Shift+Enter 换行；支持点左键附加/拖拽/粘贴文件与图片，或输入 /help、/compact、/rotate、/model local 等命令）';
+    input.placeholder = '输入消息（Enter 发送 · Shift+Enter 换行 · 支持拖拽/粘贴文件，或输入 /help /compact /model local）';
     input.autocomplete = 'off';
     input.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' || event.shiftKey) return;

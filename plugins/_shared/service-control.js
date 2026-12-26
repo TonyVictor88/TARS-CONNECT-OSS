@@ -345,6 +345,9 @@ const SVC_CSS = [
   '.svc-modal-actions { display: flex; justify-content: flex-end; gap: 8px; }',
   '.svc-slow-tag { color: var(--warn); font: 11px/1 var(--font-mono); margin-left: 6px; }',
   '.svc-warn-tag { color: var(--warn); font: 11px/1 var(--font-mono); margin-left: auto; padding-right: 8px; white-space: nowrap; }',
+  '.svc-card-head { flex-wrap: wrap; gap: 8px; }',
+  '.svc-card-body { overflow-x: auto; }',
+  '.ro-action .setting-hint { white-space: nowrap; flex-shrink: 0; }',
 ].join('\n');
 
 function ensureSvcStyle() {

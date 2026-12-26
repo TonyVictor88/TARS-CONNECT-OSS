@@ -56,9 +56,9 @@ const SETTINGS_REFRESH_MS = 5000;
 const TAIL_N = 5;
 const BOTTOM_GAP = 24;
 
-const FILTERS = [
+const DEFAULT_FILTERS = [
   { id: 'all', label: '全部', src: 'all', tag: null, countKey: 'all' },
-  { id: 'bridge', label: '桥', src: 'bridge', tag: '[bridge]', countKey: 'bridge' },
+  { id: 'bridge', label: 'QQ 桥', src: 'bridge', tag: '[bridge]', countKey: 'bridge' },
   { id: 'snowluma', label: 'SnowLuma', src: 'snowluma', tag: '[snowluma]', countKey: 'snowluma' },
   { id: 'watch', label: '看守', src: 'watchdog', tag: '[watchdog]', countKey: 'watchdog' },
 ];
@@ -71,12 +71,33 @@ const UNIT_RE = /^(ms|µs|us|kb|mb|gb|bit|bps|%|px|s|b)(?=\s|[^A-Za-z]|$)/i;
 const SLASH_RE = /^(\s*)\/(\s*)/;
 const PORT_COLON_RE = /^:(\d)/;
 
-function filterOf(id) {
-  return FILTERS.find((f) => f.id === id) || FILTERS[0];
+function buildFilterList(sources) {
+  if (!Array.isArray(sources) || sources.length === 0) return DEFAULT_FILTERS.slice();
+  const list = [{ id: 'all', label: '全部', src: 'all', tag: null, countKey: 'all' }];
+  const seen = new Set(['all']);
+  for (const s of sources) {
+    if (!s || typeof s.id !== 'string' || !s.id) continue;
+    const id = s.id === 'watchdog' ? 'watch' : s.id;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    list.push({
+      id,
+      label: typeof s.label === 'string' && s.label.trim() ? s.label.trim() : s.id,
+      src: s.id,
+      tag: typeof s.tag === 'string' && s.tag.trim() ? s.tag.trim() : `[${s.id}]`,
+      countKey: s.id,
+    });
+  }
+  return list;
 }
 
-function logsPath(id) {
-  const f = filterOf(id);
+function filterOf(id, filters) {
+  const list = Array.isArray(filters) && filters.length ? filters : DEFAULT_FILTERS;
+  return list.find((f) => f.id === id || f.src === id) || list[0];
+}
+
+function logsPath(id, filters) {
+  const f = filterOf(id, filters);
   return '/api/logs?src=' + encodeURIComponent(f.src);
 }
 
@@ -209,8 +230,8 @@ function makeCursor(vis, idx) {
   return { key: signature(vis[idx], idx), content, idx, len: vis.length, occ: countContent(vis, content) };
 }
 
-function visibleOf(lines, id) {
-  const f = filterOf(id);
+function visibleOf(lines, id, filters) {
+  const f = filterOf(id, filters);
   return f.tag ? lines.filter((l) => String(l || '').includes(f.tag)) : lines.slice();
 }
 
@@ -469,30 +490,79 @@ function seedFrom(st, vis, raw) {
   st.cursor = vis.length ? makeCursor(vis, vis.length - 1) : null;
 }
 
+/** 按后端下发的动态 sources[] 同步顶部筛选 chips（零闪烁，仅签名变化时重建）。 */
+function reconcileFilters(ctx, st, sources) {
+  if (!Array.isArray(sources) || sources.length === 0 || !st.chipRow) return;
+  const next = buildFilterList(sources);
+  const sig = next.map((f) => `${f.id}:${f.label}`).join('|');
+  if (sig === st.filterSig) return;
+  st.filterSig = sig;
+  st.filters = next;
+  if (!next.some((f) => f.id === st.filter)) {
+    st.filter = 'all';
+  }
+  st.chips.forEach((c) => {
+    try { c.chip.remove(); } catch { /* noop */ }
+  });
+  st.chips = [];
+  next.forEach((f) => {
+    const chip = st.ui.el('span', 'filter-chip');
+    const on = st.filter === f.id;
+    chip.setAttribute('role', 'radio');
+    chip.setAttribute('aria-checked', on ? 'true' : 'false');
+    chip.tabIndex = 0;
+    const label = st.ui.el('span', 'chip-label', f.label);
+    const count = st.ui.el('span', 'chip-count', '0');
+    chip.appendChild(label);
+    chip.appendChild(count);
+    if (on) chip.classList.add('is-active');
+    bindActivate(chip, () => onSwitchFilter(ctx, st, f.id));
+    if (st.clearBtn && st.clearBtn.parentNode === st.chipRow) {
+      st.chipRow.insertBefore(chip, st.clearBtn);
+    } else {
+      st.chipRow.appendChild(chip);
+    }
+    st.chips.push({ id: f.id, chip, labelEl: label, countEl: count });
+  });
+}
+
 /** 用后端 counts 回填各 chip 计数；空源 chip 置灰（全部除外）。 */
 function applyCounts(st, counts) {
   if (!counts) return;
   st.chips.forEach((c) => {
-    const f = filterOf(c.id);
+    const f = filterOf(c.id, st.filters);
     const n = Number(counts[f.countKey] || 0);
     c.countEl.textContent = String(n);
     c.chip.classList.toggle('is-empty', n === 0 && f.id !== 'all');
   });
 }
 
-function applyStats(st, lines) {
-  const count = (tag) => lines.filter((l) => String(l || '').includes(tag)).length;
-  const text = '桥 ' + count('[bridge]') + ' · SnowLuma ' + count('[snowluma]') + ' · 看守 ' + count('[watchdog]');
+function applyStats(st, lines, counts) {
+  const list = Array.isArray(st.filters) && st.filters.length ? st.filters : DEFAULT_FILTERS;
+  const nonAll = list.filter((f) => f.id !== 'all');
+  const segs = [];
+  for (const f of nonAll) {
+    const n = counts && Number.isFinite(Number(counts[f.countKey]))
+      ? Number(counts[f.countKey])
+      : lines.filter((l) => String(l || '').includes(f.tag)).length;
+    if (n > 0 || segs.length < 3) {
+      segs.push(f.label + ' ' + n);
+    }
+    if (segs.length >= 5) break;
+  }
+  const extra = nonAll.length > segs.length ? ` · 共 ${nonAll.length} 源` : '';
+  const text = segs.join(' · ') + extra;
   if (st.countEl.textContent !== text) st.countEl.textContent = text;
 }
 
 async function fetchLines(ctx, st) {
-  const r = await ctx.api.get(logsPath(st.filter));
-  if (!r || r.ok === false) return { offline: true, lines: [], counts: null, src: null, offset: null };
+  const r = await ctx.api.get(logsPath(st.filter, st.filters));
+  if (!r || r.ok === false) return { offline: true, lines: [], counts: null, sources: null, src: null, offset: null };
   return {
     offline: false,
     lines: Array.isArray(r.lines) ? r.lines : [],
     counts: r.counts || null,
+    sources: Array.isArray(r.sources) ? r.sources : null,
     src: typeof r.src === 'string' ? r.src : null,
     // offset = 后端读完最后一条完整行后的字节位置（下次从这里读），文件以换行结尾时即文件大小。
     offset: typeof r.offset === 'number' && Number.isFinite(r.offset) ? r.offset : null,
@@ -582,10 +652,10 @@ function planDelta(st, data, vis) {
     if (n == null) return null;
     // 附加核对：水位在涨，批长不可能变短（批长只可能顶在上限或按新增行数增长）。
     if (st.cursor != null && raw.length < st.cursor.len) return null;
-    return visibleOf(raw.slice(raw.length - n), st.filter);
+    return visibleOf(raw.slice(raw.length - n), st.filter, st.filters);
   }
   const byPrefix = prefixDelta(st.rawBuf, raw);
-  if (byPrefix != null) return visibleOf(byPrefix, st.filter);
+  if (byPrefix != null) return visibleOf(byPrefix, st.filter, st.filters);
   // 有原始行窗口但头部对不上（前滑 / 轮转 / 批变短）⇒ 直接重建，不再降级签名法。
   if (Array.isArray(st.rawBuf) && st.rawBuf.length) return null;
   return locateDelta(st, vis);
@@ -633,24 +703,25 @@ async function reload(ctx, st) {
   try {
     data = await fetchLines(ctx, st);
   } catch {
-    data = { offline: true, lines: [], counts: null, src: null, offset: null };
+    data = { offline: true, lines: [], counts: null, sources: null, src: null, offset: null };
   }
-  const vis = visibleOf(data.lines, st.filter);
+  reconcileFilters(ctx, st, data.sources);
+  const vis = visibleOf(data.lines, st.filter, st.filters);
   applyCounts(st, data.counts);
-  applyStats(st, data.lines);
+  applyStats(st, data.lines, data.counts);
   rememberOffset(st, data); // 首屏铺完要把字节水位记下来，下一轮才有得比
   clearStream(st);
   hideClearBar(st);
 
   if (data.offline) {
-    streamHost(st).appendChild(ctx.ui.emptyState('本地日志暂不可用', '', '本机三源日志（bridge / snowluma / watchdog）当前读取失败，恢复后按来源展示。'));
+    streamHost(st).appendChild(ctx.ui.emptyState('本地日志暂不可用', '', '本机链路与插件日志当前读取失败，恢复后自动按来源展示。'));
     st.cursor = null;
     st.buffer = [];
     st.rawBuf = null;
     return;
   }
   if (!vis.length) {
-    showEmptySource(ctx, st, filterOf(st.filter));
+    showEmptySource(ctx, st, filterOf(st.filter, st.filters));
     return;
   }
   seedFrom(st, vis, data.lines);
@@ -720,9 +791,10 @@ async function refreshIncremental(ctx, st) {
   }
   if (data.offline) return; // 离线保持现状，不重绘
 
-  const vis = visibleOf(data.lines, st.filter);
+  reconcileFilters(ctx, st, data.sources);
+  const vis = visibleOf(data.lines, st.filter, st.filters);
   applyCounts(st, data.counts);
-  applyStats(st, data.lines);
+  applyStats(st, data.lines, data.counts);
 
   const delta = planDelta(st, data, vis);
   rememberOffset(st, data);
@@ -903,6 +975,10 @@ export default {
       pauseBar: null,
       clearBar: null,
       clearMsg: null,
+      chipRow: null,
+      clearBtn: null,
+      filters: DEFAULT_FILTERS.slice(),
+      filterSig: '',
       chips: [],
       tui: null,
       filterNoise: true,
@@ -913,7 +989,7 @@ export default {
     root._console = st;
     const Lib = tuiLib();
 
-    /* 块 1：筛选工具带（单行：chips 左 · 清屏 · 统计计数贴右；不带块头 / 块副标，
+    /* 块 1：筛选工具带（单行：动态来源 chips 左 · 清屏 · 统计计数贴右；不带块头 / 块副标，
        超宽自然折行，回落说明独占一行，高度全部留给日志流） */
     const filterBlock = ui.el('div', 'block console-filter');
     const clearBtn = ui.el('span', 'tool-btn', '清屏');
@@ -922,7 +998,9 @@ export default {
     bindActivate(clearBtn, () => onClear(ctx, st));
     const chipRow = ui.el('div', 'chip-row');
     chipRow.setAttribute('role', 'radiogroup');
-    FILTERS.forEach((f) => {
+    st.chipRow = chipRow;
+    st.clearBtn = clearBtn;
+    DEFAULT_FILTERS.forEach((f) => {
       const chip = ui.el('span', 'filter-chip');
       const on = st.filter === f.id;
       chip.setAttribute('role', 'radio');
@@ -937,6 +1015,7 @@ export default {
       chipRow.appendChild(chip);
       st.chips.push({ id: f.id, chip, labelEl: label, countEl: count });
     });
+    st.filterSig = DEFAULT_FILTERS.map((f) => `${f.id}:${f.label}`).join('|');
     chipRow.appendChild(clearBtn);
     const countEl = ui.el('div', 'log-stats');
     const capNote = ui.el('div', 'gate-note');
@@ -955,7 +1034,7 @@ export default {
 
     let viewport = null, stream = null, pauseBar = null, clearBar = null, clearMsg = null;
     if (Lib) {
-      const panel = Lib.buildPanel({ title: 'CONSOLE · 三源日志流', entries: [], variant: 'stream' });
+      const panel = Lib.buildPanel({ title: 'CONSOLE · 动态链路日志流', entries: [], variant: 'stream' });
       st.tui = panel;
       st.stream = panel.stream;
       streamBody.appendChild(panel.root);
@@ -1022,4 +1101,11 @@ export default {
     await loadSettings(ctx, st, false);
     await refreshIncremental(ctx, st);
   },
+};
+
+export const __pure = {
+  buildFilterList,
+  filterOf,
+  visibleOf,
+  resolveKeepLines,
 };

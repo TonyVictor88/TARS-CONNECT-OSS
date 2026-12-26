@@ -715,93 +715,445 @@ function resolveChainNodes(services, hubStatus) {
   });
 }
 
-function renderChainTopology(ui, state, services) {
+function deriveOverviewHero({ services, summary, plSum, brains, entity, inboxPending }) {
+  const list = Array.isArray(services) ? services : [];
+  const hasBridge = list.some((s) => s && (s.id === 'bridge' || s.id === 'qq-bridge' || s.id === 'snowluma'));
+  const mode = hasBridge ? 'full' : 'lite';
+  const residentDown = list.filter((s) => s && isCoreService(s) && s.state === 'down');
+  const degradedList = list.filter((s) => s && isCoreService(s) && s.state === 'degraded');
+
+  let verdictState = 'ok';
+  let title = '';
+  let badge = mode === 'lite' ? 'CORE · LITE 无桥直连' : 'FULL · 完整链路';
+  if (!list.length && (!summary || !summary.total)) {
+    verdictState = 'down';
+    title = '面板后端探测中断 · 只读安全模式';
+    badge = 'OFFLINE';
+  } else if (residentDown.length > 0) {
+    verdictState = 'degraded';
+    const names = residentDown.map((s) => String(s.label || s.id)).slice(0, 2).join('、');
+    title = '部分降级 · ' + names + ' 未启动';
+    badge = mode === 'lite' ? 'CORE · 降级' : 'FULL · 通道待拉起';
+  } else if (degradedList.length > 0) {
+    verdictState = 'degraded';
+    const names = degradedList.map((s) => String(s.label || s.id)).slice(0, 2).join('、');
+    title = '运行中（存在降级：' + names + '）';
+  } else if (mode === 'lite') {
+    verdictState = 'ok';
+    title = 'Lite 无桥直连就绪 · Web 对话与记忆可用';
+  } else {
+    const okCount = summary && Number.isFinite(Number(summary.ok)) ? Number(summary.ok) : list.filter((s) => s && s.state === 'ok').length;
+    const totalCount = summary && Number.isFinite(Number(summary.total)) ? Number(summary.total) : list.length;
+    verdictState = 'ok';
+    title = '全链路就绪 · ' + okCount + ' / ' + totalCount + ' 项服务在线';
+  }
+
+  const dshSvc = list.find((s) => s && s.id === 'dsh-web');
+  const activeBrain = dshSvc && dshSvc.state === 'ok'
+    ? 'DSH SuperAgent (:' + (dshSvc.port || 3220) + ')'
+    : (brains && brains.activeBrainId ? String(brains.activeBrainId) + ' (BrainRegistry)' : '未连接主脑');
+  const activeSlot = entity && entity.active && entity.active.slotId
+    ? String(entity.active.slotId)
+    : 'default';
+  const pluginRatio = plSum && plSum.total != null
+    ? (plSum.enabled || 0) + ' / ' + plSum.total
+    : '—';
+  const pendingCount = Number.isFinite(Number(inboxPending)) ? Math.max(0, Number(inboxPending)) : 0;
+
+  const firstDown = residentDown.find((s) => s.id === 'bridge' || s.id === 'snowluma' || s.id === 'dsh-web') || residentDown[0] || null;
+  const primaryAction = firstDown
+    ? {
+      kind: 'heal',
+      serviceId: firstDown.id,
+      label: '一键拉起缺口（' + String(firstDown.label || firstDown.id).replace(/（.*?）/g, '').trim() + '）',
+    }
+    : {
+      kind: 'nav',
+      hash: '#chat',
+      label: mode === 'lite' ? '进入 Lite 直聊' : '进入直聊',
+    };
+
+  return {
+    mode,
+    verdictState,
+    title,
+    badge,
+    activeBrain,
+    activeSlot,
+    pluginRatio,
+    pendingCount,
+    primaryAction,
+    residentDown,
+  };
+}
+
+function buildSvgEl(tag, attrs) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  if (attrs) {
+    Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, String(v)));
+  }
+  return node;
+}
+
+function resolveOption3Topology(services, hubStatus, brains) {
+  const list = Array.isArray(services) ? services : [];
+  const hasBridge = list.some((s) => s && (s.id === 'bridge' || s.id === 'qq-bridge' || s.id === 'snowluma'));
+  const baseNodes = resolveChainNodes(list, hubStatus);
+
+  if (!hasBridge) {
+    const tarsSvc = list.find((s) => s && s.id === 'tars') || { id: 'tars', label: '控制台宿主', state: 'ok', host: '127.0.0.1', port: 3210, detail: '本机控制台宿主运行中' };
+    const hubNode = baseNodes.find((n) => n.key === 'entity-hub') || baseNodes[0];
+    const brainId = (brains && brains.activeBrainId) || 'openai-compat';
+    const brainCount = (brains && Array.isArray(brains.brains)) ? brains.brains.length : 0;
+    const nodes = [
+      { key: 'tars', step: '01', label: '控制台宿主', role: 'Web / Lite 入口', svc: tarsSvc, state: tarsSvc.state || 'ok', pos: { x: 16, y: 50 }, navHash: '#chat', navLabel: '打开直聊' },
+      { ...hubNode, step: '02', pos: { x: 50, y: 50 }, navHash: '#entity', navLabel: '进入实体' },
+      {
+        key: 'brain-reg',
+        step: '03',
+        label: '主脑引擎',
+        role: 'BrainRegistry',
+        svc: {
+          id: 'brain-reg',
+          label: '主脑引擎',
+          state: 'ok',
+          host: '127.0.0.1',
+          port: brainId,
+          latencyMs: null,
+          detail: '当前激活大脑：' + brainId + (brainCount ? '（已注册 ' + brainCount + ' 个可插拔大脑）' : ''),
+        },
+        state: 'ok',
+        pos: { x: 84, y: 50 },
+        navHash: '#chat',
+        navLabel: '前往对话',
+      },
+    ];
+    const edges = [
+      { from: 'tars', to: 'entity-hub', state: hubNode.state },
+      { from: 'entity-hub', to: 'brain-reg', state: 'ok' },
+    ];
+    return { mode: 'lite', nodes, edges };
+  }
+
+  const posMap = {
+    snowluma: { x: 12, y: 50, navHash: '#snowluma', navLabel: '打开 SnowLuma', svcId: 'snowluma' },
+    'qq-bridge': { x: 36, y: 50, navHash: '#bridge', navLabel: '打开 QQ 桥', svcId: 'bridge' },
+    'entity-hub': { x: 61, y: 50, navHash: '#entity', navLabel: '进入实体' },
+    'dsh-web': { x: 87, y: 26, navHash: '#vivian', navLabel: '进入 DSH 页', svcId: 'vivian' },
+    tts: { x: 87, y: 74, navHash: '#tts', navLabel: '进入语音页', svcId: 'tts' },
+  };
+  const nodes = baseNodes.map((n) => {
+    const meta = posMap[n.key] || { x: 50, y: 50 };
+    return { ...n, pos: { x: meta.x, y: meta.y }, navHash: meta.navHash || null, navLabel: meta.navLabel || '', svcId: meta.svcId || null };
+  });
+  const byKey = new Map(nodes.map((n) => [n.key, n]));
+  const edgeState = (a, b) => {
+    const na = byKey.get(a);
+    const nb = byKey.get(b);
+    if (!na || !nb) return 'idle';
+    if (na.state === 'down' || nb.state === 'down') return 'down';
+    if (na.state === 'degraded' || nb.state === 'degraded') return 'degraded';
+    if (na.state === 'ok' && nb.state === 'ok') return 'ok';
+    return 'idle';
+  };
+  const edges = [
+    { from: 'snowluma', to: 'qq-bridge', state: edgeState('snowluma', 'qq-bridge') },
+    { from: 'qq-bridge', to: 'entity-hub', state: edgeState('qq-bridge', 'entity-hub') },
+    { from: 'entity-hub', to: 'dsh-web', state: edgeState('entity-hub', 'dsh-web') },
+    { from: 'entity-hub', to: 'tts', state: edgeState('entity-hub', 'tts') },
+  ];
+  return { mode: 'full', nodes, edges };
+}
+
+function makeFoldSection(ui, num, title, contentNode) {
+  const wrap = ui.el('div', 'ov-fold');
+  const head = ui.el('div', 'ov-fold-head');
+  head.setAttribute('role', 'button');
+  head.tabIndex = 0;
+  const titleEl = ui.el('div', 'block-title');
+  const numSpan = ui.el('span', 'ov-node-step', num + '  ');
+  titleEl.appendChild(numSpan);
+  titleEl.appendChild(document.createTextNode(title));
+  const pill = ui.el('span', 'help-section-arrow', '展开');
+  pill.setAttribute('aria-expanded', 'false');
+  head.appendChild(titleEl);
+  head.appendChild(pill);
+
+  const body = ui.el('div', 'ov-fold-body');
+  body.hidden = true;
+  if (contentNode) body.appendChild(contentNode);
+
+  const toggle = () => {
+    const open = body.hidden;
+    body.hidden = !open;
+    pill.textContent = open ? '收起' : '展开';
+    pill.setAttribute('aria-expanded', open ? 'true' : 'false');
+    head.classList.toggle('is-open', open);
+  };
+  head.addEventListener('click', toggle);
+  head.addEventListener('keydown', (e) => {
+    if (e && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(); }
+  });
+  wrap.appendChild(head);
+  wrap.appendChild(body);
+  return { wrap, body, toggle };
+}
+
+function renderChainTopology(ui, state, services, ctx) {
   const host = state.chainBox;
   if (!host) return;
-  const nodes = resolveChainNodes(services, state.hubStatus);
+  const topo = resolveOption3Topology(services, state.hubStatus, state.brainsInfo);
+  const { nodes, edges } = topo;
   if (!state.selectedChainKey || !nodes.some((n) => n.key === state.selectedChainKey)) {
     const broken = nodes.find((n) => n.state === 'down' || n.state === 'degraded');
     state.selectedChainKey = (broken || nodes.find((n) => n.key === 'entity-hub') || nodes[0]).key;
   }
 
-  const layout = ui.el('div', '');
-  layout.style.display = 'flex';
-  layout.style.flexDirection = 'column';
-  layout.style.gap = '12px';
+  const area = ui.el('div', 'ov-map-area');
+  const left = ui.el('div', 'ov-map-left');
 
-  const flow = ui.el('div', '');
-  flow.style.display = 'flex';
-  flow.style.alignItems = 'center';
-  flow.style.gap = '8px';
-  flow.style.flexWrap = 'wrap';
+  const legend = ui.el('div', 'ov-map-legend');
+  const keys = ui.el('div', 'ov-map-keys');
+  const kOk = ui.el('span', 'ov-map-key');
+  kOk.appendChild(ui.el('i', 'ov-map-key-line'));
+  kOk.appendChild(document.createTextNode('链路正常'));
+  const kWarn = ui.el('span', 'ov-map-key');
+  kWarn.appendChild(ui.el('i', 'ov-map-key-line is-warn'));
+  kWarn.appendChild(document.createTextNode('中断 / 待命'));
+  keys.appendChild(kOk);
+  keys.appendChild(kWarn);
+  legend.appendChild(keys);
+  legend.appendChild(ui.el('span', 'ov-node-step', topo.mode === 'lite' ? 'LITE 拓扑 · 点击节点查看与操作' : '现场操作拓扑 · 点击节点查看与操作'));
+  left.appendChild(legend);
 
-  nodes.forEach((n, idx) => {
-    if (idx > 0) {
-      const arrow = ui.el('span', 'block-sub', '→');
-      arrow.style.color = strokeVarOf(n.state);
-      flow.appendChild(arrow);
-    }
-    const card = ui.el('div', 'tool-btn');
-    if (n.key === state.selectedChainKey) card.classList.add('is-active');
-    card.setAttribute('role', 'button');
-    card.tabIndex = 0;
-    card.style.height = 'auto';
-    card.style.padding = '8px 12px';
-    card.style.display = 'flex';
-    card.style.flexDirection = 'column';
-    card.style.alignItems = 'flex-start';
-    card.style.gap = '4px';
-    card.style.minWidth = '118px';
-    const top = ui.el('div', '');
-    top.style.display = 'flex';
-    top.style.alignItems = 'center';
-    top.style.gap = '6px';
-    const led = ui.el('span', 'led ' + stateClass(n.svc ? n.svc.state : 'down'));
-    top.appendChild(led);
-    top.appendChild(ui.el('span', '', n.label));
-    const sub = ui.el('span', '', n.step + ' · ' + n.role + ' · ' + (n.svc ? stateText(n.svc.state) : '未接入'));
-    sub.style.fontSize = '11px';
-    sub.style.opacity = '0.8';
-    card.appendChild(top);
-    card.appendChild(sub);
-    const pick = () => {
+  const net = ui.el('div', 'ov-network');
+  const svg = buildSvgEl('svg', { class: 'ov-wires', viewBox: '0 0 100 100', preserveAspectRatio: 'none' });
+  const byKey = new Map(nodes.map((n) => [n.key, n]));
+  edges.forEach((e) => {
+    const a = byKey.get(e.from);
+    const b = byKey.get(e.to);
+    if (!a || !b) return;
+    const midX = ((a.pos.x + b.pos.x) / 2).toFixed(1);
+    const d = a.pos.y === b.pos.y
+      ? 'M ' + a.pos.x + ' ' + a.pos.y + ' L ' + b.pos.x + ' ' + b.pos.y
+      : 'M ' + a.pos.x + ' ' + a.pos.y + ' L ' + midX + ' ' + a.pos.y + ' L ' + midX + ' ' + b.pos.y + ' L ' + b.pos.x + ' ' + b.pos.y;
+    const cls = e.state === 'down' ? 'ov-wire is-down' : (e.state === 'degraded' ? 'ov-wire is-warn' : (e.state === 'ok' ? 'ov-wire' : 'ov-wire is-idle'));
+    svg.appendChild(buildSvgEl('path', { d, class: cls }));
+  });
+  net.appendChild(svg);
+
+  nodes.forEach((n) => {
+    const btn = ui.el('button', 'ov-node');
+    btn.type = 'button';
+    btn.style.left = n.pos.x + '%';
+    btn.style.top = n.pos.y + '%';
+    if (n.key === state.selectedChainKey) btn.classList.add('is-selected');
+    if (n.state === 'down') btn.classList.add('is-down');
+    else if (n.state === 'degraded') btn.classList.add('is-warn');
+    btn.setAttribute('aria-pressed', n.key === state.selectedChainKey ? 'true' : 'false');
+
+    const head = ui.el('div', 'ov-node-head');
+    head.appendChild(ui.el('span', 'ov-node-step', n.step));
+    head.appendChild(ui.el('span', 'led ' + stateClass(n.svc ? n.svc.state : 'down')));
+    btn.appendChild(head);
+    btn.appendChild(ui.el('div', 'ov-node-title', n.label));
+    const latStr = n.svc && n.svc.latencyMs != null ? (' · ' + Math.round(Number(n.svc.latencyMs)) + 'ms') : '';
+    btn.appendChild(ui.el('div', 'ov-node-sub', (n.svc ? stateText(n.svc.state) : '未接入') + latStr));
+
+    btn.addEventListener('click', () => {
       state.selectedChainKey = n.key;
-      renderChainTopology(ui, state, state.lastServices || services);
-    };
-    card.addEventListener('click', pick);
-    card.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); }
+      renderChainTopology(ui, state, state.lastServices || services, ctx);
     });
-    flow.appendChild(card);
+    net.appendChild(btn);
   });
+  left.appendChild(net);
 
+  const downNodes = nodes.filter((n) => n.state === 'down');
+  const foot = ui.el('div', 'ov-map-foot');
+  const footMsg = downNodes.length
+    ? '链路告警：' + downNodes.map((n) => n.label).join('、') + ' 当前未监听，点选节点可直接拉起'
+    : '当前链路各活跃节点运行正常';
+  foot.appendChild(ui.el('span', '', footMsg));
+  const logBtn = ui.el('button', 'tool-btn', '查看实时日志 →');
+  logBtn.type = 'button';
+  logBtn.addEventListener('click', () => {
+    if (typeof location !== 'undefined') location.hash = '#console';
+  });
+  foot.appendChild(logBtn);
+  left.appendChild(foot);
+
+  // Right: Selected Node Live Inspector (GPT Option 3)
   const sel = nodes.find((n) => n.key === state.selectedChainKey) || nodes[0];
-  const detail = ui.el('div', 'readout');
-  const rows = [
-    ['节点', sel.label],
-    ['角色', sel.role || '—'],
-    ['状态', sel.svc ? stateText(sel.svc.state) : '未接入'],
-    ['地址', sel.svc ? serviceAddress(sel.svc) : '—'],
-    ['延迟', sel.svc ? serviceLatency(sel.svc) : '—'],
-    ['详情', (sel.svc && sel.svc.detail) || '—'],
-  ];
-  rows.forEach(([k, v]) => {
-    const r = ui.el('div', 'readout-row');
-    const keyEl = ui.el('span', 'ro-name', k);
-    keyEl.style.flex = '0 0 64px';
-    const val = ui.el('span', 'ro-addr', String(v));
-    val.style.flex = '1 1 auto';
-    val.style.whiteSpace = 'normal';
-    val.style.wordBreak = 'break-word';
-    val.title = String(v);
-    r.appendChild(keyEl);
-    r.appendChild(val);
-    detail.appendChild(r);
+  const insp = ui.el('div', 'ov-inspector');
+  const inspHead = ui.el('div', 'ov-insp-head');
+  const stRow = ui.el('div', 'ov-hero-head');
+  stRow.appendChild(ui.el('span', 'led ' + stateClass(sel.svc ? sel.svc.state : 'down')));
+  stRow.appendChild(ui.el('span', 'ov-node-step', sel.step + ' · ' + (sel.svc ? stateText(sel.svc.state) : '未接入')));
+  inspHead.appendChild(stRow);
+  inspHead.appendChild(ui.el('div', 'ov-insp-title', sel.label));
+  inspHead.appendChild(ui.el('div', 'ov-insp-role', sel.role || '—'));
+  insp.appendChild(inspHead);
+
+  const metrics = ui.el('div', 'ov-insp-metrics');
+  const m1 = ui.el('div', 'ov-insp-metric');
+  m1.appendChild(ui.el('span', 'ov-insp-k', '端口 / 标识'));
+  m1.appendChild(ui.el('span', 'ov-insp-v', (sel.svc && (serviceAddress(sel.svc) || sel.svc.port)) || '—'));
+  const m2 = ui.el('div', 'ov-insp-metric');
+  m2.appendChild(ui.el('span', 'ov-insp-k', '响应延迟'));
+  m2.appendChild(ui.el('span', 'ov-insp-v', sel.svc ? serviceLatency(sel.svc) : '—'));
+  metrics.appendChild(m1);
+  metrics.appendChild(m2);
+  insp.appendChild(metrics);
+
+  const detailText = (sel.svc && sel.svc.detail) || (sel.state === 'down' ? '端口未监听，可点击下方按钮尝试拉起或查看控制台日志。' : '节点在线。');
+  insp.appendChild(ui.el('div', 'ov-insp-detail', detailText));
+
+  const actRow = ui.el('div', 'ov-insp-actions');
+  if (sel.svcId && sel.state === 'down' && ctx && ctx.api) {
+    const startBtn = ui.el('button', 'tool-btn is-active', '启动 ' + sel.label);
+    startBtn.type = 'button';
+    startBtn.addEventListener('click', () => {
+      void triggerQuickServiceStart(ctx, state, sel.svcId, startBtn);
+    });
+    actRow.appendChild(startBtn);
+  }
+  if (sel.svc && sel.svc.openUrl) {
+    const ext = ui.el('a', 'tool-btn', '打开 DSH ↗');
+    ext.href = sel.svc.openUrl;
+    ext.target = '_blank';
+    ext.rel = 'noopener noreferrer';
+    actRow.appendChild(ext);
+  }
+  if (sel.navHash) {
+    const goBtn = ui.el('button', 'tool-btn', sel.navLabel || '进入页面');
+    goBtn.type = 'button';
+    goBtn.addEventListener('click', () => {
+      if (typeof location !== 'undefined') location.hash = sel.navHash;
+    });
+    actRow.appendChild(goBtn);
+  }
+  insp.appendChild(actRow);
+
+  area.appendChild(left);
+  area.appendChild(insp);
+  host.replaceChildren(area);
+}
+
+async function triggerQuickServiceStart(ctx, state, svcId, triggerBtn) {
+  try {
+    const res = await ctx.api.get('/api/system/services', { timeoutMs: 4000 });
+    const rows = res && Array.isArray(res.services) ? res.services : [];
+    const target = rows.find((r) => r && (r.id === svcId || r.ownerPlugin === svcId));
+    if (!target || !target.route || !target.ownerPlugin || !target.tokenFamily) {
+      if (typeof location !== 'undefined') location.hash = '#settings';
+      return;
+    }
+    const wr = await postWithWriteGate(ctx, {
+      pluginId: target.ownerPlugin,
+      family: target.tokenFamily,
+      action: 'start',
+      url: target.route,
+      body: { action: 'start' },
+      buttonEl: triggerBtn,
+      lockKey: 'ov:quick-start:' + target.id,
+      timeoutMs: 30_000,
+      busyText: '启动中…',
+    });
+    if (wr.ok && state && state.pulser) {
+      state.pulser.trigger();
+    }
+  } catch (err) {
+    noteDegrade(state, 'quick-start', err);
+  }
+}
+
+function renderHeroBar(ui, state, ctx, summary, services, plSum) {
+  if (!state.heroBox) return;
+  const h = deriveOverviewHero({
+    services,
+    summary,
+    plSum,
+    brains: state.brainsInfo,
+    entity: state.entityInfo,
+    inboxPending: state.inboxPending,
   });
 
-  layout.appendChild(flow);
-  layout.appendChild(detail);
-  host.replaceChildren(layout);
+  const bar = ui.el('div', 'ov-hero');
+  const main = ui.el('div', 'ov-hero-main');
+  const head = ui.el('div', 'ov-hero-head');
+  head.appendChild(ui.el('span', 'led ' + stateClass(h.verdictState)));
+  head.appendChild(ui.el('span', 'ov-hero-title', h.title));
+  head.appendChild(ui.el('span', 'ov-hero-badge', h.badge));
+  main.appendChild(head);
+
+  const meta = ui.el('div', 'ov-hero-meta');
+  const addMeta = (k, v, cls) => {
+    const span = ui.el('span', '');
+    span.appendChild(document.createTextNode(k + '：'));
+    const strong = ui.el('strong', cls || '', v);
+    span.appendChild(strong);
+    meta.appendChild(span);
+  };
+  addMeta('主脑', h.activeBrain);
+  addMeta('实体槽位', h.activeSlot);
+  addMeta('插件启用', h.pluginRatio);
+  addMeta('待办审批', h.pendingCount + ' 项', h.pendingCount > 0 ? 'state-degraded' : '');
+  main.appendChild(meta);
+
+  const acts = ui.el('div', 'ov-hero-actions');
+  const pBtn = ui.el('button', 'tool-btn is-active', h.primaryAction.label);
+  pBtn.type = 'button';
+  pBtn.addEventListener('click', () => {
+    if (h.primaryAction.kind === 'heal') {
+      void triggerQuickServiceStart(ctx, state, h.primaryAction.serviceId, pBtn);
+    } else if (typeof location !== 'undefined') {
+      location.hash = h.primaryAction.hash || '#chat';
+    }
+  });
+  acts.appendChild(pBtn);
+
+  const gateBtn = ui.el('button', 'tool-btn', '安全与动作闸');
+  gateBtn.type = 'button';
+  gateBtn.addEventListener('click', () => { if (typeof location !== 'undefined') location.hash = '#gate'; });
+  acts.appendChild(gateBtn);
+
+  const refBtn = ui.el('button', 'tool-btn', '刷新探测');
+  refBtn.type = 'button';
+  refBtn.addEventListener('click', () => { if (state.pulser) state.pulser.trigger(); });
+  acts.appendChild(refBtn);
+
+  bar.appendChild(main);
+  bar.appendChild(acts);
+  state.heroBox.replaceChildren(bar);
+}
+
+function renderBotStrip(ui, state, botRes) {
+  if (!state.botStripBox) return;
+  const strip = ui.el('div', 'ov-bot-strip');
+  const left = ui.el('div', 'ov-bot-strip-left');
+  const online = Boolean(botRes && botRes.ok !== false && botRes.online !== false && (botRes.nickname || botRes.uin));
+  const name = resolveAgentName(state.vivianStatus, botRes && botRes.nickname, VIVIAN_PROFILE_ID);
+  left.appendChild(ui.el('span', 'led ' + (online ? 'state-ok' : 'state-unknown')));
+  left.appendChild(ui.el('span', 'ov-bot-strip-name', '机器人 · ' + name));
+  const uinText = botRes && botRes.uin ? ('QQ ' + String(botRes.uin)) : 'QQ 未连接';
+  const liveState = online ? '在线' : (botRes && botRes.ok === false ? '桥离线（只读等待）' : '待命');
+  const unreadTotal = botRes && botRes.unread && Number.isFinite(Number(botRes.unread.total))
+    ? (' · 未读 ' + Number(botRes.unread.total))
+    : '';
+  left.appendChild(ui.el('span', 'ov-bot-strip-meta', uinText + ' · ' + liveState + unreadTotal));
+  strip.appendChild(left);
+
+  const right = ui.el('div', 'ov-hero-actions');
+  const chatBtn = ui.el('button', 'tool-btn', '私聊会话');
+  chatBtn.type = 'button';
+  chatBtn.addEventListener('click', () => { if (typeof location !== 'undefined') location.hash = '#chat'; });
+  const entityBtn = ui.el('button', 'tool-btn', '实体配置');
+  entityBtn.type = 'button';
+  entityBtn.addEventListener('click', () => { if (typeof location !== 'undefined') location.hash = '#entity'; });
+  right.appendChild(chatBtn);
+  right.appendChild(entityBtn);
+  strip.appendChild(right);
+  state.botStripBox.replaceChildren(strip);
 }
 
 function buildKpis(ui, summary) {
@@ -1104,43 +1456,113 @@ export default {
       ctx.setSub('全局状态 · ' + summary.total + ' 项服务');
     }
 
-    /* 块 1：精密读数总览（A 方案排版：服务正常 + 插件启用 + 响应延迟折线，严格沿用既有发光色令牌） */
     const services = Array.isArray(ov.services) ? ov.services : [];
     const pl = ctx.data && ctx.data.plugins;
     const plSum = pl && pl.summary;
     state.lastServices = services;
-    const overviewBlock = makeBlock(ui, root, '运行总览');
-    overviewBlock.body.appendChild(buildPrecisionDeck(ui, state, summary, services, plSum));
-    state.kpiBox = overviewBlock.body;
+    state.brainsInfo = null;
+    state.entityInfo = null;
+    state.inboxPending = 0;
 
-    /* 轻量体检摘要入口：单次只读离线报告，完整卡片收口在「引导、帮助与契约 → 体检与修复」 */
+    /* 第 1 层：顶部健康总灯带（Hero Status Bar） */
+    state.heroBox = ui.el('div');
+    root.appendChild(state.heroBox);
+    state.kpiBox = state.heroBox;
+    renderHeroBar(ui, state, ctx, summary, services, plSum);
+
+    /* 第 1.5 层：机器人紧凑状态条 */
+    let botRes = null;
+    try {
+      botRes = await ctx.api.get('/api/system/bot');
+      if (!botRes || botRes.ok === false) probeBanner(state, botRes, null);
+      else clearBanner(state);
+    } catch (err) {
+      probeBanner(state, null, err);
+    }
+    state.vivianStatus = resolveVivianFromOverview(services);
+    state.botStripBox = ui.el('div');
+    root.appendChild(state.botStripBox);
+    renderBotStrip(ui, state, botRes);
+
+    /* 第 2 层：GPT 方案 3「现场操作」左右双栏实时链路拓扑 */
+    const chainBlock = makeBlock(ui, root, '实时链路拓扑（适配器 → 信息中枢 → 主脑）');
+    state.chainBox = ui.el('div');
+    chainBlock.body.appendChild(state.chainBox);
+    renderChainTopology(ui, state, services, ctx);
+
+    /* 并行加载轻量辅助上下文（/api/hub/status、/api/brains、/api/entity、/api/inbox/pending），不阻塞首屏 */
+    void (async () => {
+      const [hs, br, ent, inb] = await Promise.all([
+        ctx.api.get('/api/hub/status').catch((err) => { noteDegrade(state, 'hub-status', err); return null; }),
+        ctx.api.get('/api/brains').catch((err) => { noteDegrade(state, 'brains', err); return null; }),
+        ctx.api.get('/api/entity').catch((err) => { noteDegrade(state, 'entity', err); return null; }),
+        ctx.api.get('/api/inbox/pending').catch((err) => { noteDegrade(state, 'inbox', err); return null; }),
+      ]);
+      if (hs && hs.ok !== false) state.hubStatus = hs;
+      if (br && br.ok !== false) state.brainsInfo = br;
+      if (ent && ent.ok !== false) state.entityInfo = ent;
+      if (inb && inb.ok !== false && Number.isFinite(Number(inb.totalPending))) state.inboxPending = Number(inb.totalPending);
+      if (state.heroBox && state.heroBox.isConnected) {
+        renderHeroBar(ui, state, ctx, summary, state.lastServices || services, plSum);
+      }
+      if (state.chainBox && state.chainBox.isConnected) {
+        renderChainTopology(ui, state, state.lastServices || services, ctx);
+      }
+    })();
+
+    /* 第 3 层：受控服务控制矩阵（与设置页共用 _shared/service-control.js 单真源） */
+    buildServiceControlBlock(ctx, root);
+
+    /* 第 4 层：3 个默认折叠的技术详情区（首屏简洁不堆砌） */
+    const foldsWrap = ui.el('div');
+
+    // 折叠 01：端口探测明细与精密读数
+    const fold1Content = ui.el('div');
+    fold1Content.style.display = 'flex';
+    fold1Content.style.flexDirection = 'column';
+    fold1Content.style.gap = '12px';
+    fold1Content.style.paddingTop = '10px';
+    fold1Content.appendChild(buildPrecisionDeck(ui, state, summary, services, plSum));
+    state.dshBox = buildDshEntry(ui, services);
+    const svcHeadRow = ui.el('div', 'ov-hero-head');
+    svcHeadRow.style.justifyContent = 'space-between';
+    svcHeadRow.appendChild(ui.el('span', 'setting-hint', '各端口探测明细（每 5 秒增量更新）'));
+    svcHeadRow.appendChild(state.dshBox);
+    fold1Content.appendChild(svcHeadRow);
+    state.svcBox = ui.el('div');
+    if (services.length) {
+      upsertServices(ui, state.svcBox, services, state.svcRows);
+    } else {
+      state.svcBox.appendChild(ui.emptyState('服务探测未接入', '', '接入后此处列出服务的状态、地址与探测结果。'));
+    }
+    fold1Content.appendChild(state.svcBox);
+    foldsWrap.appendChild(makeFoldSection(ui, '01', '端口探测明细与精密读数', fold1Content).wrap);
+
+    // 折叠 02：全局功能开关与离线体检
+    const fold2Content = ui.el('div');
+    fold2Content.style.display = 'flex';
+    fold2Content.style.flexDirection = 'column';
+    fold2Content.style.gap = '10px';
+    fold2Content.style.paddingTop = '10px';
     const docRow = ui.el('div', '');
     docRow.style.display = 'flex';
     docRow.style.flexWrap = 'wrap';
     docRow.style.alignItems = 'center';
     docRow.style.justifyContent = 'space-between';
     docRow.style.gap = '8px';
-    docRow.style.marginTop = '10px';
-    docRow.style.paddingTop = '8px';
-    docRow.style.borderTop = '1px solid var(--line)';
     const docText = ui.el('span', 'setting-hint', '环境体检：加载中（默认纯离线静态核对）');
-    const docGo = ui.el('span', 'tool-btn', '查看与修复');
-    docGo.setAttribute('role', 'button');
-    docGo.tabIndex = 0;
-    const goDoctor = () => {
+    const docGo = ui.el('button', 'tool-btn', '查看与修复');
+    docGo.type = 'button';
+    docGo.addEventListener('click', () => {
       try {
         if (typeof location !== 'undefined') location.hash = '#help/doctor';
       } catch (err) {
         noteDegrade(state, 'doctor-nav', err);
       }
-    };
-    docGo.addEventListener('click', goDoctor);
-    docGo.addEventListener('keydown', (e) => {
-      if (e && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); goDoctor(); }
     });
     docRow.appendChild(docText);
     docRow.appendChild(docGo);
-    overviewBlock.body.appendChild(docRow);
+    fold2Content.appendChild(docRow);
     void (async () => {
       try {
         const rep = await ctx.api.get('/api/doctor/report');
@@ -1157,98 +1579,14 @@ export default {
       }
     })();
 
-    /* 轻量上游来源与分层更新策略摘要（直接复用 ctx.data.plugins，零额外轮询） */
-    const upRow = ui.el('div', '');
-    upRow.style.display = 'flex';
-    upRow.style.flexWrap = 'wrap';
-    upRow.style.alignItems = 'center';
-    upRow.style.justifyContent = 'space-between';
-    upRow.style.gap = '8px';
-    upRow.style.marginTop = '8px';
-    upRow.style.paddingTop = '8px';
-    upRow.style.borderTop = '1px solid var(--line)';
-    const upText = ui.el('span', 'setting-hint', formatUpstreamSummary(pl));
-    state.upstreamText = upText;
-    const upGo = ui.el('span', 'tool-btn', '插件市场');
-    upGo.setAttribute('role', 'button');
-    upGo.tabIndex = 0;
-    const goMarket = () => {
-      try {
-        if (typeof location !== 'undefined') location.hash = '#marketplace';
-      } catch (err) {
-        noteDegrade(state, 'market-nav', err);
-      }
-    };
-    upGo.addEventListener('click', goMarket);
-    upGo.addEventListener('keydown', (e) => {
-      if (e && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); goMarket(); }
-    });
-    upRow.appendChild(upText);
-    upRow.appendChild(upGo);
-    overviewBlock.body.appendChild(upRow);
-
-    /* 块 1a：消息链路（Entity-First 拓扑：适配器 → 信息中枢 → 主脑 → 执行器） */
-    const chainBlock = makeBlock(ui, root, '消息链路（适配器 → 信息中枢）');
-    state.chainBox = ui.el('div');
-    chainBlock.body.appendChild(state.chainBox);
-    renderChainTopology(ui, state, services);
-    void (async () => {
-      try {
-        const hs = await ctx.api.get('/api/hub/status');
-        if (hs && hs.ok !== false) {
-          state.hubStatus = hs;
-          if (state.chainBox && state.chainBox.isConnected) {
-            renderChainTopology(ui, state, state.lastServices || services);
-          }
-        }
-      } catch (err) {
-        noteDegrade(state, 'hub-status', err);
-      }
-    })();
-
-    /* 块 1b：机器人块（只读；独立拉 /api/system/bot；vivian 行复用上面 /api/overview 的 services，不再打 /api/vivian/status）。
-       探测失败 / 异常先挂横幅（不改原有降级渲染逻辑）；正常返回清横幅。 */
-    let botRes = null;
-    try {
-      botRes = await ctx.api.get('/api/system/bot');
-      if (!botRes || botRes.ok === false) probeBanner(state, botRes, null);
-      else clearBanner(state);
-    } catch (err) {
-      probeBanner(state, null, err);
-    }
-    const vivianRes = resolveVivianFromOverview(services);
-    state.vivianStatus = vivianRes;
-    const botTitle = `机器人 · ${resolveAgentName(vivianRes, botRes && botRes.nickname, VIVIAN_PROFILE_ID)}`;
-    const botBlock = makeBlock(ui, root, botTitle);
-    state.botBody = botBlock.body;
-    refreshBot(ui, state, botRes);
-
-    /* 块 2：服务控制（受控四服务启停 + 只读四行，与设置页共用同一个 renderer；首屏可见） */
-    buildServiceControlBlock(ctx, root);
-
-    /* 块 3：探测明细（服务 readout；DSH 入口挂块头右侧操作位） */
-    state.dshBox = buildDshEntry(ui, services);
-    const svcBlock = makeBlock(ui, root, '探测明细', { actions: [state.dshBox] });
-    state.svcBox = ui.el('div');
-    if (services.length) {
-      upsertServices(ui, state.svcBox, services, state.svcRows);
-    } else {
-      state.svcBox.appendChild(ui.emptyState('服务探测未接入', '', '接入后此处列出服务的状态、地址与探测结果。'));
-    }
-    svcBlock.body.appendChild(state.svcBox);
-
-    /* 块 4：功能开关 */
-    const featBlock = makeBlock(ui, root, '功能开关');
     state.featBox = ui.el('div');
     const feat = (ctx.data && ctx.data.features) || ov.features || null;
     const featItems = feat && Array.isArray(feat.items) ? feat.items : [];
     const featSummary = feat && feat.summary ? feat.summary : null;
     const enabledCount = featItems.filter((it) => it && it.enabled === true).length;
     const total = featItems.length || (ov.features && ov.features.total) || (featSummary && featSummary.total) || 0;
-
     if (featItems.length) {
-      const head = ui.el('div', 'block-sub', '开启 ' + enabledCount + ' / ' + total);
-      featBlock.block.appendChild(head);
+      fold2Content.appendChild(ui.el('div', 'setting-hint', '功能开关：开启 ' + enabledCount + ' / ' + total));
       const rows = featItems.map((it) => {
         const route = it.routes && it.routes[0] ? it.routes[0] : null;
         const stage = route && route.stage ? route.stage : '';
@@ -1266,9 +1604,33 @@ export default {
     } else {
       state.featBox.appendChild(ui.emptyState('暂无功能开关数据', '', '接入功能开关接口后此处列出可开启的受控功能。'));
     }
-    featBlock.body.appendChild(state.featBox);
-    featBlock.block.appendChild(ui.el('div', 'block-sub', '数据源 /api/features · 每 5 秒'));
+    fold2Content.appendChild(state.featBox);
+    foldsWrap.appendChild(makeFoldSection(ui, '02', '全局功能开关与离线体检', fold2Content).wrap);
 
+    // 折叠 03：第三方上游组件与更新策略摘要
+    const fold3Content = ui.el('div');
+    fold3Content.style.display = 'flex';
+    fold3Content.style.flexWrap = 'wrap';
+    fold3Content.style.alignItems = 'center';
+    fold3Content.style.justifyContent = 'space-between';
+    fold3Content.style.gap = '8px';
+    fold3Content.style.paddingTop = '10px';
+    const upText = ui.el('span', 'setting-hint', formatUpstreamSummary(pl));
+    state.upstreamText = upText;
+    const upGo = ui.el('button', 'tool-btn', '打开插件市场');
+    upGo.type = 'button';
+    upGo.addEventListener('click', () => {
+      try {
+        if (typeof location !== 'undefined') location.hash = '#marketplace';
+      } catch (err) {
+        noteDegrade(state, 'market-nav', err);
+      }
+    });
+    fold3Content.appendChild(upText);
+    fold3Content.appendChild(upGo);
+    foldsWrap.appendChild(makeFoldSection(ui, '03', '第三方上游组件与更新策略摘要', fold3Content).wrap);
+
+    root.appendChild(foldsWrap);
     state.lastSig = sigOf(summary, services, plSum);
     return root;
   },
@@ -1281,8 +1643,6 @@ export default {
     const ov = ctx.data && ctx.data.overview;
     const services = Array.isArray(ov && ov.services) ? ov.services : [];
 
-    /* 机器人块独立 5s 刷新：就地 upsert，不参与服务签名早退；端点离线时保持等待态。
-       探测失败 / 异常先挂横幅；正常返回清横幅。 */
     let botRes = null;
     try {
       botRes = await ctx.api.get('/api/system/bot');
@@ -1291,9 +1651,8 @@ export default {
     } catch (err) {
       probeBanner(st, null, err);
     }
-    const vivianRes = resolveVivianFromOverview(services);
-    st.vivianStatus = vivianRes;
-    refreshBot(ctx.ui, st, botRes);
+    st.vivianStatus = resolveVivianFromOverview(services);
+    renderBotStrip(ctx.ui, st, botRes);
 
     if (st.dshBox && st.dshBox.isConnected) {
       const fresh = buildDshEntry(ctx.ui, services);
@@ -1301,9 +1660,8 @@ export default {
     }
 
     if (!ov) {
-      /* /api/overview 缺失导致静默清空：清空前先挂横幅，避免数据过期被当成空列表。 */
       probeBanner(st, null, new Error('overview_missing'));
-      st.kpiBox.replaceChildren();
+      renderHeroBar(ctx.ui, st, ctx, { ok: 0, degraded: 0, down: 0, total: 0 }, [], null);
       st.svcBox.replaceChildren();
       return;
     }
@@ -1317,7 +1675,7 @@ export default {
     const plSum = pl && pl.summary;
     st.lastServices = services;
 
-    /* 精密读数与延迟折线每轮刷新，节点复用不跳动。 */
+    renderHeroBar(ctx.ui, st, ctx, summary, services, plSum);
     updatePrecisionDeck(ctx.ui, st, summary, services, plSum);
     if (st.upstreamText && st.upstreamText.isConnected) {
       st.upstreamText.textContent = formatUpstreamSummary(pl);
@@ -1328,10 +1686,8 @@ export default {
     } catch (err) {
       noteDegrade(st, 'hub-status', err);
     }
-    renderChainTopology(ctx.ui, st, services);
+    renderChainTopology(ctx.ui, st, services, ctx);
 
-    /* 探测明细按 id 就地 upsert：行与单元格引用复用，延迟/时间/状态只改文本，节点身份不变；
-       不依赖结构签名，每轮都刷新文本，不会整表 replaceChildren 来回横跳。 */
     if (services.length) {
       upsertServices(ctx.ui, st.svcBox, services, st.svcRows);
     } else {
@@ -1345,7 +1701,16 @@ export default {
 };
 
 /* 可测纯函数导出：不破坏上面的 export default。 */
-export const __pure = { ovWriteViaGate, isCoreService, translateProbeError, summarizeUpstreamPlugins, formatUpstreamSummary, formatHubDetail };
+export const __pure = {
+  ovWriteViaGate,
+  isCoreService,
+  translateProbeError,
+  summarizeUpstreamPlugins,
+  formatUpstreamSummary,
+  formatHubDetail,
+  deriveOverviewHero,
+  resolveOption3Topology,
+};
 
 function sigOf(summary, services, plSum) {
   const plPart = plSum ? (plSum.enabled || 0) + '/' + (plSum.total || 0) : 'na';

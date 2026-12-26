@@ -1656,12 +1656,29 @@ function maskMemberKey(key) {
   return type + ':…' + last4;
 }
 
-/* 拉取就绪态与角色分组；只有 readiness.ready === true 且分组有效才显示在线。 */
+/* 拉取就绪态与角色分组；桥已知离线且当前不在 bridge 页时跳过 role-groups 请求，避免反复 503 刷屏。 */
+function isBridgeKnownDown() {
+  const ov = state.raw && state.raw.overview;
+  const svcs = ov && Array.isArray(ov.services) ? ov.services : null;
+  if (!svcs || !svcs.length) return false;
+  const b = svcs.find((s) => s && s.id === 'bridge');
+  if (!b) return false;
+  return b.state === 'down' || b.up === false;
+}
+
 async function refreshRoleGroups() {
+  const onBridge = Boolean(state.current && state.current.id === 'bridge');
+  const authBlocked = Boolean(saState.authBlockedUntil && Date.now() < saState.authBlockedUntil && !onBridge);
+  const skipGroups = (isBridgeKnownDown() && !onBridge) || authBlocked;
   const [readyRes, res] = await Promise.all([
     apiGet(ORCH.readiness, { passthroughErrors: true }),
-    apiGet(ORCH.groups, { passthroughErrors: true }),
+    skipGroups ? Promise.resolve({ ok: false, error: authBlocked ? 'owner-channel-required' : 'bridge_offline' }) : apiGet(ORCH.groups, { passthroughErrors: true }),
   ]);
+  if (!skipGroups && res && (res.httpStatus === 403 || res.error === 'owner-channel-required')) {
+    saState.authBlockedUntil = Date.now() + 60_000;
+  } else if (res && res.ok !== false) {
+    saState.authBlockedUntil = 0;
+  }
   const readiness = readyRes && typeof readyRes === 'object' && readyRes.phase
     ? { ready: readyRes.ready === true, phase: String(readyRes.phase), reason: String(readyRes.reason || ''), opsDetail: String(readyRes.opsDetail || '') }
     : { ready: false, phase: 'reloading', reason: '脑区热重载中', opsDetail: 'readiness_unreachable' };
@@ -3572,14 +3589,47 @@ async function mountPage(enter) {
   ensurePrompt(body, m);
   if (state.routeNotice) showRouteNotice(state.routeNotice);
   if (state.helpOpen) body.appendChild(helpCard(m));
+  const chromeSlot = el('div', 'plugin-chrome-slot');
+  body.appendChild(chromeSlot);
   const loadingHint = el('div', 'empty-state page-loading', '正在载入「' + m.title + '」…');
   body.appendChild(loadingHint);
   let node = null;
   let failure = null;
+  const ctx = makeCtx(m);
+  void Promise.resolve()
+    .then(async () => {
+      let pluginMeta = Array.isArray(state.plugins) ? state.plugins.find((p) => p && p.id === m.id) : null;
+      if (!pluginMeta || pluginMeta.enabled === false) {
+        const fresh = await apiGet('/api/plugins', { passthroughErrors: true });
+        if (fresh && Array.isArray(fresh.plugins)) {
+          state.plugins = fresh.plugins;
+          pluginMeta = fresh.plugins.find((p) => p && p.id === m.id) || pluginMeta;
+        }
+      }
+      if (!pluginMeta) return null;
+      const chromeMod = await import('/plugins/_shared/plugin-chrome.js');
+      if (gen !== mountGen || state.current !== m || !chromeSlot.isConnected) return null;
+      if (chromeMod && typeof chromeMod.mountPluginChrome === 'function') {
+        return chromeMod.mountPluginChrome(chromeSlot, {
+          plugin: pluginMeta,
+          ctx,
+          onRefresh: () => { void refresh(); },
+          onDisabled: () => {
+            void refresh().then(() => { goModule('overview'); });
+          },
+        });
+      }
+      return null;
+    })
+    .catch((err) => {
+      if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+        console.warn('[app] plugin-chrome mount skipped:', err && err.message ? err.message : String(err));
+      }
+    });
   try {
     const mod = await loadUi(m.id);
     if (gen !== mountGen || state.current !== m) return;
-    const out = await mod.default.render(makeCtx(m));
+    const out = await mod.default.render(ctx);
     if (gen !== mountGen || state.current !== m) return;
     if (!(out instanceof Element)) throw new Error('页面未返回 Element');
     node = out;
