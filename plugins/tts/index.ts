@@ -703,6 +703,37 @@ type EmotionTable = {
   labelOfRef: Map<string, string>;
 };
 
+export function inferEmotionFromText(rawText: string): string {
+  const s = String(rawText || '').trim();
+  if (!s) return '平静';
+  if (/(可恶|气死|闭嘴|住手|滚开|烦死了|混蛋|受不了了)/.test(s)) return '生气';
+  if (/(…|\.{3,}|叹气|好累|困了|晚安|睡吧|算了|难过|委屈|提不起劲|好丧)/.test(s)) return '低落';
+  if (/(陪你|陪着你|别熬|早点睡|早点休息|辛苦|抱抱|放心|没关系|多亏|谢谢你|真好|温柔|安心|照顾好)/.test(s)) return '温柔';
+  if (/(哈哈|嘿嘿|嘻嘻|太棒|好耶|绝了|牛逼|离谱|厉害|赢定了|开心|好消息|[！!])/.test(s)) return '开心';
+  if (/[？?]$|(?:吗|呢|嘛|么)[？?！!。]*$/.test(s)) return '疑问';
+  return '平静';
+}
+
+function resolveAutoVoice(
+  rawText: string,
+  refs: Record<string, RefEntry>,
+  emotions: EmotionTable,
+  explicitEmotion: string | null,
+): { voiceId: string; resolvedEmotion: string; emo: EmotionEntry | null; source: 'auto' | 'emotion_map' | 'default' } {
+  const targetEmo = explicitEmotion || inferEmotionFromText(rawText);
+  const emo = emotions.byName.get(targetEmo.toLowerCase()) || null;
+  if (emo && typeof emo.ref_id === 'string' && refs[emo.ref_id]) {
+    return {
+      voiceId: emo.ref_id,
+      resolvedEmotion: targetEmo,
+      emo,
+      source: explicitEmotion ? 'emotion_map' : 'auto',
+    };
+  }
+  const fallback = refs[emotions.defaultRef] ? emotions.defaultRef : Object.keys(refs)[0];
+  return { voiceId: fallback, resolvedEmotion: targetEmo, emo, source: 'default' };
+}
+
 function loadEmotions(p: string): EmotionTable {
   const table: EmotionTable = { defaultRef: DEFAULT_VOICE, byName: new Map(), labelOfRef: new Map() };
   const raw = loadJsonFile(p);
@@ -1428,21 +1459,35 @@ export default {
           return;
         }
 
-        /* voice */
+        /* voice：支持 voice='auto'（零延迟本地规则 + emotion_map 动态切换日常参考音） */
         const voiceReq = optStr(body.voice);
         const emoKey = optStr(body.emotion);
-        const emo = emoKey ? emotions.byName.get(emoKey.toLowerCase()) || null : null;
-        if (voiceReq && !refs[voiceReq]) {
+        const isAutoVoice = voiceReq === 'auto' || (!voiceReq && !emoKey);
+        if (voiceReq && voiceReq !== 'auto' && !refs[voiceReq]) {
           ctx.json(res, 400, { ok: false, error: 'voice_unknown', voice: voiceReq });
           return;
         }
-        if (!voiceReq && emoKey && !emo) {
-          // 情绪没命中不报错，回退默认参考音（与工作台口径一致），只回 hint。
+        let voiceId: string;
+        let emo: EmotionEntry | null;
+        let resolvedEmotion: string | null = emoKey || null;
+        let voiceSource: 'manual' | 'auto' | 'emotion_map' | 'default' = 'manual';
+        if (isAutoVoice) {
+          const picked = resolveAutoVoice(rawText, refs, emotions, emoKey || null);
+          voiceId = picked.voiceId;
+          emo = picked.emo;
+          resolvedEmotion = picked.resolvedEmotion;
+          voiceSource = picked.source;
+        } else if (voiceReq) {
+          voiceId = voiceReq;
+          emo = emoKey ? emotions.byName.get(emoKey.toLowerCase()) || null : null;
+          voiceSource = 'manual';
+        } else {
+          emo = emoKey ? emotions.byName.get(emoKey.toLowerCase()) || null : null;
+          voiceId =
+            (emo && typeof emo.ref_id === 'string' && refs[emo.ref_id] ? emo.ref_id : '') ||
+            (refs[emotions.defaultRef] ? emotions.defaultRef : Object.keys(refs)[0]);
+          voiceSource = emo && emo.ref_id === voiceId ? 'emotion_map' : 'default';
         }
-        const voiceId =
-          voiceReq ||
-          (emo && typeof emo.ref_id === 'string' && refs[emo.ref_id] ? emo.ref_id : '') ||
-          (refs[emotions.defaultRef] ? emotions.defaultRef : Object.keys(refs)[0]);
 
         const refEntry = refs[voiceId];
         const refPath = optStr(refEntry?.path);
@@ -1598,6 +1643,8 @@ export default {
           ms: Date.now() - started,
           engine: provider.id,
           voice: voiceId,
+          voiceSource,
+          resolvedEmotion,
           emotion: emoKey || null,
           durationSec: out.durationSec,
           charsPerSecond,

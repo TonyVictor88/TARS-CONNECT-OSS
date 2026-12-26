@@ -268,7 +268,7 @@ export const DEFAULT_LIVE_HUD_CONFIG: LiveHudConfig = {
   asrEndpoint: 'http://127.0.0.1:6006',
   ttsBackend: 'auto-tars-tts',
   ttsEndpoint: 'http://127.0.0.1:9888',
-  ttsVoice: 'daily_bright',
+  ttsVoice: 'auto',
   companionLockNoInput: true,
   clickThrough: false,
   autoMirrorWatch: true,

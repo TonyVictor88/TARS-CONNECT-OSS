@@ -3488,7 +3488,7 @@ function buildLiveHudDock(ui, ctx, state) {
   };
 
   const synthChunk = async (text) => {
-    const voice = (hudState.config && hudState.config.ttsVoice) || 'daily_bright';
+    const voice = (hudState.config && hudState.config.ttsVoice) || 'auto';
     const r = await postWithWriteGate(ctx, {
       pluginId: 'tts', family: 'tts', action: 'synth',
       url: '/api/tts/synth', body: { text, voice }, timeoutMs: 35_000,
@@ -3665,6 +3665,7 @@ function buildLiveHudDock(ui, ctx, state) {
   const voiceWrap = ui.el('span');
   voiceWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-family:var(--font-mono);color:var(--fg-2);';
   voiceWrap.append(ui.el('span', null, '播报音色'), voiceSelect);
+  voiceWrap.setAttribute('data-tars-tip', '默认「跟随情绪自动」：零额外请求按语气切换缓存参考音（开心→bright · 平静→chat · 温柔→warm · 低落→soft）');
   voiceSelect.addEventListener('change', () => {
     void saveHudPatch({ ttsVoice: voiceSelect.value });
   });
@@ -3843,14 +3844,19 @@ function buildLiveHudDock(ui, ctx, state) {
   void ctx.api.get('/api/tts/voices').then((res) => {
     if (!res || !Array.isArray(res.items)) return;
     voiceSelect.replaceChildren();
+    const autoOpt = ui.el('option', null, '跟随情绪自动（推荐） · auto');
+    autoOpt.value = 'auto';
+    voiceSelect.appendChild(autoOpt);
     for (const v of res.items) {
       const opt = ui.el('option', null, `${v.label || '音色'} · ${v.id}`);
       opt.value = String(v.id || '');
       voiceSelect.appendChild(opt);
     }
-    const desired = (hudState.config && hudState.config.ttsVoice) || 'daily_bright';
+    const desired = (hudState.config && hudState.config.ttsVoice) || 'auto';
     if (Array.from(voiceSelect.options).some((o) => o.value === desired)) {
       voiceSelect.value = desired;
+    } else {
+      voiceSelect.value = 'auto';
     }
   }).catch(() => { /* keep empty selector if TTS offline */ });
 

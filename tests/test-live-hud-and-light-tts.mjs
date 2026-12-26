@@ -50,12 +50,14 @@ test('live-hud config enforces loopback-only endpoints and clamps ranges', () =>
       micDevice: '7',
       outputDevice: 'default',
       loopbackDevice: '12',
+      ttsVoice: 'auto',
       autoBargeIn: false,
       micListening: true,
       loopbackListening: true,
     },
     DEFAULT_LIVE_HUD_CONFIG,
   );
+  assert.equal(DEFAULT_LIVE_HUD_CONFIG.ttsVoice, 'auto');
   assert.equal(clamped.ok, true);
   if (clamped.ok) {
     assert.equal(clamped.config.opacity, 0.98);
@@ -65,6 +67,7 @@ test('live-hud config enforces loopback-only endpoints and clamps ranges', () =>
     assert.equal(clamped.config.micDevice, '7');
     assert.equal(clamped.config.outputDevice, 'default');
     assert.equal(clamped.config.loopbackDevice, '12');
+    assert.equal(clamped.config.ttsVoice, 'auto');
     assert.equal(clamped.config.autoBargeIn, false);
     assert.equal(clamped.config.micListening, true);
     assert.equal(clamped.config.loopbackListening, true);
