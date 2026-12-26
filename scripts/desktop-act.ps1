@@ -3,6 +3,7 @@
 #
 # Modes:
 #   observe : atomic single-shot monitor capture + UIA Set-of-Mark [1..N] overlay + ruler grid + last-click marker + fingerprint
+#   daemon  : persistent stdin/stdout JSON-line server (keeps C#/UIA/DPI warm, ~5-15x faster)
 #   capture : plain monitor capture (active/full/screen)
 #   click   : SendInput left click at normalized (0..1) virtual screen coords (hover settle + restores real cursor)
 #   dclick  : SendInput left double-click (hover settle + restores real cursor)
@@ -14,7 +15,7 @@
 #   type    : Unicode text input via SendInput KEYEVENTF_UNICODE (never touches clipboard)
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('observe', 'capture', 'click', 'dclick', 'rclick', 'invoke', 'key', 'hotkey', 'scroll', 'type')]
+  [ValidateSet('daemon', 'observe', 'capture', 'click', 'dclick', 'rclick', 'invoke', 'key', 'hotkey', 'scroll', 'type')]
   [string]$Mode,
   [double]$X = 0.5,
   [double]$Y = 0.5,
@@ -321,6 +322,30 @@ public static class TarsActWin {
     return [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   }
 
+  function Invoke-DesktopActRequest(
+    [string]$Mode,
+    [double]$X,
+    [double]$Y,
+    [int]$MaxWidth,
+    [int]$Quality,
+    [int]$MaxMarks,
+    [string]$Scope,
+    [string]$WindowHint,
+    [int]$ScreenIndex,
+    [double]$LastClickX,
+    [double]$LastClickY,
+    [string]$Key,
+    [string]$Combo,
+    [string]$Text,
+    [bool]$Submit,
+    [int]$ScrollDelta,
+    [int64]$FocusHwnd,
+    [bool]$VerifyDiff,
+    [int]$RectLeft,
+    [int]$RectTop,
+    [int]$RectWidth,
+    [int]$RectHeight
+  ) {
   # ==================== OBSERVE / CAPTURE ====================
   if ($Mode -eq 'observe' -or $Mode -eq 'capture') {
     $resolved = Resolve-TargetMonitor
@@ -539,8 +564,7 @@ public static class TarsActWin {
       imageBase64 = $b64
     }
     if ($Mode -eq 'observe') { $outObj.fingerprint = $fpB64 }
-    Write-Output ($outObj | ConvertTo-Json -Compress -Depth 6)
-    exit 0
+    return $outObj
   }
 
   # Optional foreground focus before keyboard/scroll/type actions
@@ -579,8 +603,7 @@ public static class TarsActWin {
     }
     $kn = $Key.Trim().ToLower()
     if (-not $vkMap.ContainsKey($kn)) {
-      Write-Output (@{ ok = $false; error = "key_not_allowed: $kn" } | ConvertTo-Json -Compress)
-      exit 1
+      return @{ ok = $false; error = "key_not_allowed: $kn" }
     }
     $vk = [uint16]$vkMap[$kn]
     [TarsActWin]::SendVk($vk, $false)
@@ -608,8 +631,7 @@ public static class TarsActWin {
     }
     $cn = $Combo.Trim().ToLower().Replace(' ', '')
     if (-not $safeCombos.ContainsKey($cn)) {
-      Write-Output (@{ ok = $false; error = "hotkey_not_allowed: $cn" } | ConvertTo-Json -Compress)
-      exit 1
+      return @{ ok = $false; error = "hotkey_not_allowed: $cn" }
     }
     $vks = $safeCombos[$cn]
     foreach ($v in $vks) { [TarsActWin]::SendVk([uint16]$v, $false); Start-Sleep -Milliseconds 12 }
@@ -708,7 +730,65 @@ public static class TarsActWin {
     $res.changed = ($diffRatio -ge 0.008 -or $localDiff -ge 0.03)
   }
 
-  Write-Output ($res | ConvertTo-Json -Compress)
+  return $res
+  } # end Invoke-DesktopActRequest
+
+  if ($Mode -eq 'daemon') {
+    [Console]::InputEncoding = [System.Text.Encoding]::UTF8
+    [Console]::Out.WriteLine((@{ ready = $true; pid = $PID } | ConvertTo-Json -Compress))
+    [Console]::Out.Flush()
+    while ($true) {
+      $line = [Console]::In.ReadLine()
+      if ($null -eq $line) { break }
+      $trimmed = $line.Trim()
+      if (-not $trimmed) { continue }
+      $reqId = $null
+      try {
+        $req = $trimmed | ConvertFrom-Json
+        $reqId = $req.id
+        $rm = [string]$req.mode
+        if ($rm -eq 'exit') { break }
+        if ($rm -eq 'ping') {
+          [Console]::Out.WriteLine((@{ id = $reqId; ok = $true; pong = $true; pid = $PID } | ConvertTo-Json -Compress))
+          [Console]::Out.Flush()
+          continue
+        }
+        $rx = if ($null -ne $req.x) { [double]$req.x } else { 0.5 }
+        $ry = if ($null -ne $req.y) { [double]$req.y } else { 0.5 }
+        $rmw = if ($null -ne $req.maxWidth) { [int]$req.maxWidth } else { 1280 }
+        $rq = if ($null -ne $req.quality) { [int]$req.quality } else { 74 }
+        $rmm = if ($null -ne $req.maxMarks) { [int]$req.maxMarks } else { 42 }
+        $rsc = if ($req.scope) { [string]$req.scope } else { 'active' }
+        $rwh = if ($req.windowHint) { [string]$req.windowHint } else { '' }
+        $rsi = if ($null -ne $req.screenIndex) { [int]$req.screenIndex } else { -1 }
+        $rlcx = if ($null -ne $req.lastClickX) { [double]$req.lastClickX } else { -1.0 }
+        $rlcy = if ($null -ne $req.lastClickY) { [double]$req.lastClickY } else { -1.0 }
+        $rk = if ($req.key) { [string]$req.key } else { '' }
+        $rcb = if ($req.combo) { [string]$req.combo } else { '' }
+        $rt = if ($req.text) { [string]$req.text } else { '' }
+        $rsub = [bool]$req.submit
+        $rsd = if ($null -ne $req.scrollDelta) { [int]$req.scrollDelta } else { -480 }
+        $rfh = if ($null -ne $req.focusHwnd) { [int64]$req.focusHwnd } else { 0 }
+        $rvd = [bool]$req.verifyDiff
+        $rrl = if ($null -ne $req.rectLeft) { [int]$req.rectLeft } else { 0 }
+        $rrt = if ($null -ne $req.rectTop) { [int]$req.rectTop } else { 0 }
+        $rrw = if ($null -ne $req.rectWidth) { [int]$req.rectWidth } else { 0 }
+        $rrh = if ($null -ne $req.rectHeight) { [int]$req.rectHeight } else { 0 }
+        $resp = Invoke-DesktopActRequest $rm $rx $ry $rmw $rq $rmm $rsc $rwh $rsi $rlcx $rlcy $rk $rcb $rt $rsub $rsd $rfh $rvd $rrl $rrt $rrw $rrh
+        $resp.id = $reqId
+        [Console]::Out.WriteLine(($resp | ConvertTo-Json -Compress -Depth 6))
+        [Console]::Out.Flush()
+      } catch {
+        [Console]::Out.WriteLine((@{ id = $reqId; ok = $false; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress))
+        [Console]::Out.Flush()
+      }
+    }
+    exit 0
+  }
+
+  $single = Invoke-DesktopActRequest $Mode $X $Y $MaxWidth $Quality $MaxMarks $Scope $WindowHint $ScreenIndex $LastClickX $LastClickY $Key $Combo $Text ([bool]$Submit) $ScrollDelta $FocusHwnd ([bool]$VerifyDiff) $RectLeft $RectTop $RectWidth $RectHeight
+  Write-Output ($single | ConvertTo-Json -Compress -Depth 6)
+  if ($single.ok -eq $false) { exit 1 }
 } catch {
   Write-Output (@{ ok = $false; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress)
   exit 1

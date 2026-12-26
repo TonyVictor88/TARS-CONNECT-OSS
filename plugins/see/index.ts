@@ -2024,7 +2024,7 @@ export default {
           let stepFeedback: string | null = null;
           let lastObs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
           let loopMessages: Array<{ role: string; content: unknown }> = [];
-
+          try {
           for (let step = 1; step <= maxSteps; step++) {
             if (hudBus.getSnapshot().generation !== genBefore) break;
             let obs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
@@ -2032,6 +2032,7 @@ export default {
 
             if (cfg.attachWatchContext !== false) {
               if (wantsVisualOrAct) {
+                hudBus.setStatus(step === 1 ? 'observing' : 'retrying', step === 1 ? '看屏中…' : `重看第${step}步…`);
                 const screenIdx = pickScreenIndexByHint(monitorIntent.screenHint);
                 const showLastClick = (isCorrection || step > 1) && lastPointerAct
                   ? { x: lastPointerAct.localX, y: lastPointerAct.localY }
@@ -2102,6 +2103,7 @@ export default {
               }
             }
 
+            hudBus.setStatus('thinking', `思考中(${step})…`);
             const brainRes = await callVisionBrain(loopMessages, Boolean(obs?.imageBase64), needsThinking || step > 1);
             if (!brainRes) break;
             brainLane = 'local-fast';
@@ -2134,6 +2136,7 @@ export default {
             let stepOk = false;
 
             if (act.kind === 'key' && cfg.mode === 'control' && act.key) {
+              hudBus.setStatus('acting', `按键 ${act.key}`);
               const dr = await performDesktopKey(act.key, { verify: true, focusHwnd, screenRect: capRect });
               stepOk = Boolean(dr.ok);
               stepChanged = dr.changed;
@@ -2175,7 +2178,9 @@ export default {
               const targetMark = obs.marks.find((m) => m.id === Math.round(Number(act.id)));
               if (targetMark) {
                 if (cfg.mode === 'control') {
+                  hudBus.setStatus('acting', `点击 #${targetMark.id}`);
                   hudBus.setReticle({ kind: 'click', x: targetMark.vsX, y: targetMark.vsY, label: `${targetMark.id}:${targetMark.name}` });
+                  await new Promise((r) => setTimeout(r, 85));
                   let dr = await performDesktopClick('click', targetMark.vsX, targetMark.vsY, { verify: true, screenRect: capRect });
                   let method = 'sendinput';
                   if (dr.changed === false) {
@@ -2218,7 +2223,9 @@ export default {
               if (act.kind === 'click' || act.kind === 'dclick' || act.kind === 'rclick') {
                 if (cfg.mode === 'control') {
                   const rKind = act.kind === 'dclick' ? 'double_click' : 'click';
+                  hudBus.setStatus('acting', label);
                   hudBus.setReticle({ kind: rKind, x: mapped.vsX, y: mapped.vsY, label });
+                  await new Promise((r) => setTimeout(r, 85));
                   const dr = await performDesktopClick(act.kind, mapped.vsX, mapped.vsY, { verify: true, screenRect: capRect });
                   stepOk = Boolean(dr.ok);
                   stepChanged = dr.changed;
@@ -2267,6 +2274,9 @@ export default {
               ? `第 ${step} 步已完成：${stepSummary}（画面变化=${String(stepChanged)}, diff=${stepDiff}）。请基于新截图执行下一步，完成则只简短回复不再输出 ACTION。`
               : `第 ${step} 步执行：${stepSummary}，但画面几乎没变化（diff=${stepDiff}），可能点偏或未聚焦。请看新截图上的红叉「上次」，改用更准确的编号 #id、调整坐标或改用快捷键（例如播放/暂停用 space）重试一次。`;
             await new Promise((r) => setTimeout(r, 120));
+          }
+          } finally {
+            hudBus.setStatus('idle', '');
           }
 
           if (!replyText && hudBus.getSnapshot().generation === genBefore) {

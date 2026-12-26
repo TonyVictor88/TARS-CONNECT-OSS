@@ -79,6 +79,9 @@ public static class TarsHudWin32 {
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool GetCursorPos(out POINT lpPoint);
 
+    [DllImport("user32.dll")]
+    public static extern short GetAsyncKeyState(int vKey);
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
@@ -123,6 +126,8 @@ $state = [hashtable]::Synchronized(@{
   PendingReticle = $null
   ReticleHideAt = [DateTime]::MinValue
   CursorSeq = 0
+  AgentStatus = 'idle'
+  AgentStatusLabel = ''
   StatusFlash = ''
   StatusFlashUntil = [DateTime]::MinValue
   SpeechQueue = [System.Collections.Queue]::Synchronized((New-Object System.Collections.Queue))
@@ -282,6 +287,15 @@ $cursorRipple.Opacity = 0
 $cursorRipple.IsHitTestVisible = $false
 [void]$cursorCanvas.Children.Add($cursorRipple)
 
+$shimmerRing = New-Object System.Windows.Shapes.Ellipse
+$shimmerRing.Width = 36
+$shimmerRing.Height = 36
+$shimmerRing.StrokeThickness = 2
+$shimmerRing.StrokeDashArray = New-Object System.Windows.Media.DoubleCollection(@(3, 3))
+$shimmerRing.Opacity = 0
+$shimmerRing.IsHitTestVisible = $false
+[void]$cursorCanvas.Children.Add($shimmerRing)
+
 $cursorArrow = New-Object System.Windows.Shapes.Polygon
 $cursorPts = New-Object System.Windows.Media.PointCollection
 @(
@@ -328,6 +342,11 @@ $vcRippleStart = [DateTime]::MinValue
 $vcLastSeq = 0
 $vcIsControl = $false
 $retHwndRef = [IntPtr]::Zero
+$escWasDown = $false
+$lastEscTapUtc = [DateTime]::MinValue
+$lastMousePt = $null
+$lastMouseSampleUtc = [DateTime]::MinValue
+$lastOverrideUtc = [DateTime]::MinValue
 
 $brushCyan = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#58c4dc')
 $brushOk = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#3fb950')
@@ -414,14 +433,16 @@ function Toggle-ClickThrough([bool]$syncServer) {
   }
 }
 
-function Trigger-Interrupt {
+function Trigger-Interrupt([string]$reason = 'overlay_hotkey', [string]$flashMsg = '已打断') {
   $state.Generation = [int]$state.Generation + 1
+  $state.AgentStatus = 'idle'
+  $state.AgentStatusLabel = ''
   $state.SpeechQueue.Clear()
   Stop-LocalAudio
   $state.PendingReticle = $null
   $state.ReticleDirty = $true
-  Set-Flash '已打断'
-  Invoke-BgAction 'POST' '/api/see/hud/interrupt' @{ reason = 'overlay_hotkey' } 'see' 'see' 'hud-interrupt'
+  Set-Flash $flashMsg
+  Invoke-BgAction 'POST' '/api/see/hud/interrupt' @{ reason = $reason } 'see' 'see' 'hud-interrupt'
 }
 
 function Submit-Utterance {
@@ -574,6 +595,11 @@ $ssePs.Runspace = $sseRunspace
                   if ($payload.config.followMode) { $shared.FollowMode = [string]$payload.config.followMode }
                   $shared.ConfigDirty = $true
                 }
+              }
+              'status' {
+                $shared.AgentStatus = if ($payload.status) { [string]$payload.status } else { 'idle' }
+                $shared.AgentStatusLabel = if ($payload.label) { [string]$payload.label } else { '' }
+                $shared.ConfigDirty = $true
               }
               'reticle' {
                 $shared.PendingReticle = $payload.reticle
@@ -773,8 +799,56 @@ $uiTimer.Add_Tick({
     $btnLock.Content = if ($ct) { '解锁' } else { '穿透' }
   }
 
-  if ($state.StatusFlash -and [DateTime]::UtcNow -lt $state.StatusFlashUntil) {
+  # Layer 4 Safety Takeover: Double-Esc + Aggressive Physical Mouse Shake during active turn
+  $agentBusy = [string]$state.AgentStatus -ne 'idle'
+  $isSpeakingNow = ($null -ne $state.ActivePlayer)
+  $escDown = ([TarsHudWin32]::GetAsyncKeyState(0x1B) -band 0x8000) -ne 0
+  if ($escDown -and -not $script:escWasDown) {
+    if (-not $state.InputOpen -and ($agentBusy -or $isSpeakingNow)) {
+      if (($nowUtc - $script:lastEscTapUtc).TotalMilliseconds -le 420 -and ($nowUtc - $script:lastOverrideUtc).TotalMilliseconds -gt 900) {
+        $script:lastOverrideUtc = $nowUtc
+        $script:lastEscTapUtc = [DateTime]::MinValue
+        Trigger-Interrupt 'human_double_esc' 'Esc×2 已交还控制权'
+      } else {
+        $script:lastEscTapUtc = $nowUtc
+      }
+    }
+  }
+  $script:escWasDown = $escDown
+
+  if ($state.Mode -eq 'control' -and ([string]$state.AgentStatus -in @('observing', 'thinking', 'retrying')) -and ($nowUtc - $script:lastOverrideUtc).TotalMilliseconds -gt 1200) {
+    $mp = New-Object TarsHudWin32+POINT
+    if ([TarsHudWin32]::GetCursorPos([ref]$mp)) {
+      if ($null -ne $script:lastMousePt -and ($nowUtc - $script:lastMouseSampleUtc).TotalMilliseconds -le 260) {
+        $mdx = $mp.X - $script:lastMousePt.X
+        $mdy = $mp.Y - $script:lastMousePt.Y
+        if (($mdx * $mdx + $mdy * $mdy) -ge (180 * 180)) {
+          $script:lastOverrideUtc = $nowUtc
+          Trigger-Interrupt 'human_mouse_override' '已检测到手动接管'
+        }
+      }
+      if (($nowUtc - $script:lastMouseSampleUtc).TotalMilliseconds -ge 120 -or $null -eq $script:lastMousePt) {
+        $script:lastMousePt = @{ X = $mp.X; Y = $mp.Y }
+        $script:lastMouseSampleUtc = $nowUtc
+      }
+    }
+  } else {
+    $script:lastMousePt = $null
+  }
+
+  if ($state.StatusFlash -and $nowUtc -lt $state.StatusFlashUntil) {
     $statusText.Text = [string]$state.StatusFlash
+  } elseif ($agentBusy) {
+    $phaseLabel = if ($state.AgentStatusLabel) { [string]$state.AgentStatusLabel } else {
+      switch ([string]$state.AgentStatus) {
+        'observing' { '看屏中…' }
+        'thinking' { '思考中…' }
+        'acting' { '执行中…' }
+        'retrying' { '纠偏重试…' }
+        default { '' }
+      }
+    }
+    $statusText.Text = $phaseLabel
   } elseif ($statusText.Text) {
     $statusText.Text = ''
     $state.StatusFlash = ''
@@ -944,14 +1018,14 @@ $uiTimer.Add_Tick({
     $state.PendingReticle = $null
   }
 
-  # Animate persistent AI virtual cursor & click ripple on CursorCanvas
+  # Animate persistent AI virtual cursor, thinking shimmer & click ripple on CursorCanvas
   # In 'control' (鼠标操控) mode, keep her virtual cursor ALWAYS visible across all monitors
   $vcAlwaysOn = ($state.Mode -eq 'control') -and [bool]$state.VirtualCursorEnabled
   if ($vcAlwaysOn) {
     $script:vcIsControl = $true
     if ($cursorLabel.Text -eq '') { $cursorLabel.Text = 'AI 鼠标' }
   }
-  $vcActive = [bool]$state.VirtualCursorEnabled -and ($vcAlwaysOn -or ($nowUtc -lt $vcActiveUntil))
+  $vcActive = [bool]$state.VirtualCursorEnabled -and ($vcAlwaysOn -or $agentBusy -or ($nowUtc -lt $vcActiveUntil))
   if ($vcActive -or $vcOpacity -gt 0.02) {
     $dx = $vcTargetX - $vcCurX
     $dy = $vcTargetY - $vcCurY
@@ -967,18 +1041,42 @@ $uiTimer.Add_Tick({
     } else {
       $script:vcOpacity = [Math]::Max(0.0, $vcOpacity - 0.08)
     }
-    $cBrush = if ($vcIsControl) { $brushWarn } else { $brushCyan }
+    $cBrush = if ([string]$state.AgentStatus -eq 'retrying') { $brushBad } elseif ($vcIsControl -or [string]$state.AgentStatus -eq 'acting') { $brushWarn } else { $brushCyan }
     $cursorArrow.Stroke = $cBrush
     $cursorBadge.BorderBrush = $cBrush
     $cursorLabel.Foreground = $cBrush
     $cursorArrow.Opacity = $vcOpacity
     [System.Windows.Controls.Canvas]::SetLeft($cursorArrow, $vcCurX)
     [System.Windows.Controls.Canvas]::SetTop($cursorArrow, $vcCurY)
-    $showBadge = ($cursorLabel.Text -ne '') -and ($vcOpacity -gt 0.1)
+    $showBadge = ($cursorLabel.Text -ne '' -or $agentBusy) -and ($vcOpacity -gt 0.1)
+    if ($agentBusy) {
+      $cursorLabel.Text = if ($state.AgentStatusLabel) { [string]$state.AgentStatusLabel } else {
+        switch ([string]$state.AgentStatus) {
+          'observing' { '看屏中…' }
+          'thinking' { '思考中…' }
+          'acting' { '执行中…' }
+          'retrying' { '纠偏中…' }
+          default { 'AI 鼠标' }
+        }
+      }
+    }
     $cursorBadge.Opacity = if ($showBadge) { $vcOpacity } else { 0.0 }
     if ($showBadge) {
       [System.Windows.Controls.Canvas]::SetLeft($cursorBadge, $vcCurX + 16)
       [System.Windows.Controls.Canvas]::SetTop($cursorBadge, $vcCurY + 14)
+    }
+    # Thinking/Observing/Acting Shimmer Ring (Skydive-style living halo)
+    if ($agentBusy) {
+      $pulse = 0.5 + 0.5 * [Math]::Sin($nowUtc.Ticks / 1200000.0)
+      $ssz = 26.0 + ($pulse * 18.0)
+      $shimmerRing.Width = $ssz
+      $shimmerRing.Height = $ssz
+      $shimmerRing.Stroke = $cBrush
+      $shimmerRing.Opacity = (0.35 + $pulse * 0.55) * $vcOpacity
+      [System.Windows.Controls.Canvas]::SetLeft($shimmerRing, $vcCurX - ($ssz / 2.0) + 4)
+      [System.Windows.Controls.Canvas]::SetTop($shimmerRing, $vcCurY - ($ssz / 2.0) + 4)
+    } else {
+      $shimmerRing.Opacity = 0.0
     }
     $ripAge = ($nowUtc - $vcRippleStart).TotalMilliseconds
     if ($ripAge -ge 0 -and $ripAge -lt 650) {

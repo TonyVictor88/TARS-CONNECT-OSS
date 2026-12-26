@@ -570,6 +570,7 @@ export function sanitizeLiveHudConfig(
 }
 
 export type HudTraceKind = 'observe' | 'brain' | 'action' | 'loop';
+export type HudAgentStatus = 'idle' | 'observing' | 'thinking' | 'acting' | 'retrying';
 
 export interface HudTraceEntry {
   readonly id: string;
@@ -588,6 +589,7 @@ export interface HudTraceEntry {
 export type LiveHudEvent =
   | { readonly type: 'subtitle'; readonly item: SubtitleItem }
   | { readonly type: 'trace'; readonly item: HudTraceEntry }
+  | { readonly type: 'status'; readonly status: HudAgentStatus; readonly label: string; readonly ts: number }
   | { readonly type: 'speech'; readonly generation: number; readonly chunks: readonly SpeechChunk[] }
   | { readonly type: 'interrupt'; readonly generation: number; readonly reason: string; readonly cancelledCount: number; readonly ts: number }
   | { readonly type: 'mode'; readonly mode: LiveHudMode; readonly ts: number }
@@ -876,6 +878,8 @@ export function createLiveHudBus(
   const listeners = new Set<(ev: LiveHudEvent) => void>();
   let activeReticle: ReticleAction | null = null;
   let lastRecapSubtitleId: string | null = null;
+  let agentStatus: HudAgentStatus = 'idle';
+  let agentStatusLabel = '';
   let seq = 0;
   let traceSeq = 0;
 
@@ -1016,8 +1020,11 @@ export function createLiveHudBus(
     const { generation, cancelled } = speechQueue.interrupt();
     const hadReticle = activeReticle !== null;
     activeReticle = null;
+    agentStatus = 'idle';
+    agentStatusLabel = '';
     const ts = now();
     if (hadReticle) emit({ type: 'reticle', reticle: null, ts });
+    emit({ type: 'status', status: 'idle', label: '', ts });
     emit({
       type: 'interrupt',
       generation,
@@ -1057,6 +1064,8 @@ export function createLiveHudBus(
       activeReticle,
       subtitles: subtitles.slice(-maxSubtitles),
       traces: traces.slice(-maxTraces),
+      agentStatus,
+      agentStatusLabel,
       subscribers: listeners.size,
       lastRecapSubtitleId,
       ecosystem: UPSTREAM_ECOSYSTEM,
@@ -1143,12 +1152,19 @@ export function createLiveHudBus(
     return subtitles.length;
   }
 
+  function setStatus(status: HudAgentStatus, label = ''): void {
+    agentStatus = status;
+    agentStatusLabel = String(label || '').trim().slice(0, 48);
+    emit({ type: 'status', status: agentStatus, label: agentStatusLabel, ts: now() });
+  }
+
   return {
     getConfig: () => config,
     getSnapshot,
     updateConfig,
     setMode,
     setReticle,
+    setStatus,
     pushSubtitle,
     hydrateSubtitles,
     pushTrace,
