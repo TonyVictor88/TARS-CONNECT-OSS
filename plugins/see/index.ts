@@ -42,6 +42,7 @@ import {
   stopLiveHudOverlay,
 } from '../../server/data/local/live-hud-ops.ts';
 import { getForegroundUiaTree } from '../../server/data/local/uia-ops.ts';
+import { captureScreenJpeg, performDesktopClick } from '../../server/data/local/desktop-act-ops.ts';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
@@ -1751,24 +1752,44 @@ export default {
           let brainLane: 'local-fast' | 'bridge' = 'bridge';
           const brainStartedAt = Date.now();
 
-          // P1-A: Optionally attach fresh live screen watch summary/OCR context for multimodal voice queries
+          // P1-A: Live multimodal screen context (real JPEG frame + UIA tree on visual/action queries)
+          const wantsVisualOrAct = /(屏幕|画面|看到|看见|看得到|看得见|看下|看看|帮我看|上面|这个|这里|那儿|窗口|浏览器|视频|游戏|按钮|点一下|点击|帮我点|双击|圈出来|框出来|在哪|怎么点|操作|桌面)/.test(text);
           let screenContext = '';
+          let screenImageB64 = '';
           if (cfg.attachWatchContext !== false) {
-            try {
-              const w = (await seeWatch()) as { running?: boolean; lastCaption?: string; events?: Array<{ text?: string; summary?: string }> } | null;
-              if (w && w.running) {
-                const evs = Array.isArray(w.events) ? w.events.slice(-2) : [];
-                const lines = evs.map((e) => String(e?.summary || e?.text || '').trim()).filter(Boolean);
-                if (w.lastCaption) lines.push(String(w.lastCaption).trim());
-                if (lines.length > 0) screenContext = lines.join(' / ').slice(0, 260);
+            if (wantsVisualOrAct) {
+              const [cap, uia] = await Promise.all([
+                captureScreenJpeg(800, 58).catch(() => null),
+                getForegroundUiaTree(20).catch(() => null),
+              ]);
+              if (cap && cap.ok && cap.imageBase64) screenImageB64 = cap.imageBase64;
+              if (uia && uia.ok && uia.window) {
+                const els = (uia.items || [])
+                  .slice(0, 12)
+                  .map((it) => `${it.type}:${it.name}@(${it.x},${it.y})`)
+                  .join(' | ');
+                screenContext = `前台窗口：${uia.window.title}${els ? `\n可见控件：${els}` : ''}`.slice(0, 520);
               }
-            } catch {
-              screenContext = '';
+            } else {
+              try {
+                const w = (await seeWatch()) as { running?: boolean; lastCaption?: string; events?: Array<{ text?: string; summary?: string }> } | null;
+                if (w && w.running) {
+                  const evs = Array.isArray(w.events) ? w.events.slice(-2) : [];
+                  const lines = evs.map((e) => String(e?.summary || e?.text || '').trim()).filter(Boolean);
+                  if (w.lastCaption) lines.push(String(w.lastCaption).trim());
+                  if (lines.length > 0) screenContext = lines.join(' / ').slice(0, 260);
+                }
+              } catch {
+                screenContext = '';
+              }
             }
           }
 
-          // P0: Try ultra-fast local loopback OpenAI-compatible lane (:8080 NO-THINK -> :8085 NO-THINK) first (~150-550ms)
+          // P0: Ultra-fast local loopback OpenAI-compatible lane (vision -> :8085 first, text -> :8080 first)
           const fastCandidates: Array<{ base: string; model: string }> = [];
+          if (screenImageB64) {
+            fastCandidates.push({ base: 'http://127.0.0.1:8085/v1', model: 'gemma-4-e4b-q4_k_m' });
+          }
           if (cfg.fastBrainEndpoint) {
             fastCandidates.push({
               base: cfg.fastBrainEndpoint.replace(/\/+$/, ''),
@@ -1780,25 +1801,36 @@ export default {
           }
           const recentSubs = hudBus.getSnapshot().subtitles
             .filter((s) => s.id !== userSubtitle?.id && (s.role === 'user' || s.role === 'assistant'))
-            .slice(-8);
+            .slice(-6);
+          const modeLabel = cfg.mode === 'control' ? '准星操控（可直接执行 click/dclick 或标注）' : '伴随只读（仅可画 box/circle/arrow 标注指引，不可点击）';
           const sysParts = [
-            '你是陪伴在用户桌面旁的 AI 伙伴。用自然简短的中文口语直接回应，通常 1 到 2 句话，不要使用 Markdown、星号或多余解释。',
+            `你是陪伴在用户桌面旁的 AI 伙伴。当前模式：${modeLabel}。`,
+            '请用 1 句简短自然的中文口语直接回应（尽量不超过 20 字），不要使用 Markdown 或星号。',
+            screenImageB64
+              ? '你已直接收到用户此刻的屏幕截图和前台控件坐标，请直接根据画面回答，绝不要说看不到屏幕或让用户截图。'
+              : '若要指引或点击控件，可在句尾附加 [[ACTION:{"kind":"box|circle|arrow|click|dclick","x":0.5,"y":0.5,"label":"目标"}]]。',
           ];
           if (screenContext) {
-            sysParts.push(`用户此刻屏幕/陪看画面参考：${screenContext}`);
+            sysParts.push(screenContext);
           }
+          const userContent = screenImageB64
+            ? [
+                { type: 'text', text },
+                { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${screenImageB64}` } },
+              ]
+            : text;
           const fastMessages = [
             { role: 'system', content: sysParts.join('\n') },
             ...recentSubs.map((s) => ({
               role: s.role === 'assistant' ? 'assistant' : 'user',
               content: s.text,
             })),
-            { role: 'user', content: text },
+            { role: 'user', content: userContent },
           ];
           for (const cand of fastCandidates) {
             if (replyText || hudBus.getSnapshot().generation !== genBefore) break;
             const ctl = new AbortController();
-            const timer = setTimeout(() => ctl.abort(), 8000);
+            const timer = setTimeout(() => ctl.abort(), screenImageB64 ? 12_000 : 7000);
             try {
               const r = await fetch(`${cand.base}/chat/completions`, {
                 method: 'POST',
@@ -1807,7 +1839,7 @@ export default {
                   model: cand.model,
                   messages: fastMessages,
                   max_tokens: 96,
-                  temperature: 0.7,
+                  temperature: 0.65,
                   chat_template_kwargs: { enable_thinking: false },
                 }),
                 signal: ctl.signal,
@@ -1827,6 +1859,38 @@ export default {
               /* fall through to next fast candidate or bridge */
             } finally {
               clearTimeout(timer);
+            }
+          }
+
+          // Parse & execute optional [[ACTION:{...}]] tag, stripping it before display/TTS
+          let executedAction: Record<string, unknown> | null = null;
+          if (replyText) {
+            const actMatch = replyText.match(/\[\[ACTION:(\{[\s\S]*?\})\]\]/);
+            if (actMatch) {
+              replyText = replyText.replace(actMatch[0], '').trim();
+              try {
+                const act = JSON.parse(actMatch[1]) as { kind?: string; x?: number; y?: number; toX?: number; toY?: number; w?: number; h?: number; label?: string };
+                const kind = String(act.kind || '').trim();
+                const ax = Number(act.x);
+                const ay = Number(act.y);
+                if (Number.isFinite(ax) && Number.isFinite(ay)) {
+                  if (kind === 'click' || kind === 'dclick') {
+                    if (cfg.mode === 'control') {
+                      hudBus.setReticle({ kind: kind === 'dclick' ? 'double_click' : 'click', x: ax, y: ay, label: act.label || kind });
+                      const dr = await performDesktopClick(kind, ax, ay);
+                      executedAction = { kind, x: ax, y: ay, ok: dr.ok };
+                    } else {
+                      hudBus.setReticle({ kind: 'circle', x: ax, y: ay, w: 0.08, label: act.label || '目标' });
+                      executedAction = { kind: 'circle_fallback', x: ax, y: ay, ok: true, reason: 'companion_mode' };
+                    }
+                  } else if (kind === 'box' || kind === 'circle' || kind === 'arrow' || kind === 'highlight') {
+                    hudBus.setReticle({ kind, x: ax, y: ay, toX: act.toX, toY: act.toY, w: act.w, h: act.h, label: act.label || '' });
+                    executedAction = { kind, x: ax, y: ay, ok: true };
+                  }
+                }
+              } catch {
+                /* ignore malformed action tag */
+              }
             }
           }
 
@@ -1938,6 +2002,8 @@ export default {
             ok: true,
             brainLane,
             brainMs,
+            hasScreenFrame: Boolean(screenImageB64),
+            executedAction,
             userSubtitle,
             assistantSubtitle: enqueued.subtitle,
             assistantReply: replyText,
