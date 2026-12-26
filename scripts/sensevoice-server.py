@@ -62,14 +62,73 @@ def _clean_sensevoice_text(raw: str) -> tuple[str, str, str]:
     return text, lang, emotion
 
 
+_LP_KERNEL_CACHE: dict[int, np.ndarray] = {}
+
+
+def _get_lowpass_kernel(src_sr: int, cutoff_hz: float = 7200.0) -> np.ndarray:
+    cached = _LP_KERNEL_CACHE.get(src_sr)
+    if cached is not None:
+        return cached
+    factor = max(2, int(round(src_sr / float(TARGET_SR))))
+    num_taps = min(129, 8 * factor + 1)
+    if num_taps % 2 == 0:
+        num_taps += 1
+    fc = min(0.45, cutoff_hz / float(src_sr))
+    n = np.arange(num_taps, dtype=np.float32) - (num_taps - 1) / 2.0
+    h = np.sinc(2.0 * fc * n) * np.hanning(num_taps).astype(np.float32)
+    h /= np.sum(h)
+    _LP_KERNEL_CACHE[src_sr] = np.ascontiguousarray(h, dtype=np.float32)
+    return _LP_KERNEL_CACHE[src_sr]
+
+
 def _resample_to_16k(samples: np.ndarray, src_sr: int) -> np.ndarray:
     if src_sr == TARGET_SR or samples.size == 0:
         return np.ascontiguousarray(samples, dtype=np.float32)
-    duration = samples.size / float(src_sr)
+    # Apply Hann-windowed sinc anti-alias low-pass filter before downsampling
+    # (prevents 96kHz/48kHz high-frequency energy from folding into the 0-8kHz speech band)
+    x = np.ascontiguousarray(samples, dtype=np.float32)
+    if src_sr > TARGET_SR:
+        kernel = _get_lowpass_kernel(src_sr)
+        if x.size >= kernel.size:
+            x = np.convolve(x, kernel, mode="same")
+        if src_sr % TARGET_SR == 0:
+            step = src_sr // TARGET_SR
+            return np.ascontiguousarray(x[::step], dtype=np.float32)
+    duration = x.size / float(src_sr)
     target_len = max(1, int(round(duration * TARGET_SR)))
-    x_old = np.linspace(0.0, 1.0, num=samples.size, endpoint=False)
+    x_old = np.linspace(0.0, 1.0, num=x.size, endpoint=False)
     x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
-    return np.ascontiguousarray(np.interp(x_new, x_old, samples), dtype=np.float32)
+    return np.ascontiguousarray(np.interp(x_new, x_old, x), dtype=np.float32)
+
+
+_BUILTIN_HOTWORDS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"(?:逼站|毕站|比站|避站|b站)", re.IGNORECASE), "B站"),
+]
+_ACTIVE_HOTWORDS: list[tuple[re.Pattern[str], str]] = list(_BUILTIN_HOTWORDS)
+
+
+def _load_hotwords(path: Optional[Path]) -> int:
+    global _ACTIVE_HOTWORDS
+    rules = list(_BUILTIN_HOTWORDS)
+    if path and path.is_file():
+        try:
+            import json
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for src, dst in raw.items():
+                    if isinstance(src, str) and src.strip() and isinstance(dst, str):
+                        rules.append((re.compile(re.escape(src.strip()), re.IGNORECASE), dst))
+        except Exception as exc:
+            print(f"[sensevoice] hotwords load skipped: {exc}")
+    _ACTIVE_HOTWORDS = rules
+    return len(rules)
+
+
+def _apply_hotwords(text: str) -> str:
+    out = text
+    for pat, repl in _ACTIVE_HOTWORDS:
+        out = pat.sub(repl, out)
+    return out
 
 
 def _fix_device_name(raw: Any) -> str:
@@ -187,24 +246,27 @@ def _parse_device_index(device_id: Optional[str]) -> Optional[int]:
         return None
 
 
-def _build_recognizer(model_dir: Path, num_threads: int) -> "sherpa_onnx.OfflineRecognizer":
+def _build_recognizer(model_dir: Path, num_threads: int, language: str = "zh") -> "sherpa_onnx.OfflineRecognizer":
     model_path = model_dir / "model.int8.onnx"
     if not model_path.is_file():
         model_path = model_dir / "model.onnx"
     tokens_path = model_dir / "tokens.txt"
     if not (model_path.is_file() and tokens_path.is_file()):
         raise FileNotFoundError(f"Incomplete SenseVoice directory: {model_dir}")
+    lang = (language or "zh").strip().lower()
+    if lang not in {"zh", "en", "ja", "ko", "yue", "auto"}:
+        lang = "zh"
     return sherpa_onnx.OfflineRecognizer.from_sense_voice(
         model=str(model_path),
         tokens=str(tokens_path),
         num_threads=max(1, num_threads),
         use_itn=True,
-        language="auto",
+        language=lang,
         provider="cpu",
     )
 
 
-def _build_vad(vad_model_path: Optional[Path], threshold: float, min_silence: float = 0.45) -> Optional["sherpa_onnx.VoiceActivityDetector"]:
+def _build_vad(vad_model_path: Optional[Path], threshold: float, min_silence: float = 0.65) -> Optional["sherpa_onnx.VoiceActivityDetector"]:
     if not vad_model_path or not vad_model_path.is_file():
         return None
     cfg = sherpa_onnx.VadModelConfig()
@@ -357,7 +419,7 @@ class AudioCaptureWorker:
             vad = _build_vad(
                 self.vad_model_path,
                 threshold=self.vad_threshold,
-                min_silence=0.65 if self.is_loopback else 0.45,
+                min_silence=0.75 if self.is_loopback else 0.65,
             )
             if vad is None:
                 self.last_error = "vad_model_missing"
@@ -444,6 +506,7 @@ class AudioCaptureWorker:
                         self.recognizer.decode_stream(s)
                         raw_text = s.result.text
                     clean_text, _lang, _emo = _clean_sensevoice_text(raw_text)
+                    clean_text = _apply_hotwords(clean_text)
                     if not clean_text or _is_noise_hallucination(clean_text):
                         continue
                     self.utterances += 1
@@ -648,6 +711,7 @@ def create_app(
             raw_text = s.result.text
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         text, lang, emotion = _clean_sensevoice_text(raw_text)
+        text = _apply_hotwords(text)
         return JSONResponse(
             {
                 "ok": True,
@@ -669,15 +733,19 @@ def main() -> None:
     parser.add_argument("--tars-origin", default="http://127.0.0.1:3210", help="TARS loopback origin")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=6006)
+    parser.add_argument("--language", default="zh", help="Recognition language lock (zh/en/ja/ko/yue/auto)")
+    parser.add_argument("--hotwords-file", default="", help="Optional JSON mapping of misheard words -> replacements")
     parser.add_argument("--num-threads", type=int, default=max(2, min(6, (os.cpu_count() or 4) // 2)))
     args = parser.parse_args()
 
     model_dir = Path(args.model_dir).expanduser().resolve()
     vad_path = Path(args.vad_model).expanduser().resolve() if args.vad_model else None
+    hw_path = Path(args.hotwords_file).expanduser().resolve() if args.hotwords_file else None
+    hw_count = _load_hotwords(hw_path)
 
-    print(f"[sensevoice] Loading {model_dir} (CPU threads={args.num_threads})...")
+    print(f"[sensevoice] Loading {model_dir} (CPU threads={args.num_threads}, lang={args.language}, hotwords={hw_count})...")
     t0 = time.perf_counter()
-    recognizer = _build_recognizer(model_dir, args.num_threads)
+    recognizer = _build_recognizer(model_dir, args.num_threads, args.language)
     print(f"[sensevoice] Ready in {(time.perf_counter()-t0)*1000:.0f} ms | VAD={bool(vad_path and vad_path.is_file())} | WASAPI={pyaudio is not None}")
     app = create_app(recognizer, vad_path, args.tars_origin)
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
