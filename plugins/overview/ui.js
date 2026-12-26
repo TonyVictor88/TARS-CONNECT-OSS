@@ -956,16 +956,31 @@ function renderChainTopology(ui, state, services, ctx) {
   const net = ui.el('div', 'ov-network');
   const svg = buildSvgEl('svg', { class: 'ov-wires', viewBox: '0 0 100 100', preserveAspectRatio: 'none' });
   const byKey = new Map(nodes.map((n) => [n.key, n]));
+  // 按起点节点分组计算扇出端口偏移，避免同源多分支共用一段主干线导致虚实线重叠
+  const outByFrom = new Map();
   edges.forEach((e) => {
     const a = byKey.get(e.from);
     const b = byKey.get(e.to);
     if (!a || !b) return;
-    const midX = ((a.pos.x + b.pos.x) / 2).toFixed(1);
-    const d = a.pos.y === b.pos.y
-      ? 'M ' + a.pos.x + ' ' + a.pos.y + ' L ' + b.pos.x + ' ' + b.pos.y
-      : 'M ' + a.pos.x + ' ' + a.pos.y + ' L ' + midX + ' ' + a.pos.y + ' L ' + midX + ' ' + b.pos.y + ' L ' + b.pos.x + ' ' + b.pos.y;
-    const cls = e.state === 'down' ? 'ov-wire is-down' : (e.state === 'degraded' ? 'ov-wire is-warn' : (e.state === 'ok' ? 'ov-wire' : 'ov-wire is-idle'));
-    svg.appendChild(buildSvgEl('path', { d, class: cls }));
+    const list = outByFrom.get(e.from) || [];
+    list.push({ e, a, b });
+    outByFrom.set(e.from, list);
+  });
+  outByFrom.forEach((group) => {
+    if (group.length > 1) {
+      group.sort((x, y) => x.b.pos.y - y.b.pos.y);
+    }
+    const spread = Math.min(13, 26 / Math.max(1, group.length - 1));
+    group.forEach(({ e, a, b }, idx) => {
+      const offsetY = group.length > 1 ? (idx - (group.length - 1) / 2) * spread : 0;
+      const startY = a.pos.y + offsetY;
+      const midX = ((a.pos.x + b.pos.x) / 2).toFixed(1);
+      const d = Math.abs(startY - b.pos.y) < 0.1
+        ? 'M ' + a.pos.x + ' ' + startY + ' L ' + b.pos.x + ' ' + b.pos.y
+        : 'M ' + a.pos.x + ' ' + startY + ' L ' + midX + ' ' + startY + ' L ' + midX + ' ' + b.pos.y + ' L ' + b.pos.x + ' ' + b.pos.y;
+      const cls = e.state === 'down' ? 'ov-wire is-down' : (e.state === 'degraded' ? 'ov-wire is-warn' : (e.state === 'ok' ? 'ov-wire' : 'ov-wire is-idle'));
+      svg.appendChild(buildSvgEl('path', { d, class: cls }));
+    });
   });
   net.appendChild(svg);
 

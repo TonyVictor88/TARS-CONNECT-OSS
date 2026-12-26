@@ -5729,7 +5729,7 @@ html[data-wireframe-glow='on']
   height: 100%;
   pointer-events: none;
 }
-.ov-wire { fill: none; stroke: var(--led); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.ov-wire { fill: none; stroke: var(--led); stroke-width: 1.5; stroke-linecap: butt; stroke-linejoin: miter; vector-effect: non-scaling-stroke; }
 .ov-wire.is-warn { stroke: var(--warn); stroke-dasharray: 6 5; }
 .ov-wire.is-down { stroke: var(--err); stroke-dasharray: 6 5; }
 .ov-wire.is-idle { stroke: var(--line-strong); stroke-dasharray: 4 5; }
