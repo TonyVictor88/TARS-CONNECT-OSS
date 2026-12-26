@@ -828,8 +828,8 @@ function buildSvgEl(tag, attrs) {
 
 function distributeColumnY(count, idx) {
   if (count <= 1) return 50;
-  if (count === 2) return idx === 0 ? 26 : 74;
-  return Math.max(15, Math.min(85, Math.round(((idx + 1) / (count + 1)) * 100)));
+  if (count === 2) return idx === 0 ? 28 : 72;
+  return Number((((idx + 0.5) / count) * 100).toFixed(2));
 }
 
 function canonicalMetaForNode(key, pluginId) {
@@ -1083,10 +1083,12 @@ function renderChainTopology(ui, state, services, ctx) {
     colCounts.set(cx, (colCounts.get(cx) || 0) + 1);
   });
   const maxColLen = Math.max(2, ...colCounts.values());
-  net.style.minHeight = Math.max(220, maxColLen * 96) + 'px';
+  const netHeightPx = Math.max(220, maxColLen * 116);
+  net.style.minHeight = netHeightPx + 'px';
   const svg = buildSvgEl('svg', { class: 'ov-wires', viewBox: '0 0 100 100', preserveAspectRatio: 'none' });
   const byKey = new Map(nodes.map((n) => [n.key, n]));
-  // 按起点节点分组计算扇出端口偏移，避免同源多分支共用一段主干线导致虚实线重叠
+  // 按起点节点分组计算扇出端口偏移，并按节点实测高度安全限幅，确保所有出线严格落在节点右侧边内
+  const safePortSpan = Math.max(6, Math.min(13, (64 / netHeightPx) * 100));
   const outByFrom = new Map();
   edges.forEach((e) => {
     const a = byKey.get(e.from);
@@ -1100,10 +1102,10 @@ function renderChainTopology(ui, state, services, ctx) {
     if (group.length > 1) {
       group.sort((x, y) => x.b.pos.y - y.b.pos.y);
     }
-    const spread = Math.min(13, 26 / Math.max(1, group.length - 1));
+    const step = group.length > 1 ? safePortSpan / (group.length - 1) : 0;
     group.forEach(({ e, a, b }, idx) => {
-      const offsetY = group.length > 1 ? (idx - (group.length - 1) / 2) * spread : 0;
-      const startY = a.pos.y + offsetY;
+      const offsetY = group.length > 1 ? (idx - (group.length - 1) / 2) * step : 0;
+      const startY = Number((a.pos.y + offsetY).toFixed(2));
       const midX = ((a.pos.x + b.pos.x) / 2).toFixed(1);
       const d = Math.abs(startY - b.pos.y) < 0.1
         ? 'M ' + a.pos.x + ' ' + startY + ' L ' + b.pos.x + ' ' + b.pos.y
