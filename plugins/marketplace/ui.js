@@ -151,12 +151,17 @@ function buildMarketplace(ctx) {
     ['卸载移除', '停用后移出 plugins/<id>/ 目录并在左侧「插件」页点重扫即可卸载；核心组件受保护不可停用。'],
   ].forEach(([k, v]) => {
     const r = el('div', 'readout-row');
+    r.style.height = 'auto';
+    r.style.minHeight = '30px';
+    r.style.alignItems = 'flex-start';
+    r.style.padding = '7px 10px';
     const name = el('span', 'ro-name', k);
     name.style.whiteSpace = 'nowrap';
     name.style.flex = '0 0 100px';
     const val = el('span', 'ro-addr', v);
     val.style.flex = '1 1 auto';
     val.style.whiteSpace = 'normal';
+    val.style.lineHeight = '1.5';
     r.appendChild(name);
     r.appendChild(val);
     guideTable.appendChild(r);

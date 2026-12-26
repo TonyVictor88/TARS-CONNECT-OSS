@@ -133,7 +133,7 @@ function readoutBoard(ui, cols, rows, head, widths) {
 
 function genericCols(headers) {
   const cols = [{ cls: 'name', label: headers[0] || '' }];
-  const rest = ['addr', 'lat', 'http', 'time'];
+  const rest = ['addr', 'lat', 'http', 'addr'];
   for (let i = 1; i < headers.length; i++) cols.push({ cls: rest[i - 1] || 'addr', label: headers[i] });
   return cols;
 }
@@ -479,7 +479,7 @@ function fillManifestTable(ui, box, fields) {
     const req = ui.el('span', f.required ? 'led is-lit' : 'led');
     return [f.name, f.type, req, f.default || '—', f.note || ''];
   });
-  box.appendChild(readoutTable(ui, ['字段', '类型', '必填', '默认', '说明'], rows, ['150px', '92px', '52px', '1fr', '150px']));
+  box.appendChild(readoutTable(ui, ['字段', '类型', '必填', '默认', '说明'], rows, ['150px', '92px', '52px', '110px', '1fr']));
 }
 
 function fillCtxTable(ui, box, members, columns, widths) {

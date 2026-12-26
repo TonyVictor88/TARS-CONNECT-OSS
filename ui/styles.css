@@ -583,7 +583,7 @@ html[data-motion="off"] .nav-group-arrow svg { transition: none; }
 .page-head {
   flex: none;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px 12px;
@@ -596,11 +596,12 @@ html[data-motion="off"] .nav-group-arrow svg { transition: none; }
 .page-head-main {
   display: flex;
   flex-direction: row;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px 10px;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
+  overflow: hidden;
 }
 
 /* 页面标题：窄体 + 全大写 + 宽字距，15px / 400；LED 点亮 + 双层冷青晕；上电一次 260ms 亮度爬升，不循环 */
@@ -635,8 +636,9 @@ html[data-motion="off"] .nav-group-arrow svg { transition: none; }
   font-size: 12px;
   line-height: 18px;
   color: var(--fg-3);
+  flex: 0 1 260px;
   min-width: 0;
-  max-width: 320px;
+  max-width: 260px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -646,9 +648,10 @@ html[data-motion="off"] .nav-group-arrow svg { transition: none; }
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  white-space: nowrap;
   gap: 6px 8px;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
 }
 .page-head-main .tool-btn,
