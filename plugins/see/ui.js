@@ -2611,8 +2611,6 @@ export default {
     state.lumineStatus = await fetchLumineStatus(ctx);
   state.desktopStatus = await fetchDesktopStatus(ctx);
 
-    root.appendChild(buildBanner(ui, state));
-
     // Split #see cleanly into two focused sub-pages so neither scrolls awkwardly
     const subTabBar = ui.el('div');
     subTabBar.style.cssText = 'display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--line);padding:0 0 8px 0;margin-bottom:8px;';
@@ -2626,11 +2624,12 @@ export default {
     root.appendChild(subTabBar);
 
     const hudPane = ui.el('div');
-    hudPane.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+    hudPane.style.cssText = 'display:flex;flex-direction:column;gap:8px;min-height:calc(100vh - 200px);';
     hudPane.appendChild(buildLiveHudDock(ui, ctx, state));
 
     const watchPane = ui.el('div');
     watchPane.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+    watchPane.appendChild(buildBanner(ui, state));
     watchPane.appendChild(buildGuideStrip(ui, state));
     watchPane.appendChild(buildModeTopbar(ui, state));
 
@@ -3315,15 +3314,17 @@ function buildLiveHudDock(ui, ctx, state) {
 
   const msgEl = ui.el('div', 'see-obs-note', '');
   const feed = ui.el('div', 'see-hud-feed');
+  feed.style.cssText = 'min-height:220px;max-height:calc(100vh - 430px);overflow-y:auto;display:flex;flex-direction:column;gap:4px;padding:6px 4px;';
 
   /* --- 轻量执行轨迹折叠栏（看屏 / 思考 / 动作 / 复核 / 重试） --- */
   const traceDetails = ui.el('details');
-  traceDetails.style.cssText = 'border:1px solid var(--line);background:var(--bg);padding:4px 8px;';
+  traceDetails.open = true;
+  traceDetails.style.cssText = 'border:1px solid var(--line);background:var(--bg);padding:6px 10px;';
   const traceSummary = ui.el('summary', null, '执行轨迹（0）');
   traceSummary.style.cssText = 'cursor:pointer;font-family:var(--font-mono);font-size:11px;color:var(--fg-2);user-select:none;list-style:none;';
   traceSummary.setAttribute('data-tars-tip', '展开查看每步看屏窗口、模型思考摘要、点击编号与 diff 复核结果');
   const traceList = ui.el('div');
-  traceList.style.cssText = 'margin-top:6px;max-height:160px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--line);padding-top:6px;';
+  traceList.style.cssText = 'margin-top:6px;min-height:110px;max-height:210px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--line);padding-top:6px;';
   traceDetails.append(traceSummary, traceList);
 
   const TRACE_BADGE = {

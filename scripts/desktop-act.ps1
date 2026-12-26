@@ -151,6 +151,15 @@ public static class TarsActWin {
     }
   }
 
+  public static bool IsTarsOwnWindow(string title) {
+    if (string.IsNullOrWhiteSpace(title)) return true;
+    return title.StartsWith("TARS LIVE")
+      || title.StartsWith("TARS ORB")
+      || title.StartsWith("TARS CAPTION")
+      || title.StartsWith("TARS INPUT")
+      || title.StartsWith("TARS-CONNECT");
+  }
+
   public static IntPtr FindWindowByHint(string pattern) {
     if (string.IsNullOrWhiteSpace(pattern)) return IntPtr.Zero;
     string[] tokens = pattern.ToLowerInvariant().Split(new char[] { '|', ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
@@ -162,8 +171,7 @@ public static class TarsActWin {
       var sb = new StringBuilder(256);
       GetWindowText(hWnd, sb, 256);
       string title = sb.ToString();
-      if (string.IsNullOrWhiteSpace(title)) return true;
-      if (title.StartsWith("TARS LIVE") || title.StartsWith("TARS ORB") || title.StartsWith("TARS CAPTION") || title.StartsWith("TARS INPUT")) return true;
+      if (IsTarsOwnWindow(title)) return true;
       string tl = title.ToLowerInvariant();
       int score = 0;
       foreach (string tk in tokens) {
@@ -289,7 +297,7 @@ public static class TarsActWin {
         $sb = New-Object System.Text.StringBuilder 256
         [void][TarsActWin]::GetWindowText($fg, $sb, 256)
         $t = $sb.ToString()
-        if (-not ($t.StartsWith('TARS LIVE') -or $t.StartsWith('TARS ORB') -or $t.StartsWith('TARS CAPTION') -or $t.StartsWith('TARS INPUT'))) {
+        if (-not [TarsActWin]::IsTarsOwnWindow($t)) {
           $targetHwnd = $fg
         }
       }

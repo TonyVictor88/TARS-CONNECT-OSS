@@ -1428,6 +1428,7 @@ export default {
           subtitles?: Partial<SubtitleItem>[];
           traces?: Partial<HudTraceEntry>[];
           actions?: PersistedHudAction[];
+          lastWindowHint?: { hint: string; ts: number } | null;
         };
         if (Array.isArray(raw.subtitles) && raw.subtitles.length > 0) {
           hudBus.hydrateSubtitles(raw.subtitles);
@@ -1437,6 +1438,9 @@ export default {
         }
         if (Array.isArray(raw.actions)) {
           recentActions = raw.actions.filter((a) => a && typeof a.kind === 'string').slice(-8);
+        }
+        if (raw.lastWindowHint && typeof raw.lastWindowHint.hint === 'string') {
+          lastWindowHint = raw.lastWindowHint;
         }
       } catch {
         /* ignore corrupt session file */
@@ -1452,6 +1456,7 @@ export default {
             subtitles: snap.subtitles.slice(-30),
             traces: snap.traces.slice(-30),
             actions: recentActions.slice(-8),
+            lastWindowHint,
           },
           null,
           2,
@@ -1969,9 +1974,9 @@ export default {
           const executedActionsLog: Array<Record<string, unknown>> = [];
           let hasScreenFrame = false;
 
-          // P0-1/P0-3: Visual/action/follow-up/correction intent detection
-          const wantsVisualOrAct = /(屏幕|画面|看到|看见|看得到|看得见|看下|看看|帮我看|上面|这个|这里|那儿|窗口|浏览器|视频|游戏|按钮|点一下|点击|帮我点|双击|右键|圈出来|框出来|在哪|怎么点|操作|桌面|继续|播放|暂停|再点|重试|不对|偏了|歪了|错了|重来|往左|往右|往上|往下|那边|旁边|打开|关掉|关闭|切换|滚动|下滑|上滑|翻页|静音|全屏|快进|输入|搜索|搜一下|打字|左屏|右屏|下屏|主屏|b站|bilibili|chrome|edge|没点|重新定位|放就行|播就行)/i.test(text);
-          const isCorrection = /(偏了|歪了|错了|不对|没点到|没点下去|没点过去|没反应|重试|再点|重来|重新定位|往左|往右|往上|往下)/.test(text);
+          // P0-1/P0-3: Visual/action/follow-up/correction intent detection (includes short retries like "再试一遍"/"还是不行")
+          const wantsVisualOrAct = /(屏幕|画面|看到|看见|看得到|看得见|看下|看看|帮我看|上面|这个|这里|那儿|窗口|浏览器|视频|游戏|按钮|点一下|点击|帮我点|双击|右键|圈出来|框出来|在哪|怎么点|操作|桌面|继续|播放|暂停|再点|重试|再试|不行|不对|偏了|歪了|错了|重来|往左|往右|往上|往下|那边|旁边|打开|关掉|关闭|切换|滚动|下滑|上滑|翻页|静音|全屏|快进|输入|搜索|搜一下|打字|左屏|右屏|下屏|主屏|b站|bilibili|chrome|edge|没点|重新定位|放就行|播就行|动一下|点了没|真看到)/i.test(text);
+          const isCorrection = /(偏了|歪了|错了|不对|不行|没点到|没点下去|没点过去|没反应|重试|再试|再点|重来|重新定位|往左|往右|往上|往下|点了没)/.test(text);
           const isMultiStep = /(然后|接着|再帮我|先.*再|打开.*并|搜.*点|搜索|帮我找|步骤|计划)/.test(text);
           const needsThinking = isCorrection || isMultiStep || /(为什么|总结)/.test(text);
 
@@ -2238,7 +2243,11 @@ export default {
 
             hudBus.setStatus('thinking', `思考中(${step})…`);
             const brainRes = await callVisionBrain(loopMessages, Boolean(obs?.imageBase64), needsThinking || step > 1);
-            if (!brainRes) break;
+            if (!brainRes) {
+              console.log(`[see:brain] step=${step} returned null (interrupted=${hudBus.getSnapshot().generation !== genBefore})`);
+              hudBus.pushTrace({ step, kind: 'brain', summary: '模型无返回（可能超时或被打断）', ok: false });
+              break;
+            }
             brainLane = 'local-fast';
             const parsed = parseHudReplyAndActions(brainRes.raw);
             hudBus.pushTrace({
@@ -2276,6 +2285,15 @@ export default {
             }
             const act = parsed.actions[0];
             if (act.kind === 'done') break;
+            if (act.kind === 'screenshot' || act.kind === 'observe') {
+              if (step < maxSteps) {
+                hudBus.pushTrace({ step: step + 1, kind: 'loop', summary: '收到看屏请求，重新抓取目标窗口', ok: true });
+                stepFeedback = '已重新抓取最新画面，请直接输出精确 [[ACTION:...]] 标签完成操作。';
+                await new Promise((r) => setTimeout(r, 80));
+                continue;
+              }
+              break;
+            }
 
             const capRect: ScreenRect | null = obs?.rect || lastObs?.rect || null;
             const capVs: ScreenRect | null = obs?.vs || lastObs?.vs || null;
