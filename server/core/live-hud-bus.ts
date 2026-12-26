@@ -569,8 +569,25 @@ export function sanitizeLiveHudConfig(
   };
 }
 
+export type HudTraceKind = 'observe' | 'brain' | 'action' | 'loop';
+
+export interface HudTraceEntry {
+  readonly id: string;
+  readonly step: number;
+  readonly kind: HudTraceKind;
+  readonly summary: string;
+  readonly think?: string;
+  readonly model?: string;
+  readonly ok?: boolean;
+  readonly changed?: boolean;
+  readonly diffRatio?: number;
+  readonly ms?: number;
+  readonly ts: number;
+}
+
 export type LiveHudEvent =
   | { readonly type: 'subtitle'; readonly item: SubtitleItem }
+  | { readonly type: 'trace'; readonly item: HudTraceEntry }
   | { readonly type: 'speech'; readonly generation: number; readonly chunks: readonly SpeechChunk[] }
   | { readonly type: 'interrupt'; readonly generation: number; readonly reason: string; readonly cancelledCount: number; readonly ts: number }
   | { readonly type: 'mode'; readonly mode: LiveHudMode; readonly ts: number }
@@ -721,9 +738,18 @@ export interface ParsedHudAction {
  */
 export function parseHudReplyAndActions(rawText: string): {
   cleanText: string;
+  thinking: string;
   actions: ParsedHudAction[];
 } {
-  let working = String(rawText ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const thinkChunks: string[] = [];
+  let working = String(rawText ?? '')
+    .replace(/<think>([\s\S]*?)<\/think>/gi, (_m, inner: string) => {
+      const cleaned = String(inner || '').replace(/\s+/g, ' ').trim();
+      if (cleaned) thinkChunks.push(cleaned);
+      return '';
+    })
+    .trim();
+  const thinking = thinkChunks.join(' ').slice(0, 400);
   const actions: ParsedHudAction[] = [];
   const re = /\[\[ACTION:\s*(\{[\s\S]*?\})\s*\]\]/g;
   working = working.replace(re, (_full, jsonStr: string) => {
@@ -762,7 +788,7 @@ export function parseHudReplyAndActions(rawText: string): {
     .replace(/\s+([，。！？；：、,.!?;:])/g, '$1')
     .replace(/([，。！？；：、])\s+/g, '$1')
     .trim();
-  return { cleanText, actions };
+  return { cleanText, thinking, actions };
 }
 
 function clipQuote(raw: string, maxChars: number): string {
@@ -845,10 +871,13 @@ export function createLiveHudBus(
   let config: LiveHudConfig = initSanitized.ok ? initSanitized.config : { ...DEFAULT_LIVE_HUD_CONFIG };
   const speechQueue = createInterruptibleSpeechQueue(now);
   const subtitles: SubtitleItem[] = [];
+  const traces: HudTraceEntry[] = [];
+  const maxTraces = 40;
   const listeners = new Set<(ev: LiveHudEvent) => void>();
   let activeReticle: ReticleAction | null = null;
   let lastRecapSubtitleId: string | null = null;
   let seq = 0;
+  let traceSeq = 0;
 
   function emit(ev: LiveHudEvent): void {
     for (const fn of listeners) {
@@ -1027,10 +1056,58 @@ export function createLiveHudBus(
       pendingSpeechChunks: speechQueue.size(),
       activeReticle,
       subtitles: subtitles.slice(-maxSubtitles),
+      traces: traces.slice(-maxTraces),
       subscribers: listeners.size,
       lastRecapSubtitleId,
       ecosystem: UPSTREAM_ECOSYSTEM,
     };
+  }
+
+  function pushTrace(input: Omit<HudTraceEntry, 'id' | 'ts'> & { ts?: number }): HudTraceEntry {
+    const item: HudTraceEntry = {
+      id: `tr-${++traceSeq}`,
+      step: Math.max(1, Math.round(Number(input.step) || 1)),
+      kind: input.kind,
+      summary: String(input.summary || '').trim().slice(0, 220),
+      ...(input.think ? { think: String(input.think).trim().slice(0, 400) } : {}),
+      ...(input.model ? { model: String(input.model).trim().slice(0, 80) } : {}),
+      ...(typeof input.ok === 'boolean' ? { ok: input.ok } : {}),
+      ...(typeof input.changed === 'boolean' ? { changed: input.changed } : {}),
+      ...(Number.isFinite(input.diffRatio) ? { diffRatio: Number(input.diffRatio) } : {}),
+      ...(Number.isFinite(input.ms) ? { ms: Math.round(Number(input.ms)) } : {}),
+      ts: Number.isFinite(input.ts) ? Number(input.ts) : now(),
+    };
+    traces.push(item);
+    while (traces.length > maxTraces) traces.shift();
+    emit({ type: 'trace', item });
+    return item;
+  }
+
+  function hydrateTraces(items: readonly Partial<HudTraceEntry>[]): number {
+    if (!Array.isArray(items) || items.length === 0) return 0;
+    traces.length = 0;
+    let maxId = traceSeq;
+    for (const raw of items.slice(-maxTraces)) {
+      if (!raw || !raw.kind || !raw.summary) continue;
+      const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `tr-${++maxId}`;
+      const m = /^tr-(\d+)$/.exec(id);
+      if (m) maxId = Math.max(maxId, Number(m[1]));
+      traces.push({
+        id,
+        step: Math.max(1, Math.round(Number(raw.step) || 1)),
+        kind: raw.kind as HudTraceKind,
+        summary: String(raw.summary).trim().slice(0, 220),
+        ...(raw.think ? { think: String(raw.think).trim().slice(0, 400) } : {}),
+        ...(raw.model ? { model: String(raw.model).trim().slice(0, 80) } : {}),
+        ...(typeof raw.ok === 'boolean' ? { ok: raw.ok } : {}),
+        ...(typeof raw.changed === 'boolean' ? { changed: raw.changed } : {}),
+        ...(Number.isFinite(Number(raw.diffRatio)) ? { diffRatio: Number(raw.diffRatio) } : {}),
+        ...(Number.isFinite(Number(raw.ms)) ? { ms: Math.round(Number(raw.ms)) } : {}),
+        ts: Number.isFinite(Number(raw.ts)) ? Number(raw.ts) : now(),
+      });
+    }
+    traceSeq = Math.max(traceSeq, maxId);
+    return traces.length;
   }
 
   function notifyOverlay(overlay: { running: boolean; pid: number | null }): void {
@@ -1074,6 +1151,8 @@ export function createLiveHudBus(
     setReticle,
     pushSubtitle,
     hydrateSubtitles,
+    pushTrace,
+    hydrateTraces,
     enqueueAssistantSpeech,
     evaluatePartialSpeech,
     interrupt,

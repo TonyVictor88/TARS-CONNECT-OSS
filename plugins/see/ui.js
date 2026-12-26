@@ -3273,6 +3273,54 @@ function buildLiveHudDock(ui, ctx, state) {
 
   const msgEl = ui.el('div', 'see-obs-note', '');
   const feed = ui.el('div', 'see-hud-feed');
+
+  /* --- 轻量执行轨迹折叠栏（看屏 / 思考 / 动作 / 复核 / 重试） --- */
+  const traceDetails = ui.el('details');
+  traceDetails.style.cssText = 'border:1px solid var(--line);background:var(--bg);padding:4px 8px;';
+  const traceSummary = ui.el('summary', null, '执行轨迹（0）');
+  traceSummary.style.cssText = 'cursor:pointer;font-family:var(--font-mono);font-size:11px;color:var(--fg-2);user-select:none;list-style:none;';
+  traceSummary.setAttribute('data-tars-tip', '展开查看每步看屏窗口、模型思考摘要、点击编号与 diff 复核结果');
+  const traceList = ui.el('div');
+  traceList.style.cssText = 'margin-top:6px;max-height:160px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--line);padding-top:6px;';
+  traceDetails.append(traceSummary, traceList);
+
+  const TRACE_BADGE = {
+    observe: { text: '看屏', color: 'var(--led-hi)' },
+    brain: { text: '思考', color: 'var(--ok)' },
+    action: { text: '动作', color: 'var(--warn)' },
+    loop: { text: '纠偏', color: 'var(--bad)' },
+  };
+  const renderTraces = () => {
+    const items = Array.isArray(hudState.traces) ? hudState.traces.slice(-24) : [];
+    traceSummary.textContent = `执行轨迹（${items.length}）`;
+    traceList.replaceChildren();
+    if (!items.length) {
+      const emp = ui.el('div', null, '暂无执行记录。切到「鼠标操控」后让她看屏或点击，这里会显示每步详情。');
+      emp.style.cssText = 'font-size:11px;color:var(--fg-3);';
+      traceList.appendChild(emp);
+      return;
+    }
+    for (const tr of items) {
+      const row = ui.el('div');
+      row.style.cssText = 'font-size:11px;line-height:1.45;font-family:var(--font-mono);color:var(--fg);padding-bottom:3px;border-bottom:1px solid var(--line);';
+      const meta = TRACE_BADGE[tr.kind] || { text: String(tr.kind || '步骤'), color: 'var(--fg-2)' };
+      const headLine = ui.el('div');
+      headLine.style.cssText = 'display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;';
+      const tag = ui.el('span', null, `[${meta.text}#${tr.step || 1}]`);
+      tag.style.color = meta.color;
+      const sum = ui.el('span', null, String(tr.summary || ''));
+      sum.style.color = tr.ok === false ? 'var(--bad)' : 'var(--fg)';
+      headLine.append(tag, sum);
+      row.appendChild(headLine);
+      if (tr.think) {
+        const th = ui.el('div', null, `↳ ${String(tr.think)}`);
+        th.style.cssText = 'margin-top:2px;padding-left:10px;color:var(--fg-3);font-size:10.5px;white-space:pre-wrap;word-break:break-word;';
+        row.appendChild(th);
+      }
+      traceList.appendChild(row);
+    }
+    traceList.scrollTop = traceList.scrollHeight;
+  };
   feed.style.minHeight = '52px';
   feed.style.maxHeight = '160px';
   feed.style.overflowY = 'auto';
@@ -3291,6 +3339,7 @@ function buildLiveHudDock(ui, ctx, state) {
   const hudState = {
     config: null,
     subtitles: [],
+    traces: [],
     probes: {},
     effectiveTts: null,
     overlay: { running: false, pid: null, platformSupported: true, scriptExists: true, hotkeys: [] },
@@ -3865,7 +3914,7 @@ function buildLiveHudDock(ui, ctx, state) {
   inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendNow(); });
   sendRow.append(inp, pseudoButton(ui, '发送', 'see-obs-btn is-primary', sendNow));
 
-  wrap.append(head, ctrlRow, drawer, feed, sendRow, msgEl, audioEl);
+  wrap.append(head, ctrlRow, drawer, feed, traceDetails, sendRow, msgEl, audioEl);
 
   void loadAudioDevices();
 
@@ -3892,12 +3941,14 @@ function buildLiveHudDock(ui, ctx, state) {
     if (!res || res.ok === false) return;
     hudState.config = res.config || null;
     hudState.subtitles = Array.isArray(res.subtitles) ? res.subtitles : [];
+    hudState.traces = Array.isArray(res.traces) ? res.traces : [];
     hudState.probes = res.probes || {};
     hudState.effectiveTts = res.effectiveTts || null;
     hudState.overlay = res.overlay || hudState.overlay;
     hudState.generation = Number(res.generation || 0);
     renderMeta();
     renderFeed();
+    renderTraces();
   }).catch(() => { setNote(msgEl, false, '伴随浮窗接口暂不可达'); });
 
   if (typeof EventSource !== 'undefined') {
@@ -3908,6 +3959,16 @@ function buildLiveHudDock(ui, ctx, state) {
         try {
           const data = JSON.parse(ev.data);
           if (data && data.item) { hudState.subtitles.push(data.item); renderFeed(); }
+        } catch { /* ignore malformed SSE */ }
+      });
+      es.addEventListener('trace', (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data && data.item) {
+            hudState.traces.push(data.item);
+            if (hudState.traces.length > 40) hudState.traces = hudState.traces.slice(-40);
+            renderTraces();
+          }
         } catch { /* ignore malformed SSE */ }
       });
       es.addEventListener('speech', (ev) => {

@@ -38,6 +38,7 @@ import {
   type LiveHudConfig,
   type LiveHudEvent,
   type LiveHudRecapTrigger,
+  type HudTraceEntry,
   type SubtitleItem,
 } from '../../server/core/live-hud-bus.ts';
 import { loadPersistedTtsEngine } from '../../server/core/tts-providers.ts';
@@ -1374,10 +1375,14 @@ export default {
         if (!existsSync(hudSessionPath)) return;
         const raw = JSON.parse(readFileSync(hudSessionPath, 'utf8')) as {
           subtitles?: Partial<SubtitleItem>[];
+          traces?: Partial<HudTraceEntry>[];
           actions?: PersistedHudAction[];
         };
         if (Array.isArray(raw.subtitles) && raw.subtitles.length > 0) {
           hudBus.hydrateSubtitles(raw.subtitles);
+        }
+        if (Array.isArray(raw.traces) && raw.traces.length > 0) {
+          hudBus.hydrateTraces(raw.traces);
         }
         if (Array.isArray(raw.actions)) {
           recentActions = raw.actions.filter((a) => a && typeof a.kind === 'string').slice(-8);
@@ -1394,6 +1399,7 @@ export default {
             schema: 'tars-hud-session-v1',
             updatedAt: new Date().toISOString(),
             subtitles: snap.subtitles.slice(-30),
+            traces: snap.traces.slice(-30),
             actions: recentActions.slice(-8),
           },
           null,
@@ -1899,7 +1905,7 @@ export default {
             messages: Array<{ role: string; content: unknown }>,
             withVision: boolean,
             thinkMode: boolean,
-          ): Promise<{ raw: string; model: string } | null> => {
+          ): Promise<{ raw: string; model: string; ms: number } | null> => {
             const cands: Array<{ base: string; model: string; enableThinking: boolean; maxTokens: number }> = [];
             if (withVision) {
               if (primaryModels.visionModel) {
@@ -1958,8 +1964,9 @@ export default {
                   };
                   const raw = String(j?.choices?.[0]?.message?.content || '').trim();
                   if (raw) {
-                    console.log(`[see:brain] model=${cand.model} vision=${withVision} think=${cand.enableThinking} ms=${Date.now() - t0}`);
-                    return { raw, model: cand.model };
+                    const ms = Date.now() - t0;
+                    console.log(`[see:brain] model=${cand.model} vision=${withVision} think=${cand.enableThinking} ms=${ms}`);
+                    return { raw, model: cand.model, ms };
                   }
                 }
               } catch {
@@ -2044,7 +2051,14 @@ export default {
                     lastObservedScreens = [...obs.screens];
                   }
                   if (obs.imageBase64) hasScreenFrame = true;
-                  console.log(`[see:observe] step=${step} scope=${obs.scope} marks=${obs.markCount ?? 0} win="${String(obs.window?.title || '').slice(0, 32)}"`);
+                  const winShort = String(obs.window?.title || '').slice(0, 32);
+                  console.log(`[see:observe] step=${step} scope=${obs.scope} marks=${obs.markCount ?? 0} win="${winShort}"`);
+                  hudBus.pushTrace({
+                    step,
+                    kind: 'observe',
+                    summary: `看屏(${obs.scope}) · ${obs.markCount ?? 0}个编号框 · ${winShort || '无窗口标题'}`,
+                    ok: true,
+                  });
                 }
               } else if (step === 1) {
                 try {
@@ -2092,6 +2106,17 @@ export default {
             if (!brainRes) break;
             brainLane = 'local-fast';
             const parsed = parseHudReplyAndActions(brainRes.raw);
+            hudBus.pushTrace({
+              step,
+              kind: 'brain',
+              model: brainRes.model,
+              ms: brainRes.ms,
+              summary: parsed.actions.length > 0
+                ? `${brainRes.model} (${brainRes.ms}ms) → ${parsed.actions[0].kind}${parsed.actions[0].id ? ` #${parsed.actions[0].id}` : parsed.actions[0].key ? ` ${parsed.actions[0].key}` : ''}`
+                : `${brainRes.model} (${brainRes.ms}ms) → 纯回复`,
+              ...(parsed.thinking ? { think: parsed.thinking } : {}),
+              ok: true,
+            });
             if (parsed.cleanText) replyText = parsed.cleanText;
             loopMessages.push({ role: 'assistant', content: brainRes.raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim() });
 
@@ -2214,7 +2239,17 @@ export default {
               }
             }
 
-            if (executedAction) executedActionsLog.push(executedAction);
+            if (executedAction) {
+              executedActionsLog.push(executedAction);
+              hudBus.pushTrace({
+                step,
+                kind: 'action',
+                summary: `${stepSummary || String(executedAction.kind || 'action')} · ${stepChanged === undefined ? '已发送' : stepChanged ? `已生效 (diff ${stepDiff})` : `画面未动 (diff ${stepDiff})`}`,
+                ok: stepOk,
+                ...(typeof stepChanged === 'boolean' ? { changed: stepChanged } : {}),
+                diffRatio: stepDiff,
+              });
+            }
 
             const wantsMore = act.continue === true;
             const shouldRetryVerify = cfg.mode === 'control' && stepChanged === false && step < maxSteps && !isCorrection;
@@ -2222,6 +2257,12 @@ export default {
             if (!shouldRetryVerify && !shouldContinueMulti) break;
 
             console.log(`[see:loop] step=${step}->${step + 1} reason=${shouldContinueMulti ? 'continue' : 'verify_retry'} changed=${String(stepChanged)} diff=${stepDiff}`);
+            hudBus.pushTrace({
+              step: step + 1,
+              kind: 'loop',
+              summary: shouldContinueMulti ? `继续第 ${step + 1} 步` : `未生效，自动重看第 ${step + 1} 步纠偏`,
+              ok: true,
+            });
             stepFeedback = shouldContinueMulti
               ? `第 ${step} 步已完成：${stepSummary}（画面变化=${String(stepChanged)}, diff=${stepDiff}）。请基于新截图执行下一步，完成则只简短回复不再输出 ACTION。`
               : `第 ${step} 步执行：${stepSummary}，但画面几乎没变化（diff=${stepDiff}），可能点偏或未聚焦。请看新截图上的红叉「上次」，改用更准确的编号 #id、调整坐标或改用快捷键（例如播放/暂停用 space）重试一次。`;
