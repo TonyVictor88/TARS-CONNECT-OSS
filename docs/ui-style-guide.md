@@ -36,3 +36,11 @@
 - 零构建原生 JS / CSS；全站使用 `createElement` + `textContent`，严禁拼接 HTML 字符串或调用 DOM 注入接口。
 - 严禁裸 `#hex`（除 `ui/styles.css` `:root` / `off` 定义外）、数值 `rgba()` / `hsl()`、命名紫色与空 `catch {}`。
 - 改动任何 `ui/` 或 `plugins/` 文件后，必须通过 `server/test-w38-color-audit.mjs` 与 `server/test-w214-plugins-hygiene.mjs`。
+
+---
+
+## 5. 指示灯稳态与服务刀片机架（A2）
+
+- **状态指示灯禁止周期闪烁**：`.led.is-lit` / `.led.state-*` 一律保持稳态静止与克制色晕（严禁挂 `led-pulse` 等周期动画，也严禁在轮询中无条件 `appendChild()` 重挂载节点引发动画重播）。
+- **服务控制刀片槽（A2）**：每项服务为独立 `1px` 细框刀片（直角 ≤`1px`，无背景渐变），左舱呈现 `2px` 语义色标 + 静止灯 + 等宽短词（`RUN` / `IDLE` / `ERR`），中列为端口铭牌芯片（`:3100` / `INTERNAL`）与 5 格延迟刻度尺（复用 `.cell` 语汇），右侧为一体式分段按钮（`[ 停止 │ ⋯ ]` / `[ 启动 │ ⋯ ]`）。
+- **组头与按钮对齐**：分组头不保留空白占位回执槽（`.svc-status:empty { display: none; }`），仅在执行中或有回执时按需出现；`启动` / `全部启动` 统一使用冷青细描边（`.is-start-outline`），与 `停止`（红描边）/ `重启`（琥珀描边）/ `⋯` 保持一致视觉权重并严格右对齐。

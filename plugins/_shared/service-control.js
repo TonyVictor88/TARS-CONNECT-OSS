@@ -36,11 +36,11 @@ export function modeOf(svc) {
   return (svc && svc.mode) || 'external';
 }
 
-/** 状态分派：up→up；resident 停→down（判坏）；ondemand/external 停→idle（待命，中性灰，不判坏）。 */
+/** 状态分派：up→RUN；resident 停→ERR（判坏）；ondemand/external 停→IDLE（待命，中性灰，不判坏）。 */
 function deriveState(svc) {
-  if (svc.up) return { word: 'up', led: 'state-ok', lit: true };
-  if (modeOf(svc) === 'resident') return { word: 'down', led: 'state-down', lit: false };
-  return { word: 'idle', led: 'state-unknown', lit: false };
+  if (svc.up) return { word: 'RUN', title: '运行中', led: 'state-ok', blade: 'ok', lit: true };
+  if (modeOf(svc) === 'resident') return { word: 'ERR', title: '不可达', led: 'state-down', blade: 'down', lit: false };
+  return { word: 'IDLE', title: '待命', led: 'state-unknown', blade: 'idle', lit: false };
 }
 
 /**
@@ -106,7 +106,7 @@ const BULK_ACTIONS = [
     head: '将依次重启全部可批量服务（约 10–30 秒），期间服务短暂不可用。',
   },
 ];
-const BULK_STYLE = { ghost: 'is-ghost', warn: 'is-warn', danger: 'is-danger' };
+const BULK_STYLE = { ghost: 'is-start-outline', warn: 'is-warn', danger: 'is-danger' };
 
 /**
  * 受控 + 只读统一排序：服务控制块与总览「探测明细」共用这一份，顺序完全一致；
@@ -134,9 +134,9 @@ function portsText(svc) {
   if (svc.host && svc.host !== '127.0.0.1' && svc.host !== 'localhost') {
     return svc.host + ':' + ports.join('/');
   }
-  /* 无端口插件（如 low-power）：内建逻辑服务，端口列不留空白。 */
-  if (ports.length === 0) return '内建';
-  return ports.join('/');
+  /* 无端口插件（如 low-power）：内建逻辑服务，端口列统一显示 INTERNAL。 */
+  if (ports.length === 0) return 'INTERNAL';
+  return ':' + ports.join('/');
 }
 
 /** 延迟单位是毫秒：<1000 → n ms；≥1000 → 秒（一位小数）；非有限数 → —。 */
@@ -285,15 +285,49 @@ function setRowResult(state, id, ok, text) {
   writeStatusSlot(slot, parts, ok, text);
 }
 
+function updateLatMeter(ref, svc) {
+  if (!ref || !Array.isArray(ref.latCells)) return;
+  const ms = svc && svc.up && typeof svc.latencyMs === 'number' && Number.isFinite(svc.latencyMs) ? svc.latencyMs : null;
+  let level = 0;
+  let tone = '';
+  if (!svc || !svc.up) {
+    if (modeOf(svc) === 'resident') {
+      level = 1;
+      tone = 'is-on-down';
+    }
+  } else if (ms != null) {
+    if (ms > 300) { level = 4; tone = 'is-on-warn'; }
+    else if (ms > 100) { level = 3; tone = 'is-on-cyan'; }
+    else if (ms > 15) { level = 2; tone = 'is-on-ok'; }
+    else { level = 1; tone = 'is-on-ok'; }
+  }
+  ref.latCells.forEach((cell, idx) => {
+    cell.className = 'svc-lat-cell' + (idx < level && tone ? ' ' + tone : '');
+  });
+  if (ref.latVal) {
+    ref.latVal.textContent = ms != null ? fmtMs(ms) : '—';
+    ref.latVal.className = 'svc-lat-val' + (ms != null && ms > 300 ? ' is-warn' : (ms == null ? ' is-idle' : ''));
+  }
+}
+
 function renderStatus(ref, svc) {
   const st = deriveState(svc);
   ref.led.classList.remove('state-ok', 'state-down', 'state-degraded', 'state-unknown');
   ref.led.classList.add(st.led);
   ref.led.classList.toggle('is-lit', st.lit);
   ref.stateText.textContent = st.word;
-  ref.stateText.title = st.word === 'idle' ? '待命' : '';
+  ref.stateText.title = st.title || '';
+  if (ref.row && ref.row.classList) {
+    ref.row.classList.toggle('is-blade-ok', st.blade === 'ok');
+    ref.row.classList.toggle('is-blade-down', st.blade === 'down');
+    ref.row.classList.toggle('is-blade-idle', st.blade === 'idle');
+  }
   /* 延迟只在 up 时显示；down / idle 一律 —（连接被拒的耗时不冒充延迟）。 */
-  ref.lat.textContent = svc.up && typeof svc.latencyMs === 'number' ? fmtMs(svc.latencyMs) : '—';
+  if (ref.latVal) {
+    updateLatMeter(ref, svc);
+  } else {
+    ref.lat.textContent = svc.up && typeof svc.latencyMs === 'number' ? fmtMs(svc.latencyMs) : '—';
+  }
 }
 
 /**
@@ -455,7 +489,11 @@ function applyRow(state, ref, svc) {
   const rowBusy = !!ref.busy || !!state.busyAll;
 
   ref.primary.textContent = up ? '停止' : '启动';
-  ref.primary.className = 'opt-btn ' + (up ? 'is-danger' : 'is-ghost');
+  ref.primary.className = 'opt-btn ' + (up ? 'is-danger' : 'is-start-outline');
+  if (ref.actionsBox && ref.actionsBox.classList) {
+    ref.actionsBox.classList.toggle('is-stop', up);
+    ref.actionsBox.classList.toggle('is-start', !up);
+  }
   ref.primary.disabled = !decl || rowBusy;
   ref.primary.title = ref.primary.disabled ? '当前状态不可用该动作' : '';
 
@@ -470,6 +508,21 @@ function buildRow(state, svc) {
   ref.addr.textContent = portsText(svc);
   ref.svcUp = !!svc.up;
   ref.busy = false;
+
+  /* 延迟列升级为 A2 5 格微刻度延迟尺 + 等宽毫秒值（零 HTML 拼接）。 */
+  const meter = ui.el('span', 'svc-lat-meter');
+  const latCells = [];
+  for (let i = 0; i < 5; i++) {
+    const c = ui.el('span', 'svc-lat-cell');
+    meter.appendChild(c);
+    latCells.push(c);
+  }
+  const latVal = ui.el('span', 'svc-lat-val', '—');
+  ref.lat.textContent = '';
+  ref.lat.appendChild(meter);
+  ref.lat.appendChild(latVal);
+  ref.latCells = latCells;
+  ref.latVal = latVal;
 
   /* 状态列：LED + 状态词 + 慢标签；期望警示标签挂动作列尾部。 */
   ref.slowTag = ui.el('span', 'svc-slow-tag');
@@ -486,7 +539,8 @@ function buildRow(state, svc) {
     ref.declById = new Map(decls.map((d) => [d.id, d]));
     ref.bind = bind;
 
-    const actionsBox = ui.el('span', 'svc-row-actions');
+    const actionsBox = ui.el('span', 'svc-row-actions is-split is-start');
+    ref.actionsBox = actionsBox;
 
     const primary = ui.el('button', 'opt-btn is-ghost', '启动');
     primary.type = 'button';
@@ -585,7 +639,7 @@ function syncRows(state, services) {
   /* appendChild 对已存在节点是移动：按顺序逐个追加到所属分组容器（或 loose 区）尾部。 */
   ordered.forEach((svc) => {
     const ref = state.rows[svc.id];
-    if (ref) placeRow(state, ref, svc);
+    if (ref) placeRow(state, ref, svc, ordered);
   });
 }
 
@@ -629,20 +683,41 @@ function declForSvc(state, svc, ref, action) {
   return null;
 }
 
-function placeRow(state, ref, svc) {
+function placeRow(state, ref, svc, orderedList) {
   /* A 方案：tars 进宿主卡；组内进行分组卡；其余按受控 / 外部只读分进两张分区卡。 */
+  let parent;
   if (svc.id === 'tars') {
-    (state.hostCard ? state.hostCard.body : state.body).appendChild(ref.row);
+    parent = state.hostCard ? state.hostCard.body : state.body;
+  } else {
+    const gid = state.memberOf.get(svc.id);
+    if (gid && state.groupWrap[gid]) {
+      parent = state.groupWrap[gid].body;
+    } else {
+      const external = svc.managed === false || modeOf(svc) === 'external';
+      const target = external ? state.externalWrap : state.controlledWrap;
+      parent = target ? target.body : state.body;
+    }
+  }
+  /* 仅在父节点或相对顺序变化时才移动 DOM，防止 3s 轮询反复重挂载节点导致闪动与无谓重排。 */
+  if (ref.row.parentNode !== parent) {
+    parent.appendChild(ref.row);
     return;
   }
-  const gid = state.memberOf.get(svc.id);
-  if (gid && state.groupWrap[gid]) {
-    state.groupWrap[gid].body.appendChild(ref.row);
-    return;
+  if (Array.isArray(orderedList) && parent.children) {
+    const curRows = Array.from(parent.children).filter((c) => c && c.classList && c.classList.contains('readout-row'));
+    const curIdx = curRows.indexOf(ref.row);
+    const sameParentSvc = orderedList.filter((s) => {
+      if (s.id === 'tars') return parent === (state.hostCard ? state.hostCard.body : state.body);
+      const gid = state.memberOf.get(s.id);
+      if (gid && state.groupWrap[gid]) return parent === state.groupWrap[gid].body;
+      const ext = s.managed === false || modeOf(s) === 'external';
+      return parent === ((ext ? state.externalWrap : state.controlledWrap)?.body || state.body);
+    });
+    const desiredIdx = sameParentSvc.findIndex((s) => s.id === svc.id);
+    if (curIdx !== desiredIdx && desiredIdx >= 0) {
+      parent.appendChild(ref.row);
+    }
   }
-  const external = svc.managed === false || modeOf(svc) === 'external';
-  const target = external ? state.externalWrap : state.controlledWrap;
-  (target ? target.body : state.body).appendChild(ref.row);
 }
 
 /* ------------------------------------------------------------------ */
@@ -725,7 +800,7 @@ function createGroupWrap(state, group) {
     actionsBox.appendChild(b);
     return b;
   };
-  const startBtn = mkBtn('启动', 'is-ghost');
+  const startBtn = mkBtn('启动', 'is-start-outline');
   const stopBtn = mkBtn('停止', 'is-danger');
   const restartBtn = mkBtn('重启', 'is-warn');
 
@@ -886,7 +961,11 @@ function syncLayout(state, services) {
   });
   if (state.controlledWrap) order.push(state.controlledWrap.wrap);
   if (state.externalWrap) order.push(state.externalWrap.wrap);
-  order.forEach((el) => state.body.appendChild(el));
+  order.forEach((el, idx) => {
+    if (!state.body.children || state.body.children[idx] !== el) {
+      state.body.appendChild(el);
+    }
+  });
   refreshHostCard(state);
 }
 /** 分组写操作：签 system/system 一次性 token → POST /api/system/service-groups，业务码透传；token 不落存储。 */
