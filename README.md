@@ -159,6 +159,17 @@ flowchart LR
 </details>
 
 <details>
+<summary><strong>默认安全闸配置（Safe-by-Default）与回滚说明</strong></summary>
+
+所有高危执行动作在开箱模板中默认关闭，仅在用户显式启用后放行：
+- `actionGate.allowDesktop = false`（桌面键鼠操控默认关闭）
+- `actionGate.allowPhone = false`（手机外设执行默认关闭）
+- `actionGate.allowVoice = false`（主动语音发送默认关闭）
+- `actionGate.allowExternalFile = false`（外部文件写入默认关闭）
+
+</details>
+
+<details>
 <summary><strong>发行包升级、SHA-256 校验与一键回滚命令</strong></summary>
 
 升级器严格保护以下用户数据路径不被覆盖或删除：`user-data/`、`qq-bridge/config.json`、`qq-bridge/state/`、`plugins/custom/`、`archives/`、`persona/`、`runtime/`、`.env`、`logs/`、`dsh/`、`SnowLuma/`、`tools/`。

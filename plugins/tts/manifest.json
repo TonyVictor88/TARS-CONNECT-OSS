@@ -8,7 +8,7 @@
   "stage": "now",
   "order": 12,
   "icon": "layers",
-  "description": "Breeze TTS 2 + LoRA(r4-500) 文本转 wav · 试听与落盘 · 9881 引擎启停",
+  "description": "多后端语音合成（ZipVoice-Distill 0GB CPU / Genie-TTS / Qwen3-TTS / Breeze TTS 2）· 复用 refs.json 音色档案 · 试听与引擎热切",
   "upstream": {
     "name": "Breeze TTS 2",
     "repo": "https://github.com/breezeblue-ai/breeze-tts",
@@ -24,6 +24,16 @@
     "ui:render"
   ],
   "routes": [
+    {
+      "method": "GET",
+      "path": "/api/tts/engines",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/tts/engine",
+      "readOnly": false
+    },
     {
       "method": "GET",
       "path": "/api/tts/health",
@@ -91,6 +101,18 @@
       "enableWhen": "always",
       "multi": "single",
       "busyLabel": "合成中"
+    },
+    {
+      "id": "engine",
+      "family": "tts",
+      "label": "切换推理引擎",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/tts/engine",
+      "body": {},
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "切换中…"
     },
     {
       "id": "voice-control",

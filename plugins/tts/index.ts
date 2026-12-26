@@ -24,6 +24,16 @@ import {
   startTtsService,
   stopTtsService,
 } from '../../server/data/local/tts-ops.ts';
+import {
+  TTS_ENGINE_CATALOG,
+  defaultEngineConfig,
+  getEngineSpec,
+  loadPersistedTtsEngine,
+  sanitizeTtsEngineConfig,
+  savePersistedTtsEngineAtomic,
+  type PersistedTtsEngineConfig,
+  type TtsEngineId,
+} from '../../server/core/tts-providers.ts';
 
 export const pageMeta = {
   sub: 'Breeze TTS 2 · LoRA r4-500',
@@ -110,6 +120,8 @@ type SynthInput = {
   instruction: string | null;
   cfgScale: number;
   seed: number;
+  speed?: number;
+  voiceId?: string;
 };
 
 type SynthOutput = { wav: Buffer; durationSec: number; sampleRate: number };
@@ -320,6 +332,212 @@ function makeBreezeProvider(endpoint: string): Provider {
       throw new EngineError('engine_busy', lastDetail || 'retry_exhausted');
     },
   };
+}
+
+/** 将后端返回的 WAV 或裸 PCM 统一解包为 SynthOutput。 */
+function decodeAudioPayload(raw: Buffer, headerRate: string | null, fallbackRate = 24000): SynthOutput {
+  if (raw.length === 0) throw new EngineError('engine_empty', 'empty audio');
+  let sampleRate = fallbackRate;
+  const parsedRate = Number(headerRate || '');
+  if (Number.isFinite(parsedRate) && parsedRate > 0) sampleRate = parsedRate;
+  if (raw.subarray(0, 4).toString('ascii') === 'RIFF') {
+    const wavRate = raw.length >= 28 ? raw.readUInt32LE(24) : sampleRate;
+    return { wav: raw, durationSec: wavDurationSec(raw), sampleRate: wavRate > 0 ? wavRate : sampleRate };
+  }
+  const pcm = raw.length % 2 === 1 ? Buffer.concat([raw, Buffer.alloc(1)]) : raw;
+  const wav = wrapPcmToWav(pcm, sampleRate);
+  return { wav, durationSec: wavDurationSec(wav), sampleRate };
+}
+
+/** 轻量通用探活（/health，404 时回退 fallbackPath）。 */
+async function probeLightweightHealth(endpoint: string, fallbackPath?: string): Promise<HealthResult> {
+  const paths = fallbackPath ? ['/health', fallbackPath] : ['/health'];
+  for (const suffix of paths) {
+    try {
+      const r = await fetchWithTimeout(endpoint + suffix, { method: 'GET' }, HEALTH_TIMEOUT_MS);
+      if (r.status === 503) return { ready: false, detail: 'loading' };
+      if (r.status === 404 && suffix === '/health' && fallbackPath) continue;
+      if (!r.ok) return { ready: false, detail: 'http_' + String(r.status) };
+      const ct = String(r.headers.get('content-type') || '');
+      if (ct.includes('json')) {
+        const j = (await r.json().catch(() => ({}))) as { status?: string; sample_rate?: number; provider?: string };
+        const rate = typeof j.sample_rate === 'number' && j.sample_rate > 0 ? ` · ${j.sample_rate} Hz` : '';
+        const prov = typeof j.provider === 'string' && j.provider ? ` · ${j.provider}` : '';
+        if (!j.status || j.status === 'ok' || j.status === 'ready') {
+          return { ready: true, detail: `ok${prov}${rate}` };
+        }
+        return { ready: false, detail: String(j.status) };
+      }
+      return { ready: true, detail: 'ok' };
+    } catch (err) {
+      if (suffix === '/health' && fallbackPath) continue;
+      const e = err as { name?: string; message?: string };
+      const reason = e?.name === 'AbortError' ? 'timeout' : (e?.message || 'unreachable');
+      return { ready: false, detail: 'unreachable: ' + reason };
+    }
+  }
+  return { ready: false, detail: 'unreachable' };
+}
+
+/** ZipVoice-Distill (sherpa-onnx) provider：0GB CPU / <1GB GPU，复用 refs.json 零样本克隆。 */
+function makeZipVoiceProvider(endpoint: string, numSteps: number): Provider {
+  return {
+    id: 'zipvoice',
+    endpoint,
+    health: () => probeLightweightHealth(endpoint),
+    async synth(input: SynthInput): Promise<SynthOutput> {
+      const refBuf = readFileSync(input.refPath);
+      const form = new FormData();
+      form.set('text', input.text);
+      form.set('ref_text', input.refText || '');
+      form.set('speed', String(input.speed ?? 1.0));
+      form.set('num_steps', String(numSteps || 4));
+      form.append(
+        'ref_audio',
+        new Blob([new Uint8Array(refBuf)], { type: 'audio/wav' }),
+        path.basename(input.refPath),
+      );
+      let resp: Response;
+      try {
+        resp = await fetchWithTimeout(endpoint + '/v1/audio/speech', { method: 'POST', body: form }, 90_000);
+      } catch (err) {
+        const e = err as { name?: string; message?: string };
+        throw new EngineError(e?.name === 'AbortError' ? 'engine_timeout' : 'engine_error', String(e?.message || err));
+      }
+      if (!resp.ok) {
+        const rawText = (await resp.text().catch(() => '')).slice(0, 300).replace(/\s+/g, ' ');
+        throw new EngineError(resp.status >= 500 ? 'engine_error' : 'engine_rejected', `engine_http_${resp.status}${rawText ? ': ' + rawText : ''}`);
+      }
+      return decodeAudioPayload(Buffer.from(await resp.arrayBuffer()), optStr(resp.headers.get('x-sample-rate')));
+    },
+  };
+}
+
+/** Genie-TTS (GPT-SoVITS ONNX CPU) provider：JSON /tts，复用参考音路径与文本。 */
+function makeGenieTtsProvider(endpoint: string): Provider {
+  return {
+    id: 'genie-tts',
+    endpoint,
+    health: () => probeLightweightHealth(endpoint, '/'),
+    async synth(input: SynthInput): Promise<SynthOutput> {
+      let resp: Response;
+      try {
+        resp = await fetchWithTimeout(
+          endpoint + '/tts',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: input.text,
+              ref_audio_path: input.refPath,
+              prompt_text: input.refText || '',
+              ref_text: input.refText || '',
+              speed: input.speed ?? 1.0,
+              character_name: input.voiceId || DEFAULT_VOICE,
+            }),
+          },
+          90_000,
+        );
+      } catch (err) {
+        const e = err as { name?: string; message?: string };
+        throw new EngineError(e?.name === 'AbortError' ? 'engine_timeout' : 'engine_error', String(e?.message || err));
+      }
+      if (!resp.ok) {
+        const rawText = (await resp.text().catch(() => '')).slice(0, 300).replace(/\s+/g, ' ');
+        throw new EngineError(resp.status >= 500 ? 'engine_error' : 'engine_rejected', `engine_http_${resp.status}${rawText ? ': ' + rawText : ''}`);
+      }
+      return decodeAudioPayload(Buffer.from(await resp.arrayBuffer()), optStr(resp.headers.get('x-sample-rate')), 32000);
+    },
+  };
+}
+
+/** Qwen3-TTS-0.6B (faster-qwen3-tts) provider：multipart /v1/audio/speech。 */
+function makeQwen3TtsProvider(endpoint: string): Provider {
+  return {
+    id: 'qwen3-tts',
+    endpoint,
+    health: () => probeLightweightHealth(endpoint),
+    async synth(input: SynthInput): Promise<SynthOutput> {
+      const refBuf = readFileSync(input.refPath);
+      const form = new FormData();
+      form.set('text', input.text);
+      form.set('ref_text', input.refText || '');
+      form.set('speed', String(input.speed ?? 1.0));
+      if (input.instruction) form.set('instruction', input.instruction);
+      form.append(
+        'ref_audio',
+        new Blob([new Uint8Array(refBuf)], { type: 'audio/wav' }),
+        path.basename(input.refPath),
+      );
+      let resp: Response;
+      try {
+        resp = await fetchWithTimeout(endpoint + '/v1/audio/speech', { method: 'POST', body: form }, 90_000);
+      } catch (err) {
+        const e = err as { name?: string; message?: string };
+        throw new EngineError(e?.name === 'AbortError' ? 'engine_timeout' : 'engine_error', String(e?.message || err));
+      }
+      if (!resp.ok) {
+        const rawText = (await resp.text().catch(() => '')).slice(0, 300).replace(/\s+/g, ' ');
+        throw new EngineError(resp.status >= 500 ? 'engine_error' : 'engine_rejected', `engine_http_${resp.status}${rawText ? ': ' + rawText : ''}`);
+      }
+      return decodeAudioPayload(Buffer.from(await resp.arrayBuffer()), optStr(resp.headers.get('x-sample-rate')));
+    },
+  };
+}
+
+/** 通用 OpenAI 兼容 /v1/audio/speech JSON provider。 */
+function makeOpenAiCompatProvider(endpoint: string, model: string): Provider {
+  return {
+    id: 'openai-compat',
+    endpoint,
+    health: () => probeLightweightHealth(endpoint, '/v1/models'),
+    async synth(input: SynthInput): Promise<SynthOutput> {
+      let resp: Response;
+      try {
+        resp = await fetchWithTimeout(
+          endpoint + '/v1/audio/speech',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: model || 'tts-1',
+              input: input.text,
+              voice: input.voiceId || DEFAULT_VOICE,
+              speed: input.speed ?? 1.0,
+              response_format: 'wav',
+            }),
+          },
+          90_000,
+        );
+      } catch (err) {
+        const e = err as { name?: string; message?: string };
+        throw new EngineError(e?.name === 'AbortError' ? 'engine_timeout' : 'engine_error', String(e?.message || err));
+      }
+      if (!resp.ok) {
+        const rawText = (await resp.text().catch(() => '')).slice(0, 300).replace(/\s+/g, ' ');
+        throw new EngineError(resp.status >= 500 ? 'engine_error' : 'engine_rejected', `engine_http_${resp.status}${rawText ? ': ' + rawText : ''}`);
+      }
+      return decodeAudioPayload(Buffer.from(await resp.arrayBuffer()), optStr(resp.headers.get('x-sample-rate')));
+    },
+  };
+}
+
+function buildProviderFromConfig(cfg: PersistedTtsEngineConfig): Provider {
+  switch (cfg.provider) {
+    case 'none':
+      return makeNoneProvider();
+    case 'zipvoice':
+      return makeZipVoiceProvider(cfg.endpoint, cfg.numSteps);
+    case 'genie-tts':
+      return makeGenieTtsProvider(cfg.endpoint);
+    case 'qwen3-tts':
+      return makeQwen3TtsProvider(cfg.endpoint);
+    case 'openai-compat':
+      return makeOpenAiCompatProvider(cfg.endpoint, cfg.model);
+    case 'breeze':
+    default:
+      return makeBreezeProvider(cfg.endpoint);
+  }
 }
 
 /** 引擎占位：只留接口位，不实现任何引擎细节（换引擎时在这里接）。 */
@@ -652,20 +870,29 @@ export default {
   }) {
     const repoRoot = path.resolve(ctx.pluginDir, '..', '..');
     const outDir = path.join(repoRoot, 'runtime', 'tts', 'out');
+    const engineConfigPath = path.join(repoRoot, 'user-data', 'tts-engine.json');
     const refsPath = process.env.TARS_TTS_REFS || DEFAULT_REFS_PATH;
     const emotionsPath = process.env.TARS_TTS_EMOTIONS || DEFAULT_EMOTIONS_PATH;
-    const endpoint = (process.env.TARS_TTS_ENDPOINT || DEFAULT_ENDPOINT).replace(/\/+$/, '');
-    const providerName = (process.env.TARS_TTS_PROVIDER || 'breeze').trim().toLowerCase();
+    const envEndpoint = (process.env.TARS_TTS_ENDPOINT || '').replace(/\/+$/, '');
+    const envProviderRaw = (process.env.TARS_TTS_PROVIDER || '').trim().toLowerCase();
 
-    const provider: Provider =
-      providerName === 'none'
-        ? makeNoneProvider()
-        : providerName === 'gpt-sovits'
-          ? makePlaceholderProvider(
-              'gpt-sovits',
-              (process.env.TARS_TTS_SOVITS_ENDPOINT || 'http://127.0.0.1:9881').replace(/\/+$/, ''),
-            )
-          : makeBreezeProvider(endpoint);
+    const envDefaultProvider: TtsEngineId =
+      envProviderRaw && getEngineSpec(envProviderRaw)
+        ? (envProviderRaw as TtsEngineId)
+        : 'breeze';
+    const baseEngineCfg = defaultEngineConfig(envDefaultProvider);
+    const persistedEngineCfg = loadPersistedTtsEngine(engineConfigPath);
+    let activeEngineCfg: PersistedTtsEngineConfig = persistedEngineCfg || {
+      ...baseEngineCfg,
+      endpoint: envEndpoint || baseEngineCfg.endpoint,
+    };
+    let provider: Provider =
+      !persistedEngineCfg && envProviderRaw === 'gpt-sovits'
+        ? makePlaceholderProvider(
+            'gpt-sovits',
+            (process.env.TARS_TTS_SOVITS_ENDPOINT || 'http://127.0.0.1:9881').replace(/\/+$/, ''),
+          )
+        : buildProviderFromConfig(activeEngineCfg);
 
     try {
       mkdirSync(outDir, { recursive: true });
@@ -685,6 +912,55 @@ export default {
     }
     const outRoot = path.resolve(outDir);
 
+    /* --- engines（多后端轻量化引擎目录与热切换） ------------------- */
+
+    ctx.addRoute(
+      'GET',
+      '/api/tts/engines',
+      async (_req: IncomingMessage, res: ServerResponse) => {
+        const h = await provider.health();
+        ctx.json(res, 200, {
+          ok: true,
+          active: activeEngineCfg,
+          health: h,
+          catalog: TTS_ENGINE_CATALOG,
+          configPath: 'user-data/tts-engine.json',
+        });
+      },
+      { readOnly: true, timeoutMs: 6000 },
+    );
+
+    ctx.addRoute(
+      'POST',
+      '/api/tts/engine',
+      async (req: IncomingMessage, res: ServerResponse) => {
+        await handleWrite(req, res, {
+          pluginId: 'tts',
+          tokenFamily: 'tts',
+          allowedActions: ['engine'],
+          actionFrom: 'pathTail',
+          handler: async ({ body }) => {
+            const sanitized = sanitizeTtsEngineConfig(body || {}, activeEngineCfg);
+            if (!sanitized.ok) {
+              ctx.json(res, 400, { ok: false, error: sanitized.error, field: sanitized.field });
+              return;
+            }
+            activeEngineCfg = sanitized.config;
+            provider = buildProviderFromConfig(activeEngineCfg);
+            const persisted = savePersistedTtsEngineAtomic(engineConfigPath, activeEngineCfg);
+            const health = await provider.health();
+            ctx.json(res, 200, {
+              ok: true,
+              active: activeEngineCfg,
+              persisted,
+              health,
+            });
+          },
+        });
+      },
+      { readOnly: false, timeoutMs: 8000, delegateTokenGate: true },
+    );
+
     /* --- health ---------------------------------------------------- */
 
     ctx.addRoute(
@@ -698,7 +974,7 @@ export default {
           endpoint: provider.endpoint,
           ready: h.ready,
           detail: h.detail,
-          model: MODEL_TAG,
+          model: provider.id === 'breeze' ? MODEL_TAG : activeEngineCfg.model,
         });
       },
       { readOnly: true, timeoutMs: 6000 },
@@ -721,6 +997,23 @@ export default {
             ownership: 'idle',
             endpoint: provider.endpoint,
             detail: 'provider_none',
+          });
+          return;
+        }
+        if (provider.id !== 'breeze') {
+          const h = await provider.health();
+          const portMatch = /:(\d{1,5})(?:\/|$)/.exec(provider.endpoint);
+          ctx.json(res, 200, {
+            ok: true,
+            running: h.ready,
+            ready: h.ready,
+            port: portMatch ? Number(portMatch[1]) : null,
+            pid: null,
+            owned: h.ready,
+            ownership: h.ready ? 'owned' : 'idle',
+            endpoint: provider.endpoint,
+            detail: h.detail,
+            engine: provider.id,
           });
           return;
         }
@@ -1147,6 +1440,8 @@ export default {
             instruction,
             cfgScale,
             seed,
+            speed,
+            voiceId,
           });
         } catch (err) {
           if (err instanceof EngineError) {

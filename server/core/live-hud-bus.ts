@@ -1,0 +1,527 @@
+// SPDX-License-Identifier: MIT
+// Pure logic core for plugins/live-hud (zero global singletons, zero qq-bridge imports).
+// Wires duplex-voice sentence splitting + interruptible speech queue with:
+//   - real-time SSE subtitle stream
+//   - 600ms barge-in / emergency stop (generation bump)
+//   - click-through reticle actions (hard-blocked in companion mode)
+//   - pluggable local loopback ASR / lightweight TTS ecosystem references
+
+import {
+  createInterruptibleSpeechQueue,
+  evaluateEarlyTurnDecision,
+  type EarlyTurnDecision,
+  type SpeechChunk,
+} from './duplex-voice.ts';
+
+export type LiveHudMode = 'companion' | 'control' | 'passive';
+export type LiveHudAsrBackend =
+  | 'browser-webspeech'
+  | 'sherpa-onnx-sensevoice'
+  | 'whisper-cpp'
+  | 'custom-http';
+export type LiveHudTtsBackend =
+  | 'auto-tars-tts'
+  | 'zipvoice-sherpa'
+  | 'genie-tts'
+  | 'qwen3-tts'
+  | 'breeze'
+  | 'browser-speech';
+
+export interface LiveHudConfig {
+  readonly mode: LiveHudMode;
+  readonly asrBackend: LiveHudAsrBackend;
+  readonly asrEndpoint: string;
+  readonly ttsBackend: LiveHudTtsBackend;
+  readonly ttsEndpoint: string;
+  readonly companionLockNoInput: boolean;
+  readonly bargeInMs: number;
+  readonly opacity: number;
+  readonly showSpeakerLabel: boolean;
+  readonly autoSpeakReplies: boolean;
+}
+
+export interface SubtitleItem {
+  readonly id: string;
+  readonly role: 'user' | 'assistant' | 'system';
+  readonly speaker: string;
+  readonly text: string;
+  readonly generation: number;
+  readonly ts: number;
+  readonly meta?: Record<string, unknown>;
+}
+
+export type ReticleKind = 'click' | 'double_click' | 'arc_drag' | 'type' | 'scroll';
+
+export interface ReticleAction {
+  readonly id: string;
+  readonly kind: ReticleKind;
+  readonly x: number;
+  readonly y: number;
+  readonly toX?: number;
+  readonly toY?: number;
+  readonly label: string;
+  readonly ts: number;
+}
+
+export interface UpstreamProjectRef {
+  readonly id: string;
+  readonly category: 'asr' | 'tts' | 'overlay';
+  readonly name: string;
+  readonly repo: string;
+  readonly license: string;
+  readonly vramHint: string;
+  readonly latencyHint: string;
+  readonly role: string;
+  readonly defaultEndpoint: string | null;
+  readonly applyKind: 'asr' | 'tts' | null;
+  readonly applyBackend: string | null;
+}
+
+export const UPSTREAM_ECOSYSTEM: readonly UpstreamProjectRef[] = [
+  {
+    id: 'sherpa-onnx',
+    category: 'asr',
+    name: 'k2-fsa / sherpa-onnx',
+    repo: 'https://github.com/k2-fsa/sherpa-onnx',
+    license: 'Apache-2.0',
+    vramHint: '0 GB GPU（纯 CPU ONNX）',
+    latencyHint: '~70ms 端侧识别 / 极速离线',
+    role: '统一 CPU 语音运行时：一套 ONNX Runtime 同时承载 SenseVoice 语音识别与 ZipVoice 语音合成',
+    defaultEndpoint: 'http://127.0.0.1:6006',
+    applyKind: 'asr',
+    applyBackend: 'sherpa-onnx-sensevoice',
+  },
+  {
+    id: 'sensevoice',
+    category: 'asr',
+    name: 'FunAudioLLM / SenseVoice',
+    repo: 'https://github.com/FunAudioLLM/SenseVoice',
+    license: 'MIT',
+    vramHint: '0 GB GPU（经 sherpa-onnx CPU）',
+    latencyHint: '~70ms / 句，自带笑声/BGM/情绪事件',
+    role: '看电影陪看首选 ASR：支持中英粤日韩并区分环境音乐与人声情绪',
+    defaultEndpoint: 'http://127.0.0.1:6006',
+    applyKind: 'asr',
+    applyBackend: 'sherpa-onnx-sensevoice',
+  },
+  {
+    id: 'whisper-cpp',
+    category: 'asr',
+    name: 'ggml-org / whisper.cpp',
+    repo: 'https://github.com/ggml-org/whisper.cpp',
+    license: 'MIT',
+    vramHint: '0 GB GPU（纯 C++ 单二进制）',
+    latencyHint: '本地 /inference HTTP 零 Python',
+    role: '零 Python 依赖的 C++ 语音识别服务端，适合极简部署',
+    defaultEndpoint: 'http://127.0.0.1:8178',
+    applyKind: 'asr',
+    applyBackend: 'whisper-cpp',
+  },
+  {
+    id: 'zipvoice',
+    category: 'tts',
+    name: 'k2-fsa / ZipVoice-Distill',
+    repo: 'https://github.com/k2-fsa/ZipVoice',
+    license: 'Apache-2.0',
+    vramHint: '0 GB GPU（CPU ONNX）或 <1 GB GPU',
+    latencyHint: '123M 4 步流蒸馏，较 F5-TTS 快 23–32×',
+    role: '零训练保音色首选：直接复用 refs.json 4–7 秒参考音做中英零样本克隆，不抢本地大模型显存',
+    defaultEndpoint: 'http://127.0.0.1:9886',
+    applyKind: 'tts',
+    applyBackend: 'zipvoice-sherpa',
+  },
+  {
+    id: 'genie-tts',
+    category: 'tts',
+    name: 'High-Logic / Genie-TTS',
+    repo: 'https://github.com/High-Logic/Genie-TTS',
+    license: 'MIT',
+    vramHint: '0 GB GPU（CPU ONNX）',
+    latencyHint: '首包 ~0.3–0.6s，自带 FastAPI',
+    role: '固定角色音色上限：把 GPT-SoVITS v2Pro 微调权重导出为纯 CPU ONNX 常驻服务',
+    defaultEndpoint: 'http://127.0.0.1:9887',
+    applyKind: 'tts',
+    applyBackend: 'genie-tts',
+  },
+  {
+    id: 'qwen3-tts',
+    category: 'tts',
+    name: 'Qwen3-TTS-0.6B + faster-qwen3-tts',
+    repo: 'https://github.com/andimarafioti/faster-qwen3-tts',
+    license: 'Apache-2.0',
+    vramHint: '~2.7–4 GB GPU',
+    latencyHint: 'CUDA Graphs 真流式 TTFA <200ms',
+    role: '富裕显存下的实时双向流式上限，3 秒参考音零样本克隆',
+    defaultEndpoint: 'http://127.0.0.1:9888',
+    applyKind: 'tts',
+    applyBackend: 'qwen3-tts',
+  },
+  {
+    id: 'dsh-orb',
+    category: 'overlay',
+    name: 'mini-yifan / deepseek-harness-orb',
+    repo: 'https://github.com/mini-yifan/deepseek-harness-orb',
+    license: 'MIT',
+    vramHint: '0 GB GPU',
+    latencyHint: '边缘吸附浮球 + 前后台双轨',
+    role: 'DSH 悬浮交互形态参考：不挡视野的常驻状态浮标与瞬时唤醒',
+    defaultEndpoint: null,
+    applyKind: null,
+    applyBackend: null,
+  },
+  {
+    id: 'open-skydive',
+    category: 'overlay',
+    name: 'cyanseek / OpenSkydive-Windows',
+    repo: 'https://github.com/cyanseek/OpenSkydive-Windows',
+    license: 'MIT',
+    vramHint: '0 GB GPU',
+    latencyHint: '透明字幕浮窗 + 视觉准星操控',
+    role: 'Windows 伴随浮窗与多框架桌面操控参考架构',
+    defaultEndpoint: null,
+    applyKind: null,
+    applyBackend: null,
+  },
+  {
+    id: 'groundear',
+    category: 'overlay',
+    name: 'TunahanBasri / GroundEar',
+    repo: 'https://github.com/TunahanBasri/GroundEar',
+    license: 'MIT',
+    vramHint: '0 GB GPU',
+    latencyHint: 'WASAPI 零注入系统音频回环',
+    role: '看电影/游戏声音零注入系统回环采集与低遮挡字幕参考',
+    defaultEndpoint: null,
+    applyKind: null,
+    applyBackend: null,
+  },
+];
+
+const VALID_MODES = new Set<LiveHudMode>(['companion', 'control', 'passive']);
+const VALID_ASR = new Set<LiveHudAsrBackend>([
+  'browser-webspeech',
+  'sherpa-onnx-sensevoice',
+  'whisper-cpp',
+  'custom-http',
+]);
+const VALID_TTS = new Set<LiveHudTtsBackend>([
+  'auto-tars-tts',
+  'zipvoice-sherpa',
+  'genie-tts',
+  'qwen3-tts',
+  'breeze',
+  'browser-speech',
+]);
+const VALID_RETICLE = new Set<ReticleKind>(['click', 'double_click', 'arc_drag', 'type', 'scroll']);
+
+export const DEFAULT_LIVE_HUD_CONFIG: LiveHudConfig = {
+  mode: 'companion',
+  asrBackend: 'sherpa-onnx-sensevoice',
+  asrEndpoint: 'http://127.0.0.1:6006',
+  ttsBackend: 'auto-tars-tts',
+  ttsEndpoint: 'http://127.0.0.1:9886',
+  companionLockNoInput: true,
+  bargeInMs: 600,
+  opacity: 0.88,
+  showSpeakerLabel: true,
+  autoSpeakReplies: true,
+};
+
+/** Enforce local loopback-only HTTP(S) endpoints to prevent SSRF or credential leakage. */
+export function normalizeLoopbackEndpoint(raw: unknown, fallback: string): { ok: boolean; value: string; error?: string } {
+  if (raw == null || String(raw).trim() === '') {
+    return { ok: true, value: fallback };
+  }
+  const s = String(raw).trim();
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return { ok: false, value: fallback, error: 'invalid_url' };
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    return { ok: false, value: fallback, error: 'protocol_not_http' };
+  }
+  if (u.username !== '' || u.password !== '') {
+    return { ok: false, value: fallback, error: 'userinfo_not_allowed' };
+  }
+  const host = u.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
+    return { ok: false, value: fallback, error: 'loopback_only' };
+  }
+  const cleanPath = u.pathname.replace(/\/+$/, '');
+  return { ok: true, value: `${u.origin}${cleanPath}` };
+}
+
+export function sanitizeLiveHudConfig(
+  raw: Record<string, unknown> | null | undefined,
+  base: LiveHudConfig = DEFAULT_LIVE_HUD_CONFIG,
+): { ok: true; config: LiveHudConfig } | { ok: false; error: string; field: string } {
+  const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+
+  let mode = base.mode;
+  if ('mode' in input && input.mode !== undefined) {
+    const m = String(input.mode).trim() as LiveHudMode;
+    if (!VALID_MODES.has(m)) return { ok: false, error: 'invalid_mode', field: 'mode' };
+    mode = m;
+  }
+
+  let asrBackend = base.asrBackend;
+  if ('asrBackend' in input && input.asrBackend !== undefined) {
+    const a = String(input.asrBackend).trim() as LiveHudAsrBackend;
+    if (!VALID_ASR.has(a)) return { ok: false, error: 'invalid_asr_backend', field: 'asrBackend' };
+    asrBackend = a;
+  }
+
+  let asrEndpoint = base.asrEndpoint;
+  if ('asrEndpoint' in input && input.asrEndpoint !== undefined) {
+    const checked = normalizeLoopbackEndpoint(input.asrEndpoint, base.asrEndpoint);
+    if (!checked.ok) return { ok: false, error: checked.error || 'bad_asr_endpoint', field: 'asrEndpoint' };
+    asrEndpoint = checked.value;
+  }
+
+  let ttsBackend = base.ttsBackend;
+  if ('ttsBackend' in input && input.ttsBackend !== undefined) {
+    const t = String(input.ttsBackend).trim() as LiveHudTtsBackend;
+    if (!VALID_TTS.has(t)) return { ok: false, error: 'invalid_tts_backend', field: 'ttsBackend' };
+    ttsBackend = t;
+  }
+
+  let ttsEndpoint = base.ttsEndpoint;
+  if ('ttsEndpoint' in input && input.ttsEndpoint !== undefined) {
+    const checked = normalizeLoopbackEndpoint(input.ttsEndpoint, base.ttsEndpoint);
+    if (!checked.ok) return { ok: false, error: checked.error || 'bad_tts_endpoint', field: 'ttsEndpoint' };
+    ttsEndpoint = checked.value;
+  }
+
+  const companionLockNoInput =
+    typeof input.companionLockNoInput === 'boolean' ? input.companionLockNoInput : base.companionLockNoInput;
+  const showSpeakerLabel =
+    typeof input.showSpeakerLabel === 'boolean' ? input.showSpeakerLabel : base.showSpeakerLabel;
+  const autoSpeakReplies =
+    typeof input.autoSpeakReplies === 'boolean' ? input.autoSpeakReplies : base.autoSpeakReplies;
+
+  let bargeInMs = base.bargeInMs;
+  if ('bargeInMs' in input && input.bargeInMs !== undefined) {
+    const n = Number(input.bargeInMs);
+    if (!Number.isFinite(n)) return { ok: false, error: 'invalid_barge_in_ms', field: 'bargeInMs' };
+    bargeInMs = Math.max(200, Math.min(2000, Math.round(n)));
+  }
+
+  let opacity = base.opacity;
+  if ('opacity' in input && input.opacity !== undefined) {
+    const n = Number(input.opacity);
+    if (!Number.isFinite(n)) return { ok: false, error: 'invalid_opacity', field: 'opacity' };
+    opacity = Math.round(Math.max(0.45, Math.min(0.98, n)) * 100) / 100;
+  }
+
+  return {
+    ok: true,
+    config: {
+      mode,
+      asrBackend,
+      asrEndpoint,
+      ttsBackend,
+      ttsEndpoint,
+      companionLockNoInput,
+      bargeInMs,
+      opacity,
+      showSpeakerLabel,
+      autoSpeakReplies,
+    },
+  };
+}
+
+export type LiveHudEvent =
+  | { readonly type: 'subtitle'; readonly item: SubtitleItem }
+  | { readonly type: 'speech'; readonly generation: number; readonly chunks: readonly SpeechChunk[] }
+  | { readonly type: 'interrupt'; readonly generation: number; readonly reason: string; readonly cancelledCount: number; readonly ts: number }
+  | { readonly type: 'mode'; readonly mode: LiveHudMode; readonly ts: number }
+  | { readonly type: 'reticle'; readonly reticle: ReticleAction | null; readonly ts: number }
+  | { readonly type: 'config'; readonly config: LiveHudConfig; readonly ts: number };
+
+export function createLiveHudBus(
+  initialConfig: Partial<LiveHudConfig> = {},
+  now: () => number = () => Date.now(),
+  maxSubtitles = 60,
+) {
+  const initSanitized = sanitizeLiveHudConfig(initialConfig as Record<string, unknown>, DEFAULT_LIVE_HUD_CONFIG);
+  let config: LiveHudConfig = initSanitized.ok ? initSanitized.config : { ...DEFAULT_LIVE_HUD_CONFIG };
+  const speechQueue = createInterruptibleSpeechQueue(now);
+  const subtitles: SubtitleItem[] = [];
+  const listeners = new Set<(ev: LiveHudEvent) => void>();
+  let activeReticle: ReticleAction | null = null;
+  let seq = 0;
+
+  function emit(ev: LiveHudEvent): void {
+    for (const fn of listeners) {
+      try {
+        fn(ev);
+      } catch {
+        /* isolate faulty SSE listener */
+      }
+    }
+  }
+
+  function pushSubtitle(input: {
+    role: 'user' | 'assistant' | 'system';
+    speaker?: string;
+    text: string;
+    meta?: Record<string, unknown>;
+  }): SubtitleItem | null {
+    const text = String(input.text ?? '').replace(/\s+/g, ' ').trim();
+    if (!text) return null;
+    const defaultSpeaker =
+      input.role === 'user' ? '你' : input.role === 'assistant' ? '伙伴' : '系统';
+    const item: SubtitleItem = {
+      id: `sub-${++seq}`,
+      role: input.role,
+      speaker: String(input.speaker ?? '').trim() || defaultSpeaker,
+      text: text.slice(0, 600),
+      generation: speechQueue.getGeneration(),
+      ts: now(),
+      ...(input.meta ? { meta: input.meta } : {}),
+    };
+    subtitles.push(item);
+    while (subtitles.length > maxSubtitles) subtitles.shift();
+    emit({ type: 'subtitle', item });
+    return item;
+  }
+
+  function updateConfig(patch: Record<string, unknown>) {
+    const res = sanitizeLiveHudConfig(patch, config);
+    if (!res.ok) return res;
+    config = res.config;
+    if (config.mode === 'companion' && config.companionLockNoInput && activeReticle) {
+      activeReticle = null;
+      emit({ type: 'reticle', reticle: null, ts: now() });
+    }
+    emit({ type: 'config', config, ts: now() });
+    return { ok: true as const, config };
+  }
+
+  function setMode(modeRaw: unknown) {
+    const m = String(modeRaw ?? '').trim() as LiveHudMode;
+    if (!VALID_MODES.has(m)) {
+      return { ok: false as const, error: 'invalid_mode' };
+    }
+    config = { ...config, mode: m };
+    if (m !== 'control' && activeReticle) {
+      activeReticle = null;
+      emit({ type: 'reticle', reticle: null, ts: now() });
+    }
+    emit({ type: 'mode', mode: m, ts: now() });
+    return { ok: true as const, mode: m, config };
+  }
+
+  function setReticle(raw: {
+    kind?: unknown;
+    x?: unknown;
+    y?: unknown;
+    toX?: unknown;
+    toY?: unknown;
+    label?: unknown;
+  }) {
+    if (config.mode === 'companion' && config.companionLockNoInput) {
+      return { ok: false as const, blocked: true as const, reason: 'companion_input_locked' };
+    }
+    if (config.mode !== 'control') {
+      return { ok: false as const, blocked: true as const, reason: 'control_mode_required' };
+    }
+    const kind = String(raw.kind ?? 'click').trim() as ReticleKind;
+    if (!VALID_RETICLE.has(kind)) {
+      return { ok: false as const, blocked: false as const, reason: 'invalid_reticle_kind' };
+    }
+    const clamp01 = (v: unknown) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return 0.5;
+      return Math.round(Math.max(0, Math.min(1, n)) * 1000) / 1000;
+    };
+    const action: ReticleAction = {
+      id: `ret-${++seq}`,
+      kind,
+      x: clamp01(raw.x),
+      y: clamp01(raw.y),
+      ...(kind === 'arc_drag' ? { toX: clamp01(raw.toX), toY: clamp01(raw.toY) } : {}),
+      label: String(raw.label ?? kind).trim().slice(0, 60) || kind,
+      ts: now(),
+    };
+    activeReticle = action;
+    emit({ type: 'reticle', reticle: action, ts: now() });
+    return { ok: true as const, reticle: action };
+  }
+
+  function enqueueAssistantSpeech(
+    text: string,
+    opts?: { speaker?: string; firstChunkMaxChars?: number; chunkMaxChars?: number },
+  ): { subtitle: SubtitleItem | null; chunks: SpeechChunk[]; generation: number } {
+    const subtitle = pushSubtitle({ role: 'assistant', speaker: opts?.speaker, text });
+    const chunks = speechQueue.enqueueText(text, {
+      firstChunkMaxChars: opts?.firstChunkMaxChars ?? 24,
+      chunkMaxChars: opts?.chunkMaxChars ?? 64,
+    });
+    const generation = speechQueue.getGeneration();
+    if (chunks.length > 0) {
+      emit({ type: 'speech', generation, chunks });
+    }
+    return { subtitle, chunks, generation };
+  }
+
+  function evaluatePartialSpeech(partialText: string, silenceMs: number): EarlyTurnDecision {
+    return evaluateEarlyTurnDecision({
+      partialText,
+      silenceMs,
+      hasVisualTarget: activeReticle !== null,
+      hasActiveAction: speechQueue.size() > 0 || activeReticle !== null,
+    });
+  }
+
+  function interrupt(reason = 'user_barge_in') {
+    const { generation, cancelled } = speechQueue.interrupt();
+    const hadReticle = activeReticle !== null;
+    activeReticle = null;
+    const ts = now();
+    if (hadReticle) emit({ type: 'reticle', reticle: null, ts });
+    emit({
+      type: 'interrupt',
+      generation,
+      reason: String(reason || 'user_barge_in').slice(0, 64),
+      cancelledCount: cancelled.length,
+      ts,
+    });
+    return { ok: true as const, generation, cancelledCount: cancelled.length, ts };
+  }
+
+  function subscribe(fn: (ev: LiveHudEvent) => void): () => void {
+    listeners.add(fn);
+    return () => {
+      listeners.delete(fn);
+    };
+  }
+
+  function getSnapshot() {
+    return {
+      config,
+      generation: speechQueue.getGeneration(),
+      pendingSpeechChunks: speechQueue.size(),
+      activeReticle,
+      subtitles: subtitles.slice(-maxSubtitles),
+      subscribers: listeners.size,
+      ecosystem: UPSTREAM_ECOSYSTEM,
+    };
+  }
+
+  return {
+    getConfig: () => config,
+    getSnapshot,
+    updateConfig,
+    setMode,
+    setReticle,
+    pushSubtitle,
+    enqueueAssistantSpeech,
+    evaluatePartialSpeech,
+    interrupt,
+    subscribe,
+    nextSpeechChunk: () => speechQueue.next(),
+  };
+}

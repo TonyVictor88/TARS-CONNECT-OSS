@@ -750,9 +750,125 @@ export default {
     st.headerBar = createTtsHeaderBar(ui, ctx, () => { void probeHealth(ctx, st, true); });
     root.appendChild(st.headerBar.el);
 
+    /* --- 轻量化多后端引擎热切块（ZipVoice 0GB CPU / Genie-TTS / Qwen3-TTS / Breeze） --- */
+    const engineBlock = makeBlock(ui, '推理引擎（轻量热切换）', { sub: '复用同一套 refs.json 音色档案 · 落盘 user-data/tts-engine.json' });
+    const engRow = ui.el('div');
+    engRow.style.display = 'flex';
+    engRow.style.flexWrap = 'wrap';
+    engRow.style.gap = '8px';
+    engRow.style.alignItems = 'flex-end';
+
+    const engSelect = skin(ui.el('select'), { height: '30px' });
+    engSelect.style.minWidth = '230px';
+    const engUrlInput = skin(ui.el('input'), { height: '30px' });
+    engUrlInput.type = 'text';
+    engUrlInput.placeholder = 'http://127.0.0.1:9886';
+    engUrlInput.style.width = '100%';
+    engUrlInput.style.boxSizing = 'border-box';
+
+    const engSpecLine = ui.el('div', null, '正在加载多后端引擎目录…');
+    engSpecLine.style.fontSize = '11.5px';
+    engSpecLine.style.fontFamily = MONO;
+    engSpecLine.style.color = DIM;
+    engSpecLine.style.marginTop = '6px';
+    engSpecLine.style.lineHeight = '1.45';
+
+    const engLink = ui.el('a', 'tars-link', '');
+    engLink.target = '_blank';
+    engLink.rel = 'noopener noreferrer';
+    engLink.style.fontSize = '11.5px';
+    engLink.style.fontFamily = MONO;
+    engLink.style.display = 'none';
+
+    const engStatusLine = ui.el('div', null, '');
+    engStatusLine.style.fontSize = '11.5px';
+    engStatusLine.style.fontFamily = MONO;
+    engStatusLine.style.color = LED;
+
+    let engineCatalog = [];
+
+    function renderEngineSpec(selectedId) {
+      const spec = engineCatalog.find((item) => item.id === selectedId);
+      if (!spec) return;
+      engSpecLine.textContent = `${spec.vramHint} · ${spec.latencyHint} — ${spec.summary}`;
+      if (spec.repo && /^https:\/\//.test(spec.repo)) {
+        engLink.href = spec.repo;
+        engLink.textContent = `上游项目（${spec.license}）→`;
+        engLink.style.display = '';
+      } else {
+        engLink.style.display = 'none';
+      }
+    }
+
+    engSelect.addEventListener('change', () => {
+      const spec = engineCatalog.find((item) => item.id === engSelect.value);
+      if (spec && spec.defaultEndpoint) engUrlInput.value = spec.defaultEndpoint;
+      renderEngineSpec(engSelect.value);
+    });
+
+    const engSaveBtn = pseudoButton(ui, '切换并保存引擎', 'opt-btn is-primary', () => {
+      engStatusLine.textContent = '正在热切换推理引擎…';
+      void postWithWriteGate(ctx, {
+        pluginId: PLUGIN_ID,
+        family: 'tts',
+        action: 'engine',
+        url: '/api/tts/engine',
+        body: { provider: engSelect.value, endpoint: engUrlInput.value.trim() },
+        buttonEl: engSaveBtn,
+        lockKey: 'tts:engine-switch',
+        timeoutMs: 10_000,
+      }).then((res) => {
+        if (!res.ok) {
+          engStatusLine.textContent = '切换失败：' + humanize(res.error || 'unknown_error');
+          return;
+        }
+        const h = res.data && res.data.health;
+        engStatusLine.textContent = h && h.ready
+          ? `已切换至 ${engSelect.value}（在线 · ${h.detail || 'ok'}）`
+          : `已切换并保存 ${engSelect.value}（当前端点未启动：${(h && h.detail) || 'offline'}）`;
+        void probeHealth(ctx, st, true);
+      });
+    });
+
+    const engUrlField = field(ui, '本机回环端点', engUrlInput);
+    engUrlField.style.flex = '1 1 220px';
+    engUrlField.style.minWidth = '210px';
+    engRow.append(
+      field(ui, '推理引擎', engSelect),
+      engUrlField,
+      engSaveBtn,
+    );
+    const engMetaRow = ui.el('div');
+    engMetaRow.style.display = 'flex';
+    engMetaRow.style.alignItems = 'center';
+    engMetaRow.style.justifyContent = 'space-between';
+    engMetaRow.style.gap = '10px';
+    engMetaRow.style.flexWrap = 'wrap';
+    engMetaRow.append(engLink, engStatusLine);
+    engineBlock.body.append(engRow, engSpecLine, engMetaRow);
+    root.appendChild(engineBlock.block);
+
+    void ctx.api.get('/api/tts/engines').then((res) => {
+      if (!res || res.ok === false || !Array.isArray(res.catalog)) return;
+      engineCatalog = res.catalog;
+      while (engSelect.firstChild) engSelect.removeChild(engSelect.firstChild);
+      for (const spec of engineCatalog) {
+        const opt = ui.el('option', null, `${spec.name}`);
+        opt.value = spec.id;
+        engSelect.appendChild(opt);
+      }
+      if (res.active && res.active.provider) {
+        engSelect.value = res.active.provider;
+        engUrlInput.value = res.active.endpoint || '';
+        renderEngineSpec(res.active.provider);
+      }
+    }).catch((err) => {
+      engSpecLine.textContent = '引擎目录暂不可用：' + String((err && err.message) || 'offline');
+    });
+
     /* --- ① 合成面板 ------------------------------------------------ */
 
-    const synthBlock = makeBlock(ui, '语音合成', { sub: 'Breeze TTS 2 · LoRA r4-500' });
+    const synthBlock = makeBlock(ui, '语音合成', { sub: '多后端复用 refs.json 音色档案' });
 
     st.textInput = ui.el('textarea');
     st.textInput.rows = 5;
