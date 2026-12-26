@@ -291,7 +291,10 @@ $shimmerRing = New-Object System.Windows.Shapes.Ellipse
 $shimmerRing.Width = 36
 $shimmerRing.Height = 36
 $shimmerRing.StrokeThickness = 2
-$shimmerRing.StrokeDashArray = New-Object System.Windows.Media.DoubleCollection(@(3, 3))
+$dashShimmer = New-Object System.Windows.Media.DoubleCollection
+[void]$dashShimmer.Add(3.0)
+[void]$dashShimmer.Add(3.0)
+$shimmerRing.StrokeDashArray = $dashShimmer
 $shimmerRing.Opacity = 0
 $shimmerRing.IsHitTestVisible = $false
 [void]$cursorCanvas.Children.Add($shimmerRing)
@@ -964,7 +967,10 @@ $uiTimer.Add_Tick({
           $line.Y2 = [double]$ret.toY * $retWin.Height
           $line.Stroke = $brushCyan
           $line.StrokeThickness = 2
-          $line.StrokeDashArray = New-Object System.Windows.Media.DoubleCollection(@(4, 3))
+          $dashDrag = New-Object System.Windows.Media.DoubleCollection
+          [void]$dashDrag.Add(4.0)
+          [void]$dashDrag.Add(3.0)
+          $line.StrokeDashArray = $dashDrag
           [void]$retCanvas.Children.Add($line)
         }
       }
