@@ -3386,7 +3386,8 @@ function buildLiveHudDock(ui, ctx, state) {
     void saveHudPatch({ autoSpeakReplies: !cur });
   });
   voiceToggleBtn.setAttribute('data-tars-tip', '关闭后仅显示字幕、不调用 TTS 生成语音（更快且省显存）');
-  const popoutBtn = pseudoButton(ui, '浏览器小窗', 'see-obs-btn is-ghost', () => { togglePopout(); });
+  const popoutBtn = pseudoButton(ui, '浏览器小窗（兜底）', 'see-obs-btn is-ghost', () => { togglePopout(); });
+  popoutBtn.setAttribute('data-tars-tip', '仅在非 Windows 或桌面浮窗无法启动时作为网页简化兜底窗使用');
 
   const voiceSelect = ui.el('select');
   voiceSelect.style.cssText = 'padding:3px 6px;border:1px solid var(--line-strong);background:var(--bg);color:var(--fg);font-family:var(--font-mono);font-size:11.5px;';
@@ -3426,6 +3427,11 @@ function buildLiveHudDock(ui, ctx, state) {
       modeBadge.setAttribute('data-tars-tip', c.mode === 'control' ? '鼠标操控模式：可看全屏并移动鼠标左键点击/双击（游戏视角锁在下方陪玩面板）' : '伴随只读模式：可看全屏、对话与画圈/箭头指引，不动鼠标');
       lockBtn.textContent = c.clickThrough ? '穿透：开' : '穿透：关';
       lockBtn.className = c.clickThrough ? 'see-obs-btn is-warn' : 'see-obs-btn is-ghost';
+      const isControl = c.mode === 'control';
+      companionModeBtn.className = isControl ? 'see-obs-btn is-ghost' : 'see-obs-btn is-primary';
+      controlModeBtn.className = isControl ? 'see-obs-btn is-warn' : 'see-obs-btn is-ghost';
+      companionModeBtn.setAttribute('aria-pressed', isControl ? 'false' : 'true');
+      controlModeBtn.setAttribute('aria-pressed', isControl ? 'true' : 'false');
       const speakOn = c.autoSpeakReplies !== false;
       voiceToggleBtn.textContent = speakOn ? '语音：开' : '仅字幕';
       voiceToggleBtn.className = speakOn ? 'see-obs-btn is-ghost' : 'see-obs-btn is-warn';
@@ -3460,7 +3466,9 @@ function buildLiveHudDock(ui, ctx, state) {
     ttsBadge.setAttribute('data-tars-tip', `语音合成：${effTag}`);
 
     const popOpen = Boolean(hudState.miniHud && hudState.miniHud.win && !hudState.miniHud.win.closed);
-    popoutBtn.textContent = popOpen ? '关闭小窗' : '浏览器小窗';
+    const hidePopout = ov.platformSupported === true && ov.scriptExists !== false && !popOpen;
+    popoutBtn.style.display = hidePopout ? 'none' : '';
+    popoutBtn.textContent = popOpen ? '关闭小窗' : '浏览器小窗（兜底）';
   };
 
   async function saveHudPatch(patch) {
