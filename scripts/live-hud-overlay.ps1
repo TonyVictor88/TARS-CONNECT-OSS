@@ -141,7 +141,7 @@ $orbXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="TARS ORB"
-        Width="260"
+        Width="300"
         Height="50"
         WindowStyle="None"
         WindowStartupLocation="Manual"
@@ -191,9 +191,8 @@ $captionXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="TARS CAPTION"
-        MaxWidth="480"
-        MinWidth="160"
-        SizeToContent="WidthAndHeight"
+        Width="440"
+        SizeToContent="Height"
         WindowStyle="None"
         WindowStartupLocation="Manual"
         AllowsTransparency="True"
@@ -207,10 +206,10 @@ $captionXaml = @"
           BorderBrush="#5558c4dc"
           BorderThickness="1"
           Background="#EC0B1118"
-          Padding="9,5,9,5"
+          Padding="10,7,10,7"
           Margin="2"
           IsHitTestVisible="False">
-    <StackPanel x:Name="SubBox" MaxWidth="448" IsHitTestVisible="False"/>
+    <StackPanel x:Name="SubBox" IsHitTestVisible="False"/>
   </Border>
 </Window>
 "@
@@ -947,6 +946,7 @@ $uiTimer.Add_Tick({
         [void]$tb.Inlines.Add($rTxt)
         [void]$subBox.Children.Add($tb)
       }
+      $captionWin.UpdateLayout()
     }
   }
 
@@ -957,6 +957,7 @@ $uiTimer.Add_Tick({
   $wantCapVis = if ($showCap) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
   if ($captionWin.Visibility -ne $wantCapVis) {
     $captionWin.Visibility = $wantCapVis
+    if ($showCap) { $captionWin.UpdateLayout() }
   }
 
   # Render Reticle / Annotations on full 3-monitor overlay
@@ -1082,8 +1083,8 @@ $uiTimer.Add_Tick({
 
   # Dynamic Subtitle Bubble Tracking (DEFAULT: follows the draggable Orb!)
   if ($capCurOpacity -gt 0.01) {
-    $cw = if ($captionWin.ActualWidth -gt 0) { $captionWin.ActualWidth } else { 320.0 }
-    $ch = if ($captionWin.ActualHeight -gt 0) { $captionWin.ActualHeight } else { 56.0 }
+    $cw = 440.0
+    $ch = if ($captionWin.ActualHeight -gt 24) { $captionWin.ActualHeight } else { 72.0 }
     $vsL = [System.Windows.SystemParameters]::VirtualScreenLeft
     $vsT = [System.Windows.SystemParameters]::VirtualScreenTop
     $vsR = $vsL + [System.Windows.SystemParameters]::VirtualScreenWidth
