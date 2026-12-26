@@ -1,19 +1,23 @@
 # SPDX-License-Identifier: MIT
 # Safe, bounded Windows desktop helper for TARS-CONNECT Live HUD.
 # Supports:
-#   -Mode capture : captures virtual/primary screen scaled to JPEG (<=960px wide) as base64 JSON
-#   -Mode click   : left click at normalized (0..1) virtual screen coordinates (caller gates control mode)
-#   -Mode dclick  : left double-click at normalized (0..1) coordinates
+#   -Mode capture : captures active/full monitor scaled to JPEG as base64 JSON
+#   -Mode click   : left click at normalized (0..1) virtual screen coordinates (restores real cursor)
+#   -Mode dclick  : left double-click at normalized (0..1) coordinates (restores real cursor)
+#   -Mode key     : safe allow-listed hotkey/media key press (space/enter/esc/left/right/up/down/pageup/pagedown/m/f/k)
+#   -Mode scroll  : vertical mouse wheel scroll (-360 down / +360 up)
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('capture', 'click', 'dclick')]
+  [ValidateSet('capture', 'click', 'dclick', 'key', 'scroll')]
   [string]$Mode,
   [double]$X = 0.5,
   [double]$Y = 0.5,
   [int]$MaxWidth = 1024,
   [int]$Quality = 72,
   [ValidateSet('active', 'full')]
-  [string]$Scope = 'active'
+  [string]$Scope = 'active',
+  [string]$Key = '',
+  [int]$ScrollDelta = -360
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -30,9 +34,12 @@ public static class TarsActWin {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
   public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
   public const uint MOUSEEVENTF_LEFTUP = 0x0004;
+  public const uint MOUSEEVENTF_WHEEL = 0x0800;
+  public const uint KEYEVENTF_KEYUP = 0x0002;
 }
 "@
 
@@ -83,6 +90,33 @@ public static class TarsActWin {
       vs = @{ left = $vs.Left; top = $vs.Top; width = $vs.Width; height = $vs.Height }
       imageBase64 = $b64
     } | ConvertTo-Json -Compress)
+    exit 0
+  }
+
+  if ($Mode -eq 'key') {
+    $vkMap = @{
+      space = 0x20; enter = 0x0D; esc = 0x1B
+      left = 0x25; up = 0x26; right = 0x27; down = 0x28
+      pageup = 0x21; pagedown = 0x22
+      m = 0x4D; f = 0x46; k = 0x4B
+    }
+    $kn = $Key.Trim().ToLower()
+    if (-not $vkMap.ContainsKey($kn)) {
+      Write-Output (@{ ok = $false; error = "key_not_allowed: $kn" } | ConvertTo-Json -Compress)
+      exit 1
+    }
+    $vk = [byte]$vkMap[$kn]
+    [TarsActWin]::keybd_event($vk, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 25
+    [TarsActWin]::keybd_event($vk, 0, [TarsActWin]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+    Write-Output (@{ ok = $true; mode = 'key'; key = $kn } | ConvertTo-Json -Compress)
+    exit 0
+  }
+
+  if ($Mode -eq 'scroll') {
+    $d = [Math]::Max(-1200, [Math]::Min(1200, $ScrollDelta))
+    [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_WHEEL, 0, 0, $d, [UIntPtr]::Zero)
+    Write-Output (@{ ok = $true; mode = 'scroll'; delta = $d } | ConvertTo-Json -Compress)
     exit 0
   }
 

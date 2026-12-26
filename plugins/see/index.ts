@@ -42,7 +42,12 @@ import {
   stopLiveHudOverlay,
 } from '../../server/data/local/live-hud-ops.ts';
 import { getForegroundUiaTree } from '../../server/data/local/uia-ops.ts';
-import { captureScreenJpeg, performDesktopClick } from '../../server/data/local/desktop-act-ops.ts';
+import {
+  captureScreenJpeg,
+  performDesktopClick,
+  performDesktopKey,
+  performDesktopScroll,
+} from '../../server/data/local/desktop-act-ops.ts';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
@@ -1794,19 +1799,35 @@ export default {
             }
           }
 
-          // P0: Ultra-fast local loopback OpenAI-compatible lane (vision -> :8085 first, text -> :8080 first)
-          const fastCandidates: Array<{ base: string; model: string }> = [];
+          // 1+2 Routing: ALWAYS prefer the resident 35B multimodal brain (:8080 qwen4-35b-a3b, vision=true, ~374ms)
+          // for intent understanding, context continuity, and visual grounding.
+          // Enable light reasoning on complex/multi-step/correction turns; keep :8085 gemma-4-e4b strictly as fallback.
+          const needsThinking = /(然后|接着|先.*再|帮我找|搜索|总结|为什么|偏了|不对|歪了|错了|重试|没点|没反应|计划|步骤)/.test(text);
+          const fastCandidates: Array<{ base: string; model: string; enableThinking: boolean; maxTokens: number }> = [];
+          const primaryBase = (cfg.fastBrainEndpoint || 'http://127.0.0.1:8080/v1').replace(/\/+$/, '');
           if (screenImageB64) {
-            fastCandidates.push({ base: 'http://127.0.0.1:8085/v1', model: 'gemma-4-e4b-q4_k_m' });
-          }
-          if (cfg.fastBrainEndpoint) {
             fastCandidates.push({
-              base: cfg.fastBrainEndpoint.replace(/\/+$/, ''),
-              model: cfg.fastBrainModel || 'LMC CHAT NO-THINK',
+              base: primaryBase,
+              model: 'qwen4-35b-a3b-sc117-iq3s-c1',
+              enableThinking: needsThinking,
+              maxTokens: needsThinking ? 420 : 200,
+            });
+          } else {
+            fastCandidates.push({
+              base: primaryBase,
+              model: needsThinking ? 'LMC CHAT FAST' : (cfg.fastBrainModel || 'LMC CHAT NO-THINK'),
+              enableThinking: needsThinking,
+              maxTokens: needsThinking ? 420 : 180,
             });
           }
+          // Fallback only if :8080 is unreachable
           if (!fastCandidates.some((c) => c.base.includes(':8085'))) {
-            fastCandidates.push({ base: 'http://127.0.0.1:8085/v1', model: 'gemma-4-e4b-q4_k_m' });
+            fastCandidates.push({
+              base: 'http://127.0.0.1:8085/v1',
+              model: 'gemma-4-e4b-q4_k_m',
+              enableThinking: false,
+              maxTokens: 180,
+            });
           }
           const recentSubs = hudBus.getSnapshot().subtitles
             .filter((s) => s.id !== userSubtitle?.id && (s.role === 'user' || s.role === 'assistant'))
@@ -1826,7 +1847,7 @@ export default {
               ? '你已收到用户当前前台所在屏幕的高清无黑边截图，请严格按此截图上的相对比例（左上角 0,0 到右下角 1,1）输出目标位置，绝不要说看不到屏幕或让用户截图。'
               : '',
             cfg.mode === 'control'
-              ? '若用户要点击、播放、暂停或操作某个按钮/位置，必须在句尾附加 [[ACTION:{"kind":"click","x":0.42,"y":0.68,"label":"播放"}]]（x/y 为 0-1 相对屏幕坐标，也可改用 dclick/box/circle/arrow）。不要只说“我帮你点”却漏掉标签。'
+              ? '控制动作优先级：媒体播放/暂停/静音/快进/翻页优先用快捷键（例如 [[ACTION:{"kind":"key","key":"space","label":"播放/暂停"}]] 或 left/right/m/f/k/pageup/pagedown/enter/esc）；滚动用 [[ACTION:{"kind":"scroll","delta":-480,"label":"向下滚动"}]]；需要点击具体按钮时用 [[ACTION:{"kind":"click","x":0.42,"y":0.68,"label":"按钮名"}]]（x/y 为 0-1 当前屏比例）。不要只说“我帮你点/帮你播”却漏掉标签。'
               : '若要指向或圈出某个按钮/位置，可在句尾附加 [[ACTION:{"kind":"circle","x":0.42,"y":0.68,"label":"按钮名"}]]（x/y 为 0-1 相对屏幕坐标，也可改用 box/arrow/highlight）。',
             '不要在中英文或数字之间加多余空格（写“B站视频”，不要写“ B 站视频”）。',
             recentActionHint,
@@ -1851,7 +1872,8 @@ export default {
           for (const cand of fastCandidates) {
             if (replyText || hudBus.getSnapshot().generation !== genBefore) break;
             const ctl = new AbortController();
-            const timer = setTimeout(() => ctl.abort(), screenImageB64 ? 12_000 : 7000);
+            const timer = setTimeout(() => ctl.abort(), screenImageB64 ? 15_000 : 10_000);
+            const t0 = Date.now();
             try {
               const r = await fetch(`${cand.base}/chat/completions`, {
                 method: 'POST',
@@ -1859,9 +1881,9 @@ export default {
                 body: JSON.stringify({
                   model: cand.model,
                   messages: fastMessages,
-                  max_tokens: 180,
-                  temperature: 0.65,
-                  chat_template_kwargs: { enable_thinking: false },
+                  max_tokens: cand.maxTokens,
+                  temperature: 0.6,
+                  chat_template_kwargs: { enable_thinking: cand.enableThinking },
                 }),
                 signal: ctl.signal,
               });
@@ -1869,10 +1891,13 @@ export default {
                 const j = (await r.json().catch(() => ({}))) as {
                   choices?: Array<{ message?: { content?: string } }>;
                 };
-                const content = String(j?.choices?.[0]?.message?.content || '').trim();
-                if (content) {
-                  replyText = content;
+                const rawContent = String(j?.choices?.[0]?.message?.content || '')
+                  .replace(/<think>[\s\S]*?<\/think>/gi, '')
+                  .trim();
+                if (rawContent) {
+                  replyText = rawContent;
                   brainLane = 'local-fast';
+                  console.log(`[see:brain] model=${cand.model} vision=${Boolean(screenImageB64)} think=${cand.enableThinking} ms=${Date.now() - t0}`);
                   break;
                 }
               }
@@ -1890,32 +1915,49 @@ export default {
             if (actMatch) {
               replyText = replyText.replace(actMatch[0], '').trim();
               try {
-                const act = JSON.parse(actMatch[1]) as { kind?: string; x?: number; y?: number; toX?: number; toY?: number; w?: number; h?: number; label?: string };
+                const act = JSON.parse(actMatch[1]) as {
+                  kind?: string; x?: number; y?: number; toX?: number; toY?: number;
+                  w?: number; h?: number; key?: string; delta?: number; label?: string;
+                };
                 const kind = String(act.kind || '').trim();
-                const rawX = Number(act.x);
-                const rawY = Number(act.y);
-                if (Number.isFinite(rawX) && Number.isFinite(rawY)) {
-                  const nx = Math.max(0, Math.min(1, rawX));
-                  const ny = Math.max(0, Math.min(1, rawY));
-                  // Map normalized coords on the captured active monitor back to full multi-monitor VirtualScreen
-                  const ax = capRect && capVs ? (capRect.left + nx * capRect.width - capVs.left) / capVs.width : nx;
-                  const ay = capRect && capVs ? (capRect.top + ny * capRect.height - capVs.top) / capVs.height : ny;
-                  if (kind === 'click' || kind === 'dclick') {
-                    if (cfg.mode === 'control') {
-                      hudBus.setReticle({ kind: kind === 'dclick' ? 'double_click' : 'click', x: ax, y: ay, label: act.label || kind });
-                      const dr = await performDesktopClick(kind, ax, ay);
-                      executedAction = { kind, localX: nx, localY: ny, x: ax, y: ay, ok: dr.ok };
-                      lastExecutedAction = { kind, label: act.label || kind, localX: nx, localY: ny, ok: Boolean(dr.ok), ts: Date.now() };
-                      console.log(`[see:action] ${kind} local=(${nx.toFixed(3)},${ny.toFixed(3)}) vs=(${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''} ok=${dr.ok}`);
-                    } else {
-                      hudBus.setReticle({ kind: 'circle', x: ax, y: ay, w: 0.08, label: act.label || '目标' });
-                      executedAction = { kind: 'circle_fallback', x: ax, y: ay, ok: true, reason: 'companion_mode' };
-                      console.log(`[see:action] circle_fallback (${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''}`);
+                if (kind === 'key' && cfg.mode === 'control') {
+                  const key = String(act.key || '').trim().toLowerCase();
+                  const dr = await performDesktopKey(key);
+                  executedAction = { kind: 'key', key, ok: dr.ok };
+                  lastExecutedAction = { kind: `key:${key}`, label: act.label || key, localX: 0.5, localY: 0.5, ok: Boolean(dr.ok), ts: Date.now() };
+                  console.log(`[see:action] key=${key} label=${act.label || ''} ok=${dr.ok}`);
+                } else if (kind === 'scroll' && cfg.mode === 'control') {
+                  const delta = Number(act.delta ?? -480);
+                  const dr = await performDesktopScroll(delta);
+                  executedAction = { kind: 'scroll', delta, ok: dr.ok };
+                  lastExecutedAction = { kind: 'scroll', label: act.label || String(delta), localX: 0.5, localY: 0.5, ok: Boolean(dr.ok), ts: Date.now() };
+                  console.log(`[see:action] scroll=${delta} label=${act.label || ''} ok=${dr.ok}`);
+                } else {
+                  const rawX = Number(act.x);
+                  const rawY = Number(act.y);
+                  if (Number.isFinite(rawX) && Number.isFinite(rawY)) {
+                    const nx = Math.max(0, Math.min(1, rawX));
+                    const ny = Math.max(0, Math.min(1, rawY));
+                    // Map normalized coords on the captured active monitor back to full multi-monitor VirtualScreen
+                    const ax = capRect && capVs ? (capRect.left + nx * capRect.width - capVs.left) / capVs.width : nx;
+                    const ay = capRect && capVs ? (capRect.top + ny * capRect.height - capVs.top) / capVs.height : ny;
+                    if (kind === 'click' || kind === 'dclick') {
+                      if (cfg.mode === 'control') {
+                        hudBus.setReticle({ kind: kind === 'dclick' ? 'double_click' : 'click', x: ax, y: ay, label: act.label || kind });
+                        const dr = await performDesktopClick(kind, ax, ay);
+                        executedAction = { kind, localX: nx, localY: ny, x: ax, y: ay, ok: dr.ok };
+                        lastExecutedAction = { kind, label: act.label || kind, localX: nx, localY: ny, ok: Boolean(dr.ok), ts: Date.now() };
+                        console.log(`[see:action] ${kind} local=(${nx.toFixed(3)},${ny.toFixed(3)}) vs=(${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''} ok=${dr.ok}`);
+                      } else {
+                        hudBus.setReticle({ kind: 'circle', x: ax, y: ay, w: 0.08, label: act.label || '目标' });
+                        executedAction = { kind: 'circle_fallback', x: ax, y: ay, ok: true, reason: 'companion_mode' };
+                        console.log(`[see:action] circle_fallback (${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''}`);
+                      }
+                    } else if (kind === 'box' || kind === 'circle' || kind === 'arrow' || kind === 'highlight') {
+                      hudBus.setReticle({ kind, x: ax, y: ay, toX: act.toX, toY: act.toY, w: act.w, h: act.h, label: act.label || '' });
+                      executedAction = { kind, x: ax, y: ay, ok: true };
+                      console.log(`[see:action] ${kind} (${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''}`);
                     }
-                  } else if (kind === 'box' || kind === 'circle' || kind === 'arrow' || kind === 'highlight') {
-                    hudBus.setReticle({ kind, x: ax, y: ay, toX: act.toX, toY: act.toY, w: act.w, h: act.h, label: act.label || '' });
-                    executedAction = { kind, x: ax, y: ay, ok: true };
-                    console.log(`[see:action] ${kind} (${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''}`);
                   }
                 }
               } catch (err) {

@@ -100,3 +100,23 @@ export function performDesktopClick(
     4000,
   );
 }
+
+const ALLOWED_KEYS = new Set([
+  'space', 'enter', 'esc',
+  'left', 'up', 'right', 'down',
+  'pageup', 'pagedown',
+  'm', 'f', 'k',
+]);
+
+export function performDesktopKey(key: string): Promise<DesktopActionResult> {
+  const k = String(key || '').trim().toLowerCase();
+  if (!ALLOWED_KEYS.has(k)) {
+    return Promise.resolve({ ok: false, error: `key_not_allowed:${k}` });
+  }
+  return runScript<DesktopActionResult>(['-Mode', 'key', '-Key', k], 3000);
+}
+
+export function performDesktopScroll(delta: number): Promise<DesktopActionResult> {
+  const d = Math.max(-1200, Math.min(1200, Math.round(Number(delta) || -360)));
+  return runScript<DesktopActionResult>(['-Mode', 'scroll', '-ScrollDelta', String(d)], 3000);
+}
