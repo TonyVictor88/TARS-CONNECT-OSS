@@ -43,7 +43,7 @@ if (-not $createdNew) {
   exit 0
 }
 
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Net.Http
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Net.Http, System.Windows.Forms
 
 Add-Type -TypeDefinition @"
 using System;
@@ -78,6 +78,19 @@ public static class TarsHudWin32 {
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_SHOWWINDOW = 0x0040;
+    public const uint SWP_NOZORDER = 0x0004;
+
+    public static void SpanVirtualScreen(IntPtr hWnd, int x, int y, int w, int h) {
+        if (hWnd == IntPtr.Zero) return;
+        SetWindowPos(hWnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+    }
 
     public static void SetClickThrough(IntPtr hWnd, bool enabled) {
         if (hWnd == IntPtr.Zero) return;
@@ -217,6 +230,7 @@ $reticleXaml = @"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="TARS LIVE RETICLE"
         WindowStyle="None"
+        WindowStartupLocation="Manual"
         AllowsTransparency="True"
         Background="Transparent"
         Topmost="True"
@@ -302,9 +316,10 @@ $defaultHudTop = $work.Bottom - 160
 $hudWin.Left = $defaultHudLeft
 $hudWin.Top = $defaultHudTop
 
-# Virtual cursor runtime state (UI thread only)
-$vcCurX = $work.Width / 2.0
-$vcCurY = $work.Height - 180.0
+# Virtual cursor runtime state (UI thread only, spans full multi-monitor VirtualScreen)
+$vsWinForms = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$vcCurX = $work.Left - $retWin.Left + ($work.Width / 2.0)
+$vcCurY = $work.Top - $retWin.Top + ($work.Height - 180.0)
 $vcTargetX = $vcCurX
 $vcTargetY = $vcCurY
 $vcOpacity = 0.0
@@ -312,6 +327,7 @@ $vcActiveUntil = [DateTime]::MinValue
 $vcRippleStart = [DateTime]::MinValue
 $vcLastSeq = 0
 $vcIsControl = $false
+$retHwndRef = [IntPtr]::Zero
 
 $brushCyan = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#58c4dc')
 $brushOk = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#3fb950')
@@ -723,8 +739,10 @@ $hudWin.Add_SourceInitialized({
 })
 
 $retWin.Add_SourceInitialized({
-  $rh = (New-Object System.Windows.Interop.WindowInteropHelper($retWin)).Handle
-  [TarsHudWin32]::SetClickThrough($rh, $true)
+  $script:retHwndRef = (New-Object System.Windows.Interop.WindowInteropHelper($retWin)).Handle
+  [TarsHudWin32]::SetClickThrough($script:retHwndRef, $true)
+  $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  [TarsHudWin32]::SpanVirtualScreen($script:retHwndRef, $vs.Left, $vs.Top, $vs.Width, $vs.Height)
 })
 
 # Periodic UI refresh timer (runs on STA thread, lightweight 33ms for smooth cursor & follow damping)
@@ -927,7 +945,13 @@ $uiTimer.Add_Tick({
   }
 
   # Animate persistent AI virtual cursor & click ripple on CursorCanvas
-  $vcActive = $state.VirtualCursorEnabled -and ($nowUtc -lt $vcActiveUntil)
+  # In 'control' (鼠标操控) mode, keep her virtual cursor ALWAYS visible across all monitors
+  $vcAlwaysOn = ($state.Mode -eq 'control') -and [bool]$state.VirtualCursorEnabled
+  if ($vcAlwaysOn) {
+    $script:vcIsControl = $true
+    if ($cursorLabel.Text -eq '') { $cursorLabel.Text = 'AI 鼠标' }
+  }
+  $vcActive = [bool]$state.VirtualCursorEnabled -and ($vcAlwaysOn -or ($nowUtc -lt $vcActiveUntil))
   if ($vcActive -or $vcOpacity -gt 0.02) {
     $dx = $vcTargetX - $vcCurX
     $dy = $vcTargetY - $vcCurY
@@ -971,6 +995,10 @@ $uiTimer.Add_Tick({
     }
     if ($retWin.Visibility -ne [System.Windows.Visibility]::Visible) {
       $retWin.Visibility = [System.Windows.Visibility]::Visible
+      if ($script:retHwndRef -ne [IntPtr]::Zero) {
+        $vsNow = [System.Windows.Forms.SystemInformation]::VirtualScreen
+        [TarsHudWin32]::SpanVirtualScreen($script:retHwndRef, $vsNow.Left, $vsNow.Top, $vsNow.Width, $vsNow.Height)
+      }
     }
   } elseif ($retCanvas.Children.Count -eq 0 -and $retWin.Visibility -eq [System.Windows.Visibility]::Visible) {
     $retWin.Visibility = [System.Windows.Visibility]::Collapsed

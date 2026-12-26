@@ -66,29 +66,25 @@ public static class TarsActWin {
   $px = [int][Math]::Round($vs.Left + $nx * $vs.Width)
   $py = [int][Math]::Round($vs.Top + $ny * $vs.Height)
 
-  $cur = New-Object TarsActWin+POINT
-  if ([TarsActWin]::GetCursorPos([ref]$cur)) {
-    $steps = 8
-    for ($i = 1; $i -le $steps; $i++) {
-      $t = $i / [double]$steps
-      $ease = 1.0 - [Math]::Pow(1.0 - $t, 2)
-      $gx = [int][Math]::Round($cur.X + ($px - $cur.X) * $ease)
-      $gy = [int][Math]::Round($cur.Y + ($py - $cur.Y) * $ease)
-      [void][TarsActWin]::SetCursorPos($gx, $gy)
-      Start-Sleep -Milliseconds 16
-    }
-  } else {
-    [void][TarsActWin]::SetCursorPos($px, $py)
-  }
-  Start-Sleep -Milliseconds 35
+  $orig = New-Object TarsActWin+POINT
+  $hasOrig = [TarsActWin]::GetCursorPos([ref]$orig)
+
+  # Instant click at target + immediate restore so the user's own mouse is never stolen.
+  # Visual motion across monitors is rendered by the independent AI virtual cursor overlay.
+  [void][TarsActWin]::SetCursorPos($px, $py)
+  Start-Sleep -Milliseconds 12
   [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
-  Start-Sleep -Milliseconds 25
+  Start-Sleep -Milliseconds 18
   [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
   if ($Mode -eq 'dclick') {
-    Start-Sleep -Milliseconds 60
+    Start-Sleep -Milliseconds 45
     [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 25
+    Start-Sleep -Milliseconds 18
     [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+  }
+  if ($hasOrig) {
+    Start-Sleep -Milliseconds 12
+    [void][TarsActWin]::SetCursorPos($orig.X, $orig.Y)
   }
   Write-Output (@{ ok = $true; mode = $Mode; x = $nx; y = $ny; px = $px; py = $py } | ConvertTo-Json -Compress)
 } catch {
