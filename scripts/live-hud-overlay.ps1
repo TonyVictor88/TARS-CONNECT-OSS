@@ -322,7 +322,7 @@ $brushDim = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('
 
 $modeLabels = @{
   companion = '伴随只读'
-  control = '准星操控'
+  control = '鼠标操控'
   passive = '静默旁观'
 }
 

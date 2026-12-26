@@ -3221,7 +3221,7 @@ function stopHudStream(state) {
 }
 
 function buildLiveHudDock(ui, ctx, state) {
-  const HUD_MODE_LABEL = { companion: '伴随只读', control: '准星操控', passive: '静默旁观' };
+  const HUD_MODE_LABEL = { companion: '伴随只读', control: '鼠标操控', passive: '静默旁观' };
   /* 伴随浮窗与双工语音面板（精简入口 + 高级设置折叠 + 悬停提示） */
   const makeTip = (text) => {
     const t = ui.el('span', 'tars-tip-dot', '?');
@@ -3374,7 +3374,7 @@ function buildLiveHudDock(ui, ctx, state) {
     if (c) {
       modeBadge.textContent = HUD_MODE_LABEL[c.mode] || c.mode;
       modeBadge.style.color = c.mode === 'control' ? 'var(--warn)' : 'var(--led-hi)';
-      modeBadge.setAttribute('data-tars-tip', c.mode === 'control' ? '准星操控模式：允许在桌面层标注操作提示' : '伴随只读模式：仅字幕与语音陪伴，硬锁禁止点击穿透输入');
+      modeBadge.setAttribute('data-tars-tip', c.mode === 'control' ? '鼠标操控模式：可看全屏并移动鼠标左键点击/双击（游戏视角锁在下方陪玩面板）' : '伴随只读模式：可看全屏、对话与画圈/箭头指引，不动鼠标');
       lockBtn.textContent = c.clickThrough ? '穿透：开' : '穿透：关';
       lockBtn.className = c.clickThrough ? 'see-obs-btn is-warn' : 'see-obs-btn is-ghost';
       const speakOn = c.autoSpeakReplies !== false;
@@ -3678,7 +3678,8 @@ function buildLiveHudDock(ui, ctx, state) {
   const advRow = ui.el('div');
   advRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
   const companionModeBtn = pseudoButton(ui, '伴随只读', 'see-obs-btn is-ghost', () => { void doHudMode('companion'); });
-  const controlModeBtn = pseudoButton(ui, '准星操控', 'see-obs-btn is-ghost', () => { void doHudMode('control'); });
+  const controlModeBtn = pseudoButton(ui, '鼠标操控', 'see-obs-btn is-ghost', () => { void doHudMode('control'); });
+  controlModeBtn.setAttribute('data-tars-tip', '仅允许在对话时移动鼠标并左键点击/双击（与下方通用键鼠总闸独立；游戏视角操控请用陪玩面板）');
   const recapBtn = pseudoButton(ui, '沉淀复盘', 'see-obs-btn is-ghost', () => { void triggerManualRecap(); });
   recapBtn.setAttribute('data-tars-tip', '将本轮陪看/对话压缩写入私有存档与 QQ 私聊工作记忆');
   advRow.append(companionModeBtn, controlModeBtn, recapBtn, popoutBtn);

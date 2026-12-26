@@ -1803,8 +1803,8 @@ export default {
             .filter((s) => s.id !== userSubtitle?.id && (s.role === 'user' || s.role === 'assistant'))
             .slice(-6);
           const modeLabel = cfg.mode === 'control'
-            ? '准星操控（可看全屏并直接执行 click/dclick 或标注）'
-            : '伴随只读（可看全屏并画 box/circle/arrow 指引，不可直接点击；若用户要求代为点击，请先圈出目标并简短提示切到「准星操控」模式）';
+            ? '鼠标操控（可看全屏并直接移动鼠标执行 click/dclick 或标注）'
+            : '伴随只读（可看全屏并画 box/circle/arrow 指引，不可直接点击；若用户要求代为点击，请先圈出目标并简短提示切到「鼠标操控」模式）';
           const sysParts = [
             `你是陪伴在用户桌面旁的 AI 伙伴。当前模式：${modeLabel}。`,
             '你可以看到用户的整个桌面（不只是 TARS-CONNECT 控制台），绝不要说“只能在当前界面/控制台操作”。',
