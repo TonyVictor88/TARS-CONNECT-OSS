@@ -24,6 +24,8 @@ try {
 using System;
 using System.Runtime.InteropServices;
 public static class TarsActWin {
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
   public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
@@ -64,8 +66,21 @@ public static class TarsActWin {
   $px = [int][Math]::Round($vs.Left + $nx * $vs.Width)
   $py = [int][Math]::Round($vs.Top + $ny * $vs.Height)
 
-  [void][TarsActWin]::SetCursorPos($px, $py)
-  Start-Sleep -Milliseconds 40
+  $cur = New-Object TarsActWin+POINT
+  if ([TarsActWin]::GetCursorPos([ref]$cur)) {
+    $steps = 8
+    for ($i = 1; $i -le $steps; $i++) {
+      $t = $i / [double]$steps
+      $ease = 1.0 - [Math]::Pow(1.0 - $t, 2)
+      $gx = [int][Math]::Round($cur.X + ($px - $cur.X) * $ease)
+      $gy = [int][Math]::Round($cur.Y + ($py - $cur.Y) * $ease)
+      [void][TarsActWin]::SetCursorPos($gx, $gy)
+      Start-Sleep -Milliseconds 16
+    }
+  } else {
+    [void][TarsActWin]::SetCursorPos($px, $py)
+  }
+  Start-Sleep -Milliseconds 35
   [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 25
   [TarsActWin]::mouse_event([TarsActWin]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)

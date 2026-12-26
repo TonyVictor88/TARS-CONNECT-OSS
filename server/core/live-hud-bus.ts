@@ -797,8 +797,8 @@ export function createLiveHudBus(
   ): { subtitle: SubtitleItem | null; chunks: SpeechChunk[]; generation: number } {
     const subtitle = pushSubtitle({ role: 'assistant', speaker: opts?.speaker, text });
     const chunks = speechQueue.enqueueText(text, {
-      firstChunkMaxChars: opts?.firstChunkMaxChars ?? 10,
-      chunkMaxChars: opts?.chunkMaxChars ?? 36,
+      firstChunkMaxChars: opts?.firstChunkMaxChars ?? 22,
+      chunkMaxChars: opts?.chunkMaxChars ?? 56,
     });
     const generation = speechQueue.getGeneration();
     if (chunks.length > 0) {

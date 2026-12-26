@@ -1813,8 +1813,9 @@ export default {
               ? '你已直接收到用户此刻的屏幕截图和前台控件坐标，请直接根据画面回答，绝不要说看不到屏幕或让用户截图。'
               : '',
             cfg.mode === 'control'
-              ? '若用户要点击、播放、暂停或操作某个按钮/位置，请在句尾附加 [[ACTION:{"kind":"click","x":0.5,"y":0.5,"label":"按钮名"}]]（x/y 为 0-1 相对屏幕坐标，也可改用 dclick/box/circle/arrow）。'
-              : '若要指向或圈出某个按钮/位置，请在句尾附加 [[ACTION:{"kind":"circle","x":0.5,"y":0.5,"label":"按钮名"}]]（x/y 为 0-1 相对屏幕坐标，也可改用 box/arrow/highlight）。',
+              ? '若用户要点击、播放、暂停或操作某个按钮/位置，必须在句尾附加 [[ACTION:{"kind":"click","x":0.42,"y":0.68,"label":"播放"}]]（x/y 为 0-1 相对屏幕坐标，也可改用 dclick/box/circle/arrow）。不要只说“我帮你点”却漏掉标签。'
+              : '若要指向或圈出某个按钮/位置，可在句尾附加 [[ACTION:{"kind":"circle","x":0.42,"y":0.68,"label":"按钮名"}]]（x/y 为 0-1 相对屏幕坐标，也可改用 box/arrow/highlight）。',
+            '不要在中英文或数字之间加多余空格（写“B站视频”，不要写“ B 站视频”）。',
           ].filter(Boolean);
           if (screenContext) {
             sysParts.push(screenContext);
@@ -1844,7 +1845,7 @@ export default {
                 body: JSON.stringify({
                   model: cand.model,
                   messages: fastMessages,
-                  max_tokens: 96,
+                  max_tokens: 180,
                   temperature: 0.65,
                   chat_template_kwargs: { enable_thinking: false },
                 }),
@@ -1871,7 +1872,7 @@ export default {
           // Parse & execute optional [[ACTION:{...}]] tag, stripping it before display/TTS
           let executedAction: Record<string, unknown> | null = null;
           if (replyText) {
-            const actMatch = replyText.match(/\[\[ACTION:(\{[\s\S]*?\})\]\]/);
+            const actMatch = replyText.match(/\[\[ACTION:\s*(\{[\s\S]*?\})\s*\]\]/);
             if (actMatch) {
               replyText = replyText.replace(actMatch[0], '').trim();
               try {
@@ -1885,19 +1886,30 @@ export default {
                       hudBus.setReticle({ kind: kind === 'dclick' ? 'double_click' : 'click', x: ax, y: ay, label: act.label || kind });
                       const dr = await performDesktopClick(kind, ax, ay);
                       executedAction = { kind, x: ax, y: ay, ok: dr.ok };
+                      console.log(`[see:action] ${kind} (${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''} ok=${dr.ok}`);
                     } else {
                       hudBus.setReticle({ kind: 'circle', x: ax, y: ay, w: 0.08, label: act.label || '目标' });
                       executedAction = { kind: 'circle_fallback', x: ax, y: ay, ok: true, reason: 'companion_mode' };
+                      console.log(`[see:action] circle_fallback (${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''}`);
                     }
                   } else if (kind === 'box' || kind === 'circle' || kind === 'arrow' || kind === 'highlight') {
                     hudBus.setReticle({ kind, x: ax, y: ay, toX: act.toX, toY: act.toY, w: act.w, h: act.h, label: act.label || '' });
                     executedAction = { kind, x: ax, y: ay, ok: true };
+                    console.log(`[see:action] ${kind} (${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''}`);
                   }
                 }
-              } catch {
-                /* ignore malformed action tag */
+              } catch (err) {
+                console.log(`[see:action] malformed tag: ${String((err as Error)?.message || err)}`);
               }
             }
+            // Strip CJK<->ASCII Pangu spaces so both subtitles and TTS read naturally
+            replyText = replyText
+              .replace(/([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])\s+([A-Za-z0-9])/g, '$1$2')
+              .replace(/([A-Za-z0-9])\s+([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])/g, '$1$2')
+              .replace(/([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])\s+([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])/g, '$1$2')
+              .replace(/\s+([，。！？；：、,.!?;:])/g, '$1')
+              .replace(/([，。！？；：、])\s+/g, '$1')
+              .trim();
           }
 
           if (!replyText && hudBus.getSnapshot().generation === genBefore) {

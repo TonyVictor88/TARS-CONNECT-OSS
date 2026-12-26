@@ -8,8 +8,23 @@
  * Split streaming reply text into TTS-ready chunks with a shorter first chunk target
  * so the first spoken phrase starts quickly.
  */
+/**
+ * Remove unnatural spaces inserted around CJK characters and punctuation
+ * (e.g. "看 B 站视频" -> "看B站视频") so TTS reads fluently without choppy pauses.
+ */
+export function normalizeSpokenSpacing(rawText: string): string {
+  return String(rawText ?? '')
+    .replace(/\s+/g, ' ')
+    .replace(/([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])\s+([A-Za-z0-9])/g, '$1$2')
+    .replace(/([A-Za-z0-9])\s+([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])/g, '$1$2')
+    .replace(/([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])\s+([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])/g, '$1$2')
+    .replace(/\s+([，。！？；：、,.!?;:])/g, '$1')
+    .replace(/([，。！？；：、])\s+/g, '$1')
+    .trim();
+}
+
 export function splitTtsSentences(rawText, { firstChunkMaxChars = 24, chunkMaxChars = 64 } = {}) {
-  const text = String(rawText ?? '').replace(/\s+/g, ' ').trim();
+  const text = normalizeSpokenSpacing(String(rawText ?? ''));
   if (!text) return [];
   const firstCap = Math.max(8, Math.floor(firstChunkMaxChars));
   const restCap = Math.max(firstCap, Math.floor(chunkMaxChars));
