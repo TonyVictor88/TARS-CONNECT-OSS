@@ -1515,10 +1515,10 @@ export default {
     bar.style.flex = 'none';
     bar.style.display = 'flex';
     bar.style.alignItems = 'center';
-    bar.style.gap = '10px';
+    bar.style.gap = '8px';
     bar.style.flexWrap = 'nowrap';
-    bar.style.minHeight = '26px';
-    bar.style.padding = '2px 8px';
+    bar.style.minHeight = '24px';
+    bar.style.padding = '1px 6px';
     bar.style.borderBottom = '1px solid var(--line)';
     bar.style.overflow = 'hidden';
 
@@ -1557,10 +1557,10 @@ export default {
     actionRow.style.flex = 'none';
     actionRow.style.display = 'flex';
     actionRow.style.alignItems = 'center';
-    actionRow.style.gap = '6px';
+    actionRow.style.gap = '5px';
     actionRow.style.flexWrap = 'wrap';
-    actionRow.style.minHeight = '28px';
-    actionRow.style.padding = '2px 8px';
+    actionRow.style.minHeight = '24px';
+    actionRow.style.padding = '1px 6px';
     actionRow.style.borderBottom = '1px solid var(--line)';
 
     let controlsCollapsed = false;

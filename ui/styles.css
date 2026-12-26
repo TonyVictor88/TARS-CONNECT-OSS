@@ -5563,15 +5563,15 @@ html[data-wireframe-glow='on']
   flex: 0 0 auto;
   overflow: visible;
   width: 100%;
-  margin-bottom: 8px;
+  margin: -6px 0 -6px;
   box-sizing: border-box;
 }
-.plugin-chrome-slot:empty { display: none; margin-bottom: 0; }
+.plugin-chrome-slot:empty { display: none; margin: 0; }
 .plugin-chrome-bar {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 2px 0 8px;
+  gap: 4px;
+  padding: 0 0 5px;
   margin-bottom: 0;
   box-sizing: border-box;
   background: transparent;
@@ -5583,41 +5583,42 @@ html[data-wireframe-glow='on']
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
+  gap: 4px 10px;
 }
 .plugin-chrome-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
-  font-size: 12px;
+  font-size: 11.5px;
 }
 .plugin-chrome-state { color: var(--fg); font-family: var(--font-ui); }
 .plugin-chrome-pill {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
+  line-height: 18px;
   color: var(--fg-2);
   border: 1px solid var(--line);
-  padding: 1px 6px;
+  padding: 0 5px;
   white-space: nowrap;
 }
 .plugin-chrome-link {
   color: var(--led);
-  font-size: 12px;
+  font-size: 11.5px;
   text-decoration: none;
   border-bottom: 1px solid var(--line-strong);
-  padding-bottom: 1px;
+  padding-bottom: 0;
 }
 .plugin-chrome-link:hover { color: var(--led-hi); border-bottom-color: var(--led); }
 .plugin-chrome-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex: 0 0 auto;
 }
-.plugin-chrome-actions .tool-btn { height: 24px; padding: 0 9px; font-size: 11.5px; }
+.plugin-chrome-actions .tool-btn { height: 22px; padding: 0 7px; font-size: 11px; }
 .plugin-chrome-actions .tool-btn.is-danger { color: var(--err); border-color: var(--err); }
 .plugin-chrome-notice {
   display: flex;
