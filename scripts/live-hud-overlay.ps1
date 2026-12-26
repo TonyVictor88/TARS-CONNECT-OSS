@@ -347,6 +347,12 @@ $cursorArrow.Points = $cursorPts
 $cursorArrow.Fill = $brushCursorFill
 $cursorArrow.StrokeThickness = 1.8
 $cursorArrow.StrokeLineJoin = [System.Windows.Media.PenLineJoin]::Round
+$cursorGlow = New-Object System.Windows.Media.Effects.DropShadowEffect
+$cursorGlow.BlurRadius = 8
+$cursorGlow.ShadowDepth = 0
+$cursorGlow.Color = [System.Windows.Media.ColorConverter]::ConvertFromString('#58c4dc')
+$cursorGlow.Opacity = 0.45
+$cursorArrow.Effect = $cursorGlow
 $cursorArrow.Opacity = 0
 $cursorArrow.IsHitTestVisible = $false
 [void]$cursorCanvas.Children.Add($cursorArrow)
@@ -1036,8 +1042,15 @@ $uiTimer.Add_Tick({
   if ($vcActive) {
     $script:vcCurX = $vcTargetX; $script:vcCurY = $vcTargetY
     $script:vcOpacity = 1.0
-    $cBrush = if ($vcIsControl -or [string]$state.AgentStatus -eq 'acting') { $brushWarn } else { $brushCyan }
-    $cursorArrow.Stroke = $cBrush; $cursorBadge.BorderBrush = $cBrush; $cursorLabel.Foreground = $cBrush
+    $cursorArrow.Stroke = $glowBrush; $cursorBadge.BorderBrush = $glowBrush; $cursorLabel.Foreground = $glowBrush
+    $cursorGlow.Color = $glowColor
+    if ($agentBusy -or $isSpeakingNow) {
+      $cursorGlow.BlurRadius = 7.0 + ($wave * 9.0)
+      $cursorGlow.Opacity = 0.35 + ($wave * 0.60)
+    } else {
+      $cursorGlow.BlurRadius = 7.0
+      $cursorGlow.Opacity = 0.40
+    }
     $cursorArrow.Opacity = 1.0
     [System.Windows.Controls.Canvas]::SetLeft($cursorArrow, $vcCurX)
     [System.Windows.Controls.Canvas]::SetTop($cursorArrow, $vcCurY)
