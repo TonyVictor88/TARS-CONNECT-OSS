@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.4.12 (2026-12-26)
+清零 `v0.4.11` 独立复测全部 5 项缺陷，落地总览驾驶舱与通用插件控制条重构，并将控制台日志升级为动态多源发现。
+
+### 关键修复（v0.4.11 复测全量闭环）
+- **411-01 已选大脑停用 fail-closed**：显式选中的大脑插件停用/未注册时，聊天发送严格返回 `503 brain_not_registered`（`recorded: false`），绝不静默回退到原 Lite 接口或泄漏历史，并保留用户选择以便重载自恢复。
+- **411-02 统一目的地解析与跨大脑/跨模型会话隔离**：`GET /api/chat/state`、`/status` 与 `POST /api/chat/send` 共用统一目的地解析器（`brainId + provider + model`），跨提供方与跨模型自动隔离上下文与 `sessionId`，状态实时准确；独立大脑插件支持免配 Lite 直接对话。
+- **410-04 续 三文件提案批准预写日志事务**：`server/core/entity-pack.mjs` 引入 `entity-tx.json` 预写日志，`entity.json` / `entity-baseline.json` / `entity-pending.json` 任一步遇 `EBUSY` 或进程中断均可即时补偿回滚或在重启后自动恢复（不覆盖后续人工编辑）。
+- **411-03 后台查词保护人工修订**：`createKnowledgeResearchQueue` 启用 `skipExisting: true`，异步查词返回时遇已有手工条目（`owner:manual`）跳过覆盖并通知丢弃，绝不误报入库成功。
+- **411-04 内置 `openai-compat` 健康探测复用向导配置**：`POST /api/brains/health` 与 `registerBuiltinBrains` 读取 `user-data/lite-chat.json` 并严格遵循 `apiKeyCleared` 清除语义，零凭据回传前端。
+
+### 界面与控制台升级
+- **总览驾驶舱重构**：新增顶部健康总灯带、精简机器人状态条、第三套「现场操作」双栏 SVG 实时拓扑与节点检查器（Full 5 节点 / Lite 3 节点）、3 组默认折叠技术区及暗色 OLED 选中态视觉优化。
+- **通用插件控制条**：由壳层统一挂载在业务插件页顶部（不改动冻结 9 成员 `PluginCtx`），自动提供状态灯、版本、核心保护、经校验 `https://` 上游链接、托管服务启停/重启、受控升级、热重载与两步确认停用。
+- **控制台动态多源日志**：`#console` 自动发现 `QQ 桥` / `SnowLuma` / `看守` / `DSH 主脑` / `runtime/logs/service-*.log` / `runtime/plugin-*.log` 并动态生成筛选 chip，完全兼容旧三源游标契约。
+- **全站微调**：`role-groups` 遇离线或 `403` 自动退避、插件市场启停后同步刷新壳层导航、`#entity` 切槽提示、`#chat` 多行输入框防裁切、`#archive` 全选/清空防孤立换行、`#service-control` 窄屏横向防裁切。
+
 ## v0.4.11 (2026-12-26)
 全面清零 `v0.4.10`/main 独立复测全部 9 项缺陷（含 `core` 变体启动解耦与发行包补齐），落地统一可插拔大脑注册表 `BrainRegistry`，并完成全 9 页开箱即用与 UX 审计收口。
 

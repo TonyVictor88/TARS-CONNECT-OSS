@@ -2,10 +2,51 @@
 // Built-in brain providers registered into a BrainRegistry instance.
 // Exposes OpenAI-compatible API (Tier 1) and sandboxed external CLI runtimes (Tier 2).
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { BrainTurnRequest, BrainTurnResponse, IBrainRegistry, IBrainRuntime } from './brain-contract.ts';
 import { OpenAICompatRuntime } from './openai-compat-runtime.ts';
 import { EXTERNAL_CLI_PRESETS } from './gemini-cli-runtime.ts';
 import { runSandboxedCli, type CliRunRequest, type CliRunResult } from './cli-subprocess-runner.ts';
+
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+export const DEFAULT_LITE_CONFIG_FILE = path.join(REPO_ROOT, 'user-data', 'lite-chat.json');
+
+function optStr(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+/**
+ * Shared persisted Lite runtime config reader used by both built-in `openai-compat`
+ * health probing and chat dispatch. Mirrors `plugins/chat/index.ts` key-clearing
+ * semantics: once `lite-chat.json` declares `baseUrl` or `apiKeyCleared: true`,
+ * never fall back to `process.env.OPENAI_API_KEY`.
+ */
+export function readPersistedLiteRuntimeConfig(
+  liteConfigFile = DEFAULT_LITE_CONFIG_FILE,
+): { baseUrl: string; apiKey: string; model: string } {
+  let fileCfg: Record<string, unknown> = {};
+  try {
+    if (fs.existsSync(liteConfigFile)) {
+      const parsed = JSON.parse(fs.readFileSync(liteConfigFile, 'utf8').replace(/^\uFEFF/, ''));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        fileCfg = parsed as Record<string, unknown>;
+      }
+    }
+  } catch {
+    fileCfg = {};
+  }
+  const fileBaseUrl = optStr(fileCfg.baseUrl);
+  const baseUrl = fileBaseUrl || optStr(process.env.OPENAI_BASE_URL);
+  const model = optStr(fileCfg.model) || optStr(process.env.OPENAI_MODEL);
+  const fileApiKey = optStr(fileCfg.apiKey);
+  const explicitlyCleared = fileCfg.apiKeyCleared === true;
+  const apiKey = fileApiKey
+    ? fileApiKey
+    : (explicitlyCleared || Boolean(fileBaseUrl) ? '' : optStr(process.env.OPENAI_API_KEY));
+  return { baseUrl, apiKey, model };
+}
 
 export type CliPresetKey = keyof typeof EXTERNAL_CLI_PRESETS;
 
@@ -86,7 +127,12 @@ export class ExternalCliRuntime implements IBrainRuntime {
   }
 }
 
-export function registerBuiltinBrains(registry: IBrainRegistry): void {
+export function registerBuiltinBrains(
+  registry: IBrainRegistry,
+  options: { liteConfigFile?: string } = {},
+): void {
+  const liteConfigFile = options.liteConfigFile ?? DEFAULT_LITE_CONFIG_FILE;
+
   registry.register({
     id: 'openai-compat',
     label: 'OpenAI 兼容 API（Lite 直连）',
@@ -99,13 +145,18 @@ export function registerBuiltinBrains(registry: IBrainRegistry): void {
       multimodalImage: false,
       kvPrefixSlotControl: false,
     },
-    create: (cfg = {}) => new OpenAICompatRuntime({
-      baseUrl: String(cfg.baseUrl || process.env.OPENAI_BASE_URL || ''),
-      apiKey: cfg.apiKey !== undefined ? String(cfg.apiKey) : String(process.env.OPENAI_API_KEY || ''),
-      defaultModel: String(cfg.model || cfg.defaultModel || process.env.OPENAI_MODEL || ''),
-      timeoutMs: typeof cfg.timeoutMs === 'number' ? cfg.timeoutMs : undefined,
-      fetchImpl: typeof cfg.fetchImpl === 'function' ? (cfg.fetchImpl as typeof fetch) : undefined,
-    }),
+    create: (cfg = {}) => {
+      const persisted = readPersistedLiteRuntimeConfig(liteConfigFile);
+      const explicitBase = optStr(cfg.baseUrl);
+      const explicitModel = optStr(cfg.model) || optStr(cfg.defaultModel);
+      return new OpenAICompatRuntime({
+        baseUrl: explicitBase || persisted.baseUrl,
+        apiKey: cfg.apiKey !== undefined ? String(cfg.apiKey) : persisted.apiKey,
+        defaultModel: explicitModel || persisted.model,
+        timeoutMs: typeof cfg.timeoutMs === 'number' ? cfg.timeoutMs : undefined,
+        fetchImpl: typeof cfg.fetchImpl === 'function' ? (cfg.fetchImpl as typeof fetch) : undefined,
+      });
+    },
   });
 
   registry.register({

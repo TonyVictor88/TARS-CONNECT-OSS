@@ -13,7 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 export const ENTITY_SCHEMA = 'tars-entity-v1';
 export const SLOT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
@@ -330,11 +330,28 @@ function readJsonSafe(filePath) {
   }
 }
 
-function writeJsonAtomic(filePath, data) {
+function sha256Text(text) {
+  return createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex');
+}
+
+function writeRawAtomic(filePath, rawText) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, filePath);
+  try {
+    fs.writeFileSync(tmp, rawText, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // ignore cleanup error on locked temp file
+    }
+    throw err;
+  }
+}
+
+function writeJsonAtomic(filePath, data) {
+  writeRawAtomic(filePath, JSON.stringify(data, null, 2) + '\n');
 }
 
 function slotPaths(repoRoot, slotId, opts = {}) {
@@ -348,7 +365,45 @@ function slotPaths(repoRoot, slotId, opts = {}) {
     baselineFile: path.join(slotDir, 'entity-baseline.json'),
     pendingFile: path.join(slotDir, 'entity-pending.json'),
     auditFile: path.join(slotDir, 'entity-audit.jsonl'),
+    txFile: path.join(slotDir, 'entity-tx.json'),
   };
+}
+
+/**
+ * Journaled crash/EBUSY recovery for 3-file entity proposal approvals.
+ * Restores only files whose current disk content still matches the uncommitted
+ * transaction payload (never clobbering newer owner manual edits).
+ */
+export function recoverEntityTx(repoRoot, slotId, opts = {}) {
+  if (!isValidSlotId(slotId)) throw new Error('invalid_slot_id');
+  const paths = slotPaths(repoRoot, slotId, opts);
+  if (!fs.existsSync(paths.txFile)) {
+    return { ok: true, recovered: false };
+  }
+  const tx = readJsonSafe(paths.txFile);
+  if (!tx || tx.schema !== 'tars-entity-tx-v1' || !Array.isArray(tx.files)) {
+    throw new Error('corrupt_entity_tx_journal');
+  }
+  for (const item of tx.files) {
+    if (!item || typeof item.path !== 'string') continue;
+    assertInsideDir(paths.slotDir, item.path);
+    const nowExists = fs.existsSync(item.path);
+    const nowRaw = nowExists ? fs.readFileSync(item.path, 'utf8') : null;
+    const nowSha = nowRaw !== null ? sha256Text(nowRaw) : null;
+    if (!item.existed) {
+      if (nowExists && nowSha === item.expectedNewSha256) {
+        fs.unlinkSync(item.path);
+      }
+    } else if (nowSha !== item.origSha256) {
+      if (!nowExists || nowSha === item.expectedNewSha256) {
+        writeRawAtomic(item.path, String(item.raw ?? ''));
+      }
+    }
+  }
+  if (fs.existsSync(paths.txFile)) {
+    fs.unlinkSync(paths.txFile);
+  }
+  return { ok: true, recovered: true, proposalId: tx.proposalId || null };
 }
 
 function appendAuditEntry(auditFile, entry) {
@@ -504,6 +559,12 @@ function statSlotAssets(slotDir, repoRoot) {
 export function loadEntityPack(repoRoot, opts = {}) {
   const savesRoot = getSavesRoot(repoRoot, opts);
   const slotId = isValidSlotId(opts.slotId) ? opts.slotId : resolveActiveSlotId(repoRoot, opts);
+  try {
+    recoverEntityTx(repoRoot, slotId, opts);
+  } catch {
+    // Keep read path non-fatal if target file is still transiently locked;
+    // mutation paths enforce strict recovery before allowing verdicts.
+  }
   const slotDir = path.join(savesRoot, slotId);
   assertInsideDir(savesRoot, slotDir);
   const entityFile = path.join(slotDir, 'entity.json');
@@ -573,6 +634,7 @@ export function setActiveSlotAtomic(repoRoot, slotId, opts = {}) {
  */
 export function saveEntityConfigAtomic(repoRoot, slotId, rawConfig, opts = {}) {
   if (!isValidSlotId(slotId)) throw new Error('invalid_slot_id');
+  recoverEntityTx(repoRoot, slotId, opts);
   const paths = slotPaths(repoRoot, slotId, opts);
   const before = normalizeEntityConfig(readJsonSafe(paths.entityFile));
   const incoming = rawConfig && typeof rawConfig === 'object' ? rawConfig : {};
@@ -872,6 +934,8 @@ export function getEntityDriftStatus(repoRoot, opts = {}) {
 export function resolvePendingEntityProposal(repoRoot, slotId, proposalId, decision, opts = {}) {
   if (!isValidSlotId(slotId)) throw new Error('invalid_slot_id');
   if (decision !== 'approve' && decision !== 'reject') throw new Error('invalid_decision');
+  // Must finish recovering any prior aborted 3-file approval before allowing a new verdict.
+  recoverEntityTx(repoRoot, slotId, opts);
   const paths = slotPaths(repoRoot, slotId, opts);
   const pending = readPendingList(paths.pendingFile);
   const idx = pending.findIndex((p) => p.id === proposalId);
@@ -923,11 +987,50 @@ export function resolvePendingEntityProposal(repoRoot, slotId, proposalId, decis
       merged.customDates = [...preserved, ...extra];
     }
     const nextCfg = normalizeEntityConfig(merged);
-    // Persist entity.json and entity-baseline.json BEFORE removing the pending proposal,
-    // so an EBUSY/EPERM write error never drops the proposal permanently.
-    writeJsonAtomic(paths.entityFile, { ...nextCfg, updatedAt: now });
-    writeJsonAtomic(paths.baselineFile, { at: now, actor: 'owner', config: nextCfg });
-    writeJsonAtomic(paths.pendingFile, remaining);
+    const entityRaw = JSON.stringify({ ...nextCfg, updatedAt: now }, null, 2) + '\n';
+    const baselineRaw = JSON.stringify({ at: now, actor: 'owner', config: nextCfg }, null, 2) + '\n';
+    const pendingRaw = JSON.stringify(remaining, null, 2) + '\n';
+
+    const snapFile = (filePath, expectedNewRaw) => {
+      const existed = fs.existsSync(filePath);
+      const raw = existed ? fs.readFileSync(filePath, 'utf8') : null;
+      return {
+        path: filePath,
+        existed,
+        raw,
+        origSha256: raw !== null ? sha256Text(raw) : null,
+        expectedNewSha256: sha256Text(expectedNewRaw),
+      };
+    };
+
+    const txRecord = {
+      schema: 'tars-entity-tx-v1',
+      proposalId,
+      startedAt: now,
+      files: [
+        snapFile(paths.entityFile, entityRaw),
+        snapFile(paths.baselineFile, baselineRaw),
+        snapFile(paths.pendingFile, pendingRaw),
+      ],
+    };
+
+    // Journal original state BEFORE touching any of the 3 target files so an EBUSY/crash
+    // at step 1, 2, or 3 rolls back cleanly immediately or on next boot/operation.
+    writeJsonAtomic(paths.txFile, txRecord);
+    try {
+      writeRawAtomic(paths.entityFile, entityRaw);
+      writeRawAtomic(paths.baselineFile, baselineRaw);
+      writeRawAtomic(paths.pendingFile, pendingRaw);
+      if (fs.existsSync(paths.txFile)) fs.unlinkSync(paths.txFile);
+    } catch (err) {
+      try {
+        recoverEntityTx(repoRoot, slotId, opts);
+      } catch {
+        // Leave entity-tx.json intact on disk so startup/next call completes rollback.
+      }
+      throw err;
+    }
+
     appendAuditEntry(paths.auditFile, {
       at: now,
       actor: 'owner',
@@ -959,6 +1062,7 @@ export function resolvePendingEntityProposal(repoRoot, slotId, proposalId, decis
 export function rollbackEntityConfig(repoRoot, slotId, target = 'baseline', opts = {}) {
   if (!isValidSlotId(slotId)) throw new Error('invalid_slot_id');
   if (target !== 'baseline' && target !== 'previous') throw new Error('invalid_rollback_target');
+  recoverEntityTx(repoRoot, slotId, opts);
   const paths = slotPaths(repoRoot, slotId, opts);
   const before = normalizeEntityConfig(readJsonSafe(paths.entityFile));
   const now = Date.now();

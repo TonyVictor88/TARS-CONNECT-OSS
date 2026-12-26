@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handleWrite } from '../plugins/write-gate.ts';
 import type { IBrainRegistry } from '../runtime/brain-contract.ts';
+import { readPersistedLiteRuntimeConfig } from '../runtime/builtin-brains.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 export const BRAIN_SELECTION_FILE = path.join(REPO_ROOT, 'user-data', 'brain-selection.json');
@@ -60,9 +61,11 @@ export function saveBrainSelectionAtomic(state: BrainSelectionState, filePath = 
 export function createBrainsApiHandler(options: {
   registry: IBrainRegistry;
   selectionFile?: string;
+  liteConfigFile?: string;
 }) {
   const { registry } = options;
   const selectionFile = options.selectionFile ?? BRAIN_SELECTION_FILE;
+  const liteConfigFile = options.liteConfigFile ?? path.join(path.dirname(selectionFile), 'lite-chat.json');
 
   return async function handleBrainsApi(
     req: IncomingMessage,
@@ -121,10 +124,21 @@ export function createBrainsApiHandler(options: {
         tokenFamily: 'settings',
         badJsonError: 'bad_request',
         handler: async ({ body }) => {
+          const sel = readBrainSelection(selectionFile);
           const brainId = typeof body.brainId === 'string' && body.brainId.trim()
             ? body.brainId.trim()
-            : readBrainSelection(selectionFile).brainId;
-          const result = await registry.health(brainId);
+            : sel.brainId;
+          let probeConfig: Record<string, unknown> | undefined;
+          if (brainId === 'openai-compat') {
+            const persisted = readPersistedLiteRuntimeConfig(liteConfigFile);
+            const activeModel = sel.brainId === 'openai-compat' && sel.model ? sel.model : persisted.model;
+            probeConfig = {
+              baseUrl: persisted.baseUrl,
+              apiKey: persisted.apiKey,
+              model: activeModel,
+            };
+          }
+          const result = await registry.health(brainId, probeConfig);
           sendJson(res, result.ok ? 200 : 503, result);
         },
       });

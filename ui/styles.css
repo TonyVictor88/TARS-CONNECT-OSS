@@ -5740,14 +5740,22 @@ html[data-wireframe-glow='on']
   border-color: var(--led);
   color: var(--bg);
 }
-.ov-node.is-selected.is-warn,
-.ov-node.is-selected.is-down {
-  background: var(--warn);
-  border-color: var(--warn);
-  color: var(--bg);
-}
 .ov-node.is-selected .ov-node-step,
 .ov-node.is-selected .ov-node-sub { color: var(--bg); opacity: 0.88; }
+.ov-node.is-selected.is-warn {
+  background: var(--surface);
+  border: 2px solid var(--warn);
+  color: var(--warn);
+}
+.ov-node.is-selected.is-down {
+  background: var(--surface);
+  border: 2px solid var(--err);
+  color: var(--err);
+}
+.ov-node.is-selected.is-warn .ov-node-step,
+.ov-node.is-selected.is-warn .ov-node-sub,
+.ov-node.is-selected.is-down .ov-node-step,
+.ov-node.is-selected.is-down .ov-node-sub { color: var(--fg-2); opacity: 1; }
 .ov-node-head { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 6px; }
 .ov-node-step { font-family: var(--font-mono); font-size: 11px; color: var(--fg-3); }
 .ov-node-title { font-size: 13px; color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }

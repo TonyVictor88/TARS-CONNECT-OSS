@@ -411,8 +411,18 @@ export function createKnowledgeResearchQueue({
               sources: Array.isArray(res.sources) && res.sources.length ? res.sources : ['gengwiki'],
               status: 'verified',
               confidence: 0.9,
-            }, { verifiedSourceRequired: true });
-            if (up.ok && typeof saveStore === 'function') {
+            }, { verifiedSourceRequired: true, skipExisting: true });
+            if (up.ok && up.action === 'skipped_existing') {
+              if (typeof onDropped === 'function') {
+                onDropped({
+                  term: job.term,
+                  reason: 'existing_entry_preserved',
+                  existingId: up.entry?.id || null,
+                  existingSources: Array.isArray(up.entry?.sources) ? up.entry.sources : [],
+                  captured: job.context,
+                });
+              }
+            } else if (up.ok && typeof saveStore === 'function') {
               saveStore(store, job.context);
               if (typeof onVerified === 'function') onVerified(up.entry, job.context);
             }

@@ -73,18 +73,121 @@ function setLiteHistoryBounded(key: string, value: LiteHistoryEntry[]): void {
   }
 }
 
-function buildLiteContextKey(chatKey: string, cfg: LiteChatConfig): string {
-  const epoch = liteSessionEpochs.get(chatKey) ?? 0;
-  const baseNorm = normalizeLiteBaseUrl(cfg.baseUrl);
-  const gen = readSlotGeneration(cfg.saveSlot);
-  return `${chatKey}::${cfg.saveSlot}::${baseNorm}::${cfg.model}::${gen}::${epoch}`;
+type EffectiveChatDestination =
+  | { kind: 'unconfigured' }
+  | {
+    kind: 'unavailable';
+    brainId: string;
+    provider: string;
+    model: string;
+    baseUrlKey: string;
+    saveSlot: string;
+    agentName: string;
+    systemPrompt: string;
+  }
+  | {
+    kind: 'lite' | 'plugin';
+    brainId: string;
+    provider: string;
+    model: string;
+    baseUrlKey: string;
+    saveSlot: string;
+    agentName: string;
+    systemPrompt: string;
+    liteCfg: LiteChatConfig | null;
+  };
+
+async function loadBrainRegistrySafe(): Promise<IBrainRegistry | null> {
+  try {
+    const rtMod = await import('../../server/plugins/runtime.ts');
+    if (typeof rtMod.getBrainRegistry === 'function') {
+      return rtMod.getBrainRegistry() as unknown as IBrainRegistry | null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
-function formatLiteSessionId(chatKey: string, cfg: LiteChatConfig): string {
-  const epoch = liteSessionEpochs.get(chatKey) ?? 0;
-  const gen = readSlotGeneration(cfg.saveSlot);
-  const baseHash = createHash('sha256').update(normalizeLiteBaseUrl(cfg.baseUrl)).digest('hex').slice(0, 12);
-  return `lite:${chatKey}:${cfg.saveSlot}:${baseHash}:${cfg.model}:${gen}:${epoch}`;
+function resolveEffectiveDestination(
+  liteCfg: LiteChatConfig | null,
+  registry: IBrainRegistry | null,
+  brainSelOverride?: Record<string, unknown>,
+): EffectiveChatDestination {
+  const brainSel = brainSelOverride ?? readJsonFile(BRAIN_SELECTION_PATH);
+  const rawBrainId = optString(brainSel.brainId);
+  const selectedBrainId = rawBrainId || 'openai-compat';
+  const selectedModel = optString(brainSel.model);
+  const agentName = liteCfg?.agentName || optString(process.env.TARS_AGENT_NAME) || 'AI 伙伴';
+  const saveSlot = liteCfg?.saveSlot || readActiveSaveSlot('default');
+  const systemPrompt = liteCfg?.systemPrompt || `你是 ${agentName}，一个自然、真诚、简练的本地优先 AI 伙伴。`;
+
+  if (selectedBrainId !== 'openai-compat') {
+    const registered = Boolean(registry && typeof registry.get === 'function' && registry.get(selectedBrainId));
+    const model = selectedModel || liteCfg?.model || selectedBrainId;
+    const baseUrlKey = `brain:${selectedBrainId}`;
+    if (!registered) {
+      // Fail-closed: explicit non-default brain is disabled/unregistered -> NEVER silently fall back to Lite URL.
+      return {
+        kind: 'unavailable',
+        brainId: selectedBrainId,
+        provider: selectedBrainId,
+        model,
+        baseUrlKey,
+        saveSlot,
+        agentName,
+        systemPrompt,
+      };
+    }
+    return {
+      kind: 'plugin',
+      brainId: selectedBrainId,
+      provider: selectedBrainId,
+      model,
+      baseUrlKey,
+      saveSlot,
+      agentName,
+      systemPrompt,
+      liteCfg,
+    };
+  }
+
+  if (!liteCfg) return { kind: 'unconfigured' };
+  const model = selectedModel || liteCfg.model;
+  return {
+    kind: 'lite',
+    brainId: 'openai-compat',
+    provider: 'openai-compat',
+    model,
+    baseUrlKey: normalizeLiteBaseUrl(liteCfg.baseUrl),
+    saveSlot: liteCfg.saveSlot,
+    agentName: liteCfg.agentName,
+    systemPrompt: liteCfg.systemPrompt,
+    liteCfg,
+  };
+}
+
+function epochKeyFor(chatKey: string, dest: { saveSlot: string; brainId: string; baseUrlKey: string; model: string }): string {
+  return `${chatKey}::${dest.saveSlot}::${dest.brainId}::${dest.baseUrlKey}::${dest.model}`;
+}
+
+function buildDestContextKey(
+  chatKey: string,
+  dest: { saveSlot: string; brainId: string; baseUrlKey: string; model: string },
+): string {
+  const epoch = liteSessionEpochs.get(epochKeyFor(chatKey, dest)) ?? 0;
+  const gen = readSlotGeneration(dest.saveSlot);
+  return `${chatKey}::${dest.saveSlot}::${dest.brainId}::${dest.baseUrlKey}::${dest.model}::${gen}::${epoch}`;
+}
+
+function formatDestSessionId(
+  chatKey: string,
+  dest: { saveSlot: string; brainId: string; baseUrlKey: string; model: string },
+): string {
+  const epoch = liteSessionEpochs.get(epochKeyFor(chatKey, dest)) ?? 0;
+  const gen = readSlotGeneration(dest.saveSlot);
+  const baseHash = createHash('sha256').update(`${dest.brainId}|${dest.baseUrlKey}`).digest('hex').slice(0, 12);
+  return `lite:${chatKey}:${dest.saveSlot}:${dest.brainId}:${baseHash}:${dest.model}:${gen}:${epoch}`;
 }
 
 function formatLiteMessages(hist: LiteHistoryEntry[], key: string) {
@@ -131,7 +234,7 @@ function readLiteConfig(): LiteChatConfig | null {
   };
 }
 
-function getLiteSaveBus(cfg: LiteChatConfig): TarsSaveBus | null {
+function getLiteSaveBus(cfg: Pick<LiteChatConfig, 'saveSlot' | 'agentName' | 'systemPrompt'>): TarsSaveBus | null {
   try {
     const bus = new TarsSaveBus(LITE_SAVES_ROOT);
     if (!bus.listSlots().some((s) => s.slotId === cfg.saveSlot)) {
@@ -463,6 +566,13 @@ async function readJsonObject(req: IncomingMessage, maxBytes: number): Promise<J
 /* 注册                                                               */
 /* ------------------------------------------------------------------ */
 
+export const __test = {
+  resolveEffectiveDestination,
+  buildDestContextKey,
+  formatDestSessionId,
+  epochKeyFor,
+};
+
 export default {
   register(ctx: Ctx) {
     /* --- GET /api/chat/state --------------------------------------- */
@@ -505,33 +615,40 @@ export default {
         const down = payload ?? {};
         const downModel = payload && payload.model !== undefined ? payload.model : catalog;
         const liteCfg = !bridgeProbe.up ? readLiteConfig() : null;
-        const model = liteCfg
-          ? { provider: 'openai-compat', model: liteCfg.model, mode: 'lite', reasoningEffort: null, catalog: [liteCfg.model] }
+        const registry = !bridgeProbe.up ? await loadBrainRegistrySafe() : null;
+        const dest = !bridgeProbe.up ? resolveEffectiveDestination(liteCfg, registry) : { kind: 'unconfigured' as const };
+        const hasDirectDest = dest.kind === 'lite' || dest.kind === 'plugin' || dest.kind === 'unavailable';
+        const model = hasDirectDest
+          ? { provider: dest.provider, model: dest.model, mode: 'lite', reasoningEffort: null, catalog: [dest.model] }
           : normalizeModel(downModel, dsh);
-        const liteMessages = liteCfg
-          ? formatLiteMessages(liteHistories.get(buildLiteContextKey(key, liteCfg)) ?? [], key)
+        const liteMessages = hasDirectDest
+          ? formatLiteMessages(liteHistories.get(buildDestContextKey(key, dest)) ?? [], key)
           : null;
 
         ctx.json(res, 200, {
           ok: true,
-          mode: bridgeProbe.up ? 'bridge' : (liteCfg ? 'lite' : 'offline'),
+          mode: bridgeProbe.up ? 'bridge' : (hasDirectDest ? 'lite' : 'offline'),
           liteConfigured: Boolean(liteCfg),
-          agentName: liteCfg ? liteCfg.agentName : null,
-          saveSlot: liteCfg ? liteCfg.saveSlot : null,
+          activeBrainId: hasDirectDest ? dest.brainId : null,
+          brainAvailable: bridgeProbe.up ? true : (dest.kind === 'lite' || dest.kind === 'plugin'),
+          agentName: hasDirectDest ? dest.agentName : null,
+          saveSlot: hasDirectDest ? dest.saveSlot : null,
           bridgeOnline: bridgeProbe.up === true,
           key,
-          sessionId: typeof down.sessionId === 'string' && down.sessionId !== '' ? down.sessionId : (liteCfg ? formatLiteSessionId(key, liteCfg) : null),
+          sessionId: typeof down.sessionId === 'string' && down.sessionId !== '' ? down.sessionId : (hasDirectDest ? formatDestSessionId(key, dest) : null),
           dshReady:
-            typeof down.dshReady === 'boolean' ? down.dshReady : (liteCfg ? true : dshProbe.up === true && optString(model.model) !== ''),
+            typeof down.dshReady === 'boolean'
+              ? down.dshReady
+              : (hasDirectDest ? dest.kind !== 'unavailable' : dshProbe.up === true && optString(model.model) !== ''),
           dshUp: dshProbe.up === true,
           lmcUp: lmcProbe.up === true,
           busy: down.busy === true,
-          role: typeof down.role === 'string' && down.role !== '' ? down.role : (liteCfg ? liteCfg.agentName : null),
+          role: typeof down.role === 'string' && down.role !== '' ? down.role : (hasDirectDest ? dest.agentName : null),
           model,
           messages: liteMessages ?? normalizeMessages(down.messages, key),
           commands: Array.isArray(down.commands)
             ? down.commands.filter((c): c is string => typeof c === 'string' && c !== '')
-            : (liteCfg ? ['/new', '/status'] : COMMANDS.slice()),
+            : (hasDirectDest ? ['/new', '/status'] : COMMANDS.slice()),
         });
       },
       { readOnly: true, timeoutMs: 12_000 },
@@ -600,37 +717,57 @@ export default {
           SEND_TIMEOUT_MS, () => { refused = true; },
         );
         if (sent === null) {
-          // 仅在桥明确连接被拒（ECONNREFUSED）时才回退 Lite 直连；
+          // 仅在桥明确连接被拒（ECONNREFUSED）时才进入直连大脑/Lite 路线；
           // 超时或连接中断等回执不明情况绝不重复投递到另一条链路。
           const liteCfg = refused && uploads.files.length === 0 ? readLiteConfig() : null;
-          if (liteCfg) {
+          const registry = refused && uploads.files.length === 0 ? await loadBrainRegistrySafe() : null;
+          const dest = refused && uploads.files.length === 0
+            ? resolveEffectiveDestination(liteCfg, registry)
+            : { kind: 'unconfigured' as const };
+
+          if (dest.kind === 'unavailable') {
+            ctx.json(res, 503, {
+              ok: false,
+              error: 'brain_not_registered',
+              brainId: dest.brainId,
+              mode: 'lite',
+              recorded: false,
+              detail: `已选大脑「${dest.brainId}」当前未启用或未注册，已阻止静默回退到原 Lite 地址；请重新启用该插件或在设置中切换大脑。`,
+            });
+            return;
+          }
+
+          if (dest.kind === 'lite' || dest.kind === 'plugin') {
             // 先确保槽位存在再计算上下文键与会话标识，避免首轮自动建槽后前后键不一致丢上下文。
-            const bus = getLiteSaveBus(liteCfg);
-            const ctxKey = buildLiteContextKey(chatKey, liteCfg);
+            const bus = getLiteSaveBus(dest);
+            const ctxKey = buildDestContextKey(chatKey, dest);
             const hist = liteHistories.get(ctxKey) ?? [];
             const fmtMsgs = () => formatLiteMessages(hist, chatKey);
             if (clear || text === '/new') {
-              const nextEpoch = (liteSessionEpochs.get(chatKey) ?? 0) + 1;
-              liteSessionEpochs.set(chatKey, nextEpoch);
-              setLiteHistoryBounded(buildLiteContextKey(chatKey, liteCfg), []);
+              const epKey = epochKeyFor(chatKey, dest);
+              const nextEpoch = (liteSessionEpochs.get(epKey) ?? 0) + 1;
+              liteSessionEpochs.set(epKey, nextEpoch);
+              setLiteHistoryBounded(buildDestContextKey(chatKey, dest), []);
               ctx.json(res, 200, {
                 ok: true, kind: 'command', mode: 'lite', reply: 'Lite 会话已重置',
                 queued: false, recorded: true, requestId: null, wake: null,
-                sessionId: formatLiteSessionId(chatKey, liteCfg), key: chatKey, messages: [],
+                provider: dest.provider, model: dest.model,
+                sessionId: formatDestSessionId(chatKey, dest), key: chatKey, messages: [],
               });
               return;
             }
             if (text === '/status') {
               ctx.json(res, 200, {
                 ok: true, kind: 'command', mode: 'lite',
-                reply: `Lite 直连模式 · 模型=${liteCfg.model} · 存档槽=${liteCfg.saveSlot} · 轮次=${Math.floor(hist.length / 2)}`,
+                reply: `Lite 直连模式 · 提供方=${dest.provider} · 模型=${dest.model} · 存档槽=${dest.saveSlot} · 轮次=${Math.floor(hist.length / 2)}`,
                 queued: false, recorded: true, requestId: null, wake: null,
-                sessionId: formatLiteSessionId(chatKey, liteCfg), key: chatKey, messages: fmtMsgs(),
+                provider: dest.provider, model: dest.model,
+                sessionId: formatDestSessionId(chatKey, dest), key: chatKey, messages: fmtMsgs(),
               });
               return;
             }
             const memoryHits = bus
-              ? bus.search(liteCfg.saveSlot, {
+              ? bus.search(dest.saveSlot, {
                 query: text,
                 topK: 5,
                 caller: { channel: 'console', roomType: 'owner_console', isOwner: true },
@@ -638,44 +775,41 @@ export default {
               : [];
             const memoryItems = memoryHits.map((h) => ({ id: h.entry.id, content: h.entry.content }));
             const delta = assembleUserWithDelta({ userText: text, memoryItems });
-            const brainSel = readJsonFile(BRAIN_SELECTION_PATH);
-            const selectedBrainId = optString(brainSel.brainId) || 'openai-compat';
-            let registry: IBrainRegistry | null = null;
-            try {
-              const rtMod = await import('../../server/plugins/runtime.ts');
-              if (typeof rtMod.getBrainRegistry === 'function') {
-                registry = rtMod.getBrainRegistry() as unknown as IBrainRegistry | null;
-              }
-            } catch {
-              registry = null;
-            }
             const turnReq = {
-              systemPrompt: liteCfg.systemPrompt,
+              systemPrompt: dest.systemPrompt,
               history: hist.slice(-20).map((m) => ({ role: m.role, content: m.content })),
               userText: delta.userContent,
             };
-            const gen = registry && typeof registry.dispatch === 'function' && registry.get?.(selectedBrainId)
-              ? await registry.dispatch(turnReq, {
-                brainId: selectedBrainId,
-                model: optString(brainSel.model) || liteCfg.model,
-                config: {
-                  baseUrl: liteCfg.baseUrl,
-                  apiKey: liteCfg.apiKey,
-                  model: liteCfg.model,
-                },
+            const gen = dest.kind === 'plugin'
+              ? await registry!.dispatch(turnReq, {
+                brainId: dest.brainId,
+                model: dest.model,
+                config: dest.liteCfg
+                  ? { baseUrl: dest.liteCfg.baseUrl, apiKey: dest.liteCfg.apiKey, model: dest.model }
+                  : { model: dest.model },
               })
-              : await new OpenAICompatRuntime({
-                baseUrl: liteCfg.baseUrl,
-                apiKey: liteCfg.apiKey,
-                defaultModel: liteCfg.model,
-              }).generate(turnReq);
+              : (registry && typeof registry.dispatch === 'function' && registry.get?.('openai-compat')
+                ? await registry.dispatch(turnReq, {
+                  brainId: 'openai-compat',
+                  model: dest.model,
+                  config: {
+                    baseUrl: dest.liteCfg!.baseUrl,
+                    apiKey: dest.liteCfg!.apiKey,
+                    model: dest.model,
+                  },
+                })
+                : await new OpenAICompatRuntime({
+                  baseUrl: dest.liteCfg!.baseUrl,
+                  apiKey: dest.liteCfg!.apiKey,
+                  defaultModel: dest.model,
+                }).generate(turnReq));
             if (!gen.ok) {
               ctx.json(res, 502, { ok: false, error: 'lite_upstream_error', mode: 'lite', recorded: false, detail: gen.error || 'unknown' });
               return;
             }
             if (bus && delta.includedMemoryIds.length > 0) {
               try {
-                bus.recordCitation(liteCfg.saveSlot, delta.includedMemoryIds);
+                bus.recordCitation(dest.saveSlot, delta.includedMemoryIds);
               } catch (err) {
                 console.warn('[chat/lite] recordCitation failed:', err instanceof Error ? err.message : String(err));
               }
@@ -688,7 +822,8 @@ export default {
             ctx.json(res, 200, {
               ok: true, kind: 'chat', mode: 'lite', reply: gen.text,
               queued: false, recorded: true, requestId: null, wake: null,
-              sessionId: formatLiteSessionId(chatKey, liteCfg), key: chatKey, messages: fmtMsgs(),
+              provider: dest.provider, model: dest.model,
+              sessionId: formatDestSessionId(chatKey, dest), key: chatKey, messages: fmtMsgs(),
             });
             return;
           }
