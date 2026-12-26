@@ -1564,16 +1564,16 @@ export default {
     actionRow.style.borderBottom = '1px solid var(--line)';
 
     let controlsCollapsed = false;
-    const collapseBtn = ui.el('button', 'tool-btn', '收起控制条');
+    const collapseBtn = ui.el('button', 'help-section-arrow', '收起');
     collapseBtn.type = 'button';
+    collapseBtn.setAttribute('aria-expanded', 'true');
     collapseBtn.style.flex = '0 0 auto';
-    collapseBtn.style.fontSize = '11px';
-    collapseBtn.style.padding = '1px 6px';
     collapseBtn.addEventListener('click', () => {
       controlsCollapsed = !controlsCollapsed;
       brainBar.el.style.display = controlsCollapsed ? 'none' : 'flex';
       actionRow.style.display = controlsCollapsed ? 'none' : 'flex';
-      collapseBtn.textContent = controlsCollapsed ? '展开控制条' : '收起控制条';
+      collapseBtn.textContent = controlsCollapsed ? '展开' : '收起';
+      collapseBtn.setAttribute('aria-expanded', controlsCollapsed ? 'false' : 'true');
     });
     bar.appendChild(collapseBtn);
 

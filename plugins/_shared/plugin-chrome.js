@@ -24,6 +24,17 @@ export const SHELL_EXCLUDED_PLUGIN_IDS = new Set([
   'console',
 ]);
 
+/* 这些内置页面已原生通过 ctx.actions.render 自带完整的状态灯与服务启停条，
+   顶栏不再重复画第二套启动/停止/重启按钮或重型状态框。 */
+export const NATIVE_SERVICE_BAR_PLUGINS = new Set([
+  'vivian',
+  'snowluma',
+  'monitor',
+  'tts',
+  'bridge',
+  'guardian',
+]);
+
 export const UPDATE_POLICY_TEXT = Object.freeze({
   verified_zip: '官方校验 ZIP',
   external_managed: '外部托管',
@@ -84,16 +95,28 @@ export function describePluginChromeModel(plugin, serviceRow = null) {
     && serviceRow.mode !== 'external',
   );
 
+  const rawActions = serviceRow && Array.isArray(serviceRow.actions) ? serviceRow.actions : [];
+  const actionPath = (actId) => {
+    const found = rawActions.find((a) => a && a.id === actId && typeof a.path === 'string' && a.path);
+    return found ? found.path : '';
+  };
+  const fallbackRoute = serviceRow && typeof serviceRow.route === 'string' && serviceRow.route ? serviceRow.route : '';
   const service = hasManagedService
     ? {
       id: String(serviceRow.id || id),
       up: serviceRow.up === true,
-      port: serviceRow.port != null ? String(serviceRow.port) : '',
+      port: serviceRow.port != null
+        ? String(serviceRow.port)
+        : (Array.isArray(serviceRow.ports) && serviceRow.ports.length ? serviceRow.ports.join('/') : ''),
       ownerPlugin: String(serviceRow.ownerPlugin),
       tokenFamily: String(serviceRow.tokenFamily),
-      route: typeof serviceRow.route === 'string' && serviceRow.route ? serviceRow.route : '',
+      route: fallbackRoute || actionPath('start') || actionPath('stop') || actionPath('restart'),
+      startPath: actionPath('start') || fallbackRoute,
+      stopPath: actionPath('stop') || actionPath('shutdown') || fallbackRoute,
+      restartPath: actionPath('restart') || fallbackRoute,
     }
     : null;
+  const hasNativeServiceBar = NATIVE_SERVICE_BAR_PLUGINS.has(id);
 
   return {
     id,
@@ -106,6 +129,8 @@ export function describePluginChromeModel(plugin, serviceRow = null) {
     updatePolicyLabel: UPDATE_POLICY_TEXT[updatePolicy] || UPDATE_POLICY_TEXT.manual,
     upstream,
     service,
+    hasNativeServiceBar,
+    showChromeServiceButtons: Boolean(service && service.route && !hasNativeServiceBar),
     canDisable: !isProtected && enabled,
     canReload: enabled,
     canCheckZipUpdate: !isProtected && updatePolicy === 'verified_zip',
@@ -145,28 +170,29 @@ export async function mountPluginChrome(hostEl, options) {
   bar.dataset.pluginId = model.id;
 
   const left = el('div', 'plugin-chrome-meta');
-  const ledCls = !model.enabled
-    ? 'state-unknown'
-    : (model.service
-      ? (model.service.up ? 'state-ok' : 'state-degraded')
-      : (model.status === 'ok' ? 'state-ok' : 'state-degraded'));
-  const led = el('span', 'led ' + ledCls);
-  const stateLabel = !model.enabled
-    ? '已停用'
-    : (model.service
-      ? (model.service.up
-        ? '运行中' + (model.service.port ? ' (:' + model.service.port + ')' : '')
-        : '插件已启用 · 服务待命' + (model.service.port ? ' (:' + model.service.port + ')' : ''))
-      : (model.isProtected ? '核心底座 · 受保护运行' : '插件已启用'));
-  const stateEl = el('span', 'plugin-chrome-state', stateLabel);
+  if (!model.hasNativeServiceBar) {
+    const ledCls = !model.enabled
+      ? 'state-unknown'
+      : (model.service
+        ? (model.service.up ? 'state-ok' : 'state-degraded')
+        : (model.status === 'ok' ? 'state-ok' : 'state-degraded'));
+    const led = el('span', 'led ' + ledCls);
+    const stateLabel = !model.enabled
+      ? '已停用'
+      : (model.service
+        ? (model.service.up
+          ? '运行中' + (model.service.port ? ' (:' + model.service.port + ')' : '')
+          : '插件已启用 · 服务待命' + (model.service.port ? ' (:' + model.service.port + ')' : ''))
+        : (model.isProtected ? '核心底座 · 受保护运行' : '插件已启用'));
+    left.appendChild(led);
+    left.appendChild(el('span', 'plugin-chrome-state', stateLabel));
+  }
   const verEl = el('span', 'plugin-chrome-pill', 'v' + model.version);
   const polEl = el(
     'span',
     'plugin-chrome-pill',
     model.isProtected ? '核心保护' : model.updatePolicyLabel,
   );
-  left.appendChild(led);
-  left.appendChild(stateEl);
   left.appendChild(verEl);
   left.appendChild(polEl);
 
@@ -205,16 +231,17 @@ export async function mountPluginChrome(hostEl, options) {
 
   const confirmSlot = el('div', 'plugin-chrome-confirm');
 
-  // 1. Service start / stop / restart (strictly scoped to plugin's own tokenFamily)
-  if (model.service && model.service.route) {
+  // 1. Service start / stop / restart (ONLY when plugin has a managed service and lacks its own native bar)
+  if (model.showChromeServiceButtons && model.service) {
     const svc = model.service;
-    const runSvc = async (action, label, buttonEl) => {
+    const runSvc = async (action, urlPath, label, buttonEl) => {
+      if (!urlPath) return;
       showNotice(label + '中…', 'info');
       const res = await postWithWriteGate(ctx, {
         pluginId: svc.ownerPlugin,
         family: svc.tokenFamily,
         action,
-        url: svc.route,
+        url: urlPath,
         body: { action },
         buttonEl,
         lockKey: 'chrome:svc:' + svc.id + ':' + action,
@@ -229,24 +256,28 @@ export async function mountPluginChrome(hostEl, options) {
       if (typeof onRefresh === 'function') onRefresh();
     };
 
-    if (!svc.up) {
+    if (!svc.up && svc.startPath) {
       const startBtn = el('button', 'tool-btn is-active', '启动服务');
       startBtn.type = 'button';
-      startBtn.addEventListener('click', () => { void runSvc('start', '启动服务', startBtn); });
+      startBtn.addEventListener('click', () => { void runSvc('start', svc.startPath, '启动服务', startBtn); });
       right.appendChild(startBtn);
-    } else {
-      const restartBtn = el('button', 'tool-btn', '重启服务');
-      restartBtn.type = 'button';
-      createInlineConfirm(restartBtn, { confirmText: '再点确认重启', ttlMs: 4000 }).onClick(() => {
-        void runSvc('restart', '重启服务', restartBtn);
-      });
-      const stopBtn = el('button', 'tool-btn is-danger', '停止服务');
-      stopBtn.type = 'button';
-      createInlineConfirm(stopBtn, { confirmText: '再点确认停止', ttlMs: 4000 }).onClick(() => {
-        void runSvc('stop', '停止服务', stopBtn);
-      });
-      right.appendChild(restartBtn);
-      right.appendChild(stopBtn);
+    } else if (svc.up) {
+      if (svc.restartPath) {
+        const restartBtn = el('button', 'tool-btn', '重启服务');
+        restartBtn.type = 'button';
+        createInlineConfirm(restartBtn, { confirmText: '再点确认重启', ttlMs: 4000 }).onClick(() => {
+          void runSvc('restart', svc.restartPath, '重启服务', restartBtn);
+        });
+        right.appendChild(restartBtn);
+      }
+      if (svc.stopPath) {
+        const stopBtn = el('button', 'tool-btn is-danger', '停止服务');
+        stopBtn.type = 'button';
+        createInlineConfirm(stopBtn, { confirmText: '再点确认停止', ttlMs: 4000 }).onClick(() => {
+          void runSvc('stop', svc.stopPath, '停止服务', stopBtn);
+        });
+        right.appendChild(stopBtn);
+      }
     }
   }
 

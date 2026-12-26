@@ -761,7 +761,7 @@ html[data-motion="off"] .nav-group-arrow svg { transition: none; }
 
 /* 页面内容根（.blocks / .plugin-root / *-page）：吃掉剩余高度并在内部滚动。
    窗口再小，整壳也不会上下滑动，只有内容区动。 */
-.page-body > *:not(.tui-prompt) {
+.page-body > *:not(.tui-prompt):not(.plugin-chrome-slot) {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
@@ -5558,17 +5558,25 @@ html[data-wireframe-glow='on']
 
 
 /* ========== 通用插件控制条 (.plugin-chrome-*) 与总览驾驶舱 (.ov-*) ========== */
-.plugin-chrome-slot { display: block; flex: 0 0 auto; width: 100%; margin-bottom: 12px; box-sizing: border-box; }
+.plugin-chrome-slot {
+  display: block;
+  flex: 0 0 auto;
+  overflow: visible;
+  width: 100%;
+  margin-bottom: 8px;
+  box-sizing: border-box;
+}
 .plugin-chrome-slot:empty { display: none; margin-bottom: 0; }
 .plugin-chrome-bar {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 12px;
+  padding: 2px 0 8px;
   margin-bottom: 0;
   box-sizing: border-box;
-  background: var(--bg);
-  border: 1px solid var(--line-strong);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
 }
 .plugin-chrome-row {
   display: flex;
