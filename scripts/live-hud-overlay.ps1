@@ -141,8 +141,8 @@ $orbXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="TARS ORB"
-        Width="252"
-        Height="42"
+        Width="260"
+        Height="50"
         WindowStyle="None"
         WindowStartupLocation="Manual"
         AllowsTransparency="True"
@@ -156,8 +156,11 @@ $orbXaml = @"
           BorderThickness="1"
           Background="#F00B1118"
           Padding="8,4,6,4"
-          Margin="2"
+          Margin="6"
           Cursor="SizeAll">
+    <Border.Effect>
+      <DropShadowEffect x:Name="OrbGlow" BlurRadius="8" ShadowDepth="0" Color="#58c4dc" Opacity="0.18"/>
+    </Border.Effect>
     <Grid x:Name="OrbDragBar" Background="Transparent">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="Auto"/>
@@ -287,6 +290,7 @@ $reticleXaml = @"
 
 $orbWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$orbXaml)))
 $orbCard = $orbWin.FindName('OrbCard')
+$orbGlow = $orbWin.FindName('OrbGlow')
 $orbDragBar = $orbWin.FindName('OrbDragBar')
 $ledDot = $orbWin.FindName('LedDot')
 $modeText = $orbWin.FindName('ModeText')
@@ -802,7 +806,7 @@ $retWin.Add_SourceInitialized({
 
 # ==================== 33ms Animation, Tracking & Safety Loop ====================
 $uiTimer = New-Object System.Windows.Threading.DispatcherTimer
-$uiTimer.Interval = [TimeSpan]::FromMilliseconds(80)
+$uiTimer.Interval = [TimeSpan]::FromMilliseconds(50)
 $lastAppliedClickThrough = $null
 $capCurOpacity = 0.0
 
@@ -859,9 +863,38 @@ $uiTimer.Add_Tick({
     $ledDot.Fill = if ($agentBusy) { $brushWarn } elseif ($state.SseConnected) { $brushOk } else { $brushBad }
     $modeText.Text = if ($modeShortLabels.ContainsKey($state.Mode)) { $modeShortLabels[$state.Mode] } else { [string]$state.Mode }
     $modeText.Foreground = if ($state.Mode -eq 'control') { $brushWarn } else { $brushCyan }
-    $orbCard.BorderBrush = if ($state.Mode -eq 'control') { $brushWarn } else { (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#6658c4dc') }
     $btnLock.Content = if ($ct) { '解' } else { '锁' }
     $btnLock.Foreground = if ($ct) { $brushWarn } else { $brushDim }
+  }
+  # State-synced fluorescent breathing glow on the instrument Status Badge border + LED
+  $glowColorHex = if (-not $state.SseConnected) { '#f85149' } else {
+    switch ([string]$state.AgentStatus) {
+      'observing' { '#58c4dc' }
+      'thinking'  { '#3fb950' }
+      'acting'    { '#e3b341' }
+      'retrying'  { '#f85149' }
+      default {
+        if ($isSpeakingNow) { '#58c4dc' }
+        elseif ($state.Mode -eq 'control') { '#e3b341' }
+        else { '#58c4dc' }
+      }
+    }
+  }
+  $glowBrush = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($glowColorHex)
+  $glowColor = ([System.Windows.Media.ColorConverter]::ConvertFromString($glowColorHex))
+  $orbGlow.Color = $glowColor
+  $orbCard.BorderBrush = $glowBrush
+  if ($agentBusy -or $isSpeakingNow) {
+    $periodDiv = if ([string]$state.AgentStatus -in @('acting', 'retrying')) { 1100000.0 } else { 2200000.0 }
+    $wave = 0.5 + 0.5 * [Math]::Sin($nowUtc.Ticks / $periodDiv)
+    $orbGlow.BlurRadius = 6.0 + ($wave * 10.0)
+    $orbGlow.Opacity = 0.25 + ($wave * 0.65)
+    $ledDot.Fill = $glowBrush
+    $ledDot.Opacity = 0.45 + ($wave * 0.55)
+  } else {
+    $orbGlow.BlurRadius = 5.0
+    $orbGlow.Opacity = if ($state.Mode -eq 'control') { 0.26 } else { 0.14 }
+    $ledDot.Opacity = 1.0
   }
   $btnStop.Visibility = if ($agentBusy -or $isSpeakingNow) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
 
