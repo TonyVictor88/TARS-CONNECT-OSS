@@ -3329,8 +3329,14 @@ function buildLiveHudDock(ui, ctx, state) {
     }
   };
 
-  const overlayBtn = pseudoButton(ui, '打开桌面浮窗', 'see-obs-btn is-primary', () => { void toggleOverlay(); });
-  const lockBtn = pseudoButton(ui, '穿透锁：关', 'see-obs-btn is-ghost', () => { void toggleClickThrough(); });
+  const overlayBtn = pseudoButton(ui, '桌面浮窗', 'see-obs-btn is-ghost', () => { void toggleOverlay(); });
+  const lockBtn = pseudoButton(ui, '穿透：关', 'see-obs-btn is-ghost', () => { void toggleClickThrough(); });
+  lockBtn.setAttribute('data-tars-tip', '切换桌面浮窗鼠标穿透锁（热键 Alt+Shift+L）');
+  const voiceToggleBtn = pseudoButton(ui, '语音：开', 'see-obs-btn is-ghost', () => {
+    const cur = !(hudState.config && hudState.config.autoSpeakReplies === false);
+    void saveHudPatch({ autoSpeakReplies: !cur });
+  });
+  voiceToggleBtn.setAttribute('data-tars-tip', '关闭后仅显示字幕、不调用 TTS 生成语音（更快且省显存）');
   const popoutBtn = pseudoButton(ui, '浏览器小窗', 'see-obs-btn is-ghost', () => { togglePopout(); });
 
   const voiceSelect = ui.el('select');
@@ -3358,7 +3364,10 @@ function buildLiveHudDock(ui, ctx, state) {
       modeBadge.setAttribute('data-tars-tip', c.mode === 'control' ? '准星操控模式：允许在桌面层标注操作提示' : '伴随只读模式：仅字幕与语音陪伴，硬锁禁止点击穿透输入');
       lockBtn.textContent = c.clickThrough ? '穿透：开' : '穿透：关';
       lockBtn.className = c.clickThrough ? 'see-obs-btn is-warn' : 'see-obs-btn is-ghost';
-      autoSpeakCtl.cb.checked = c.autoSpeakReplies !== false;
+      const speakOn = c.autoSpeakReplies !== false;
+      voiceToggleBtn.textContent = speakOn ? '语音：开' : '仅字幕';
+      voiceToggleBtn.className = speakOn ? 'see-obs-btn is-ghost' : 'see-obs-btn is-warn';
+      autoSpeakCtl.cb.checked = speakOn;
       mirrorWatchCtl.cb.checked = c.autoMirrorWatch !== false;
       overlayAudioCtl.cb.checked = c.overlayAudioEnabled !== false;
       if (c.ttsVoice && Array.from(voiceSelect.options).some((o) => o.value === c.ttsVoice)) {
@@ -3623,11 +3632,8 @@ function buildLiveHudDock(ui, ctx, state) {
       micListening: next,
       ...(next ? { autoBargeIn: true } : {}),
     });
-    if (next && hudState.config && hudState.config.autoSpeakReplies === false) {
-      void saveHudPatch({ autoSpeakReplies: true });
-    }
   });
-  duplexBtn.setAttribute('data-tars-tip', '一键开启实时麦克风监听 + 开口自动打断（VAD）+ 语音回复');
+  duplexBtn.setAttribute('data-tars-tip', '开启实时麦克风监听 + 开口自动打断（VAD）；是否合成语音由「语音：开 / 仅字幕」独立控制');
 
   const loopbackBtn = pseudoButton(ui, '原声字幕', 'see-obs-btn is-ghost', () => {
     void applyAudioDevicePatch({ loopbackListening: !audioDevState.loopbackListening });
@@ -3650,7 +3656,7 @@ function buildLiveHudDock(ui, ctx, state) {
   ctrlRow.style.gap = '6px';
   ctrlRow.style.flexWrap = 'wrap';
   ctrlRow.style.alignItems = 'center';
-  ctrlRow.append(duplexBtn, overlayBtn, loopbackBtn, interruptBtn, settingsBtn);
+  ctrlRow.append(duplexBtn, overlayBtn, lockBtn, loopbackBtn, voiceToggleBtn, interruptBtn, settingsBtn);
 
   const advRow = ui.el('div');
   advRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
@@ -3658,7 +3664,7 @@ function buildLiveHudDock(ui, ctx, state) {
   const controlModeBtn = pseudoButton(ui, '准星操控', 'see-obs-btn is-ghost', () => { void doHudMode('control'); });
   const recapBtn = pseudoButton(ui, '沉淀复盘', 'see-obs-btn is-ghost', () => { void triggerManualRecap(); });
   recapBtn.setAttribute('data-tars-tip', '将本轮陪看/对话压缩写入私有存档与 QQ 私聊工作记忆');
-  advRow.append(companionModeBtn, controlModeBtn, lockBtn, recapBtn, popoutBtn);
+  advRow.append(companionModeBtn, controlModeBtn, recapBtn, popoutBtn);
 
   const optsRow = ui.el('div');
   optsRow.style.cssText = 'display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:6px 0 0;border-top:1px solid var(--line);';
@@ -3670,7 +3676,7 @@ function buildLiveHudDock(ui, ctx, state) {
     void saveHudPatch({ ttsVoice: voiceSelect.value });
   });
   overlayAudioCtl.lbl.setAttribute('data-tars-tip', '开启后桌面浮窗运行时由浮窗独占发声，避免与网页双响回声');
-  optsRow.append(voiceWrap, autoSpeakCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
+  optsRow.append(voiceWrap, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
 
   /* --- 音频设备选择（收纳进设置抽屉） --- */
   const devPanel = ui.el('div');

@@ -1895,6 +1895,24 @@ export default {
             const sysSub = hudBus.pushSubtitle({ role: 'system', speaker: '系统', text: notice });
             return ctx.json(res, 200, { ok: true, brainLane, brainMs, userSubtitle, systemSubtitle: sysSub, brainError, speechChunks: [] });
           }
+          if (cfg.autoSpeakReplies === false) {
+            const assistantSubtitle = hudBus.pushSubtitle({
+              role: 'assistant',
+              speaker: typeof body?.assistantSpeaker === 'string' ? body.assistantSpeaker : '伙伴',
+              text: replyText,
+            });
+            return ctx.json(res, 200, {
+              ok: true,
+              brainLane,
+              brainMs,
+              ttsSkipped: true,
+              userSubtitle,
+              assistantSubtitle,
+              assistantReply: replyText,
+              generation: hudBus.getSnapshot().generation,
+              speechChunks: [],
+            });
+          }
           const enqueued = hudBus.enqueueAssistantSpeech(replyText, {
             speaker: typeof body?.assistantSpeaker === 'string' ? body.assistantSpeaker : '伙伴',
           });
