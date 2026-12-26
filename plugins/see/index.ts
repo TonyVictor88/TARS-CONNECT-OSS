@@ -1802,14 +1802,20 @@ export default {
           const recentSubs = hudBus.getSnapshot().subtitles
             .filter((s) => s.id !== userSubtitle?.id && (s.role === 'user' || s.role === 'assistant'))
             .slice(-6);
-          const modeLabel = cfg.mode === 'control' ? '准星操控（可直接执行 click/dclick 或标注）' : '伴随只读（仅可画 box/circle/arrow 标注指引，不可点击）';
+          const modeLabel = cfg.mode === 'control'
+            ? '准星操控（可看全屏并直接执行 click/dclick 或标注）'
+            : '伴随只读（可看全屏并画 box/circle/arrow 指引，不可直接点击；若用户要求代为点击，请先圈出目标并简短提示切到「准星操控」模式）';
           const sysParts = [
             `你是陪伴在用户桌面旁的 AI 伙伴。当前模式：${modeLabel}。`,
-            '请用 1 句简短自然的中文口语直接回应（尽量不超过 20 字），不要使用 Markdown 或星号。',
+            '你可以看到用户的整个桌面（不只是 TARS-CONNECT 控制台），绝不要说“只能在当前界面/控制台操作”。',
+            '请用 1 句简短自然的中文口语直接回应（尽量不超过 24 字），不要使用 Markdown 或星号。',
             screenImageB64
               ? '你已直接收到用户此刻的屏幕截图和前台控件坐标，请直接根据画面回答，绝不要说看不到屏幕或让用户截图。'
-              : '若要指引或点击控件，可在句尾附加 [[ACTION:{"kind":"box|circle|arrow|click|dclick","x":0.5,"y":0.5,"label":"目标"}]]。',
-          ];
+              : '',
+            cfg.mode === 'control'
+              ? '若用户要点击、播放、暂停或操作某个按钮/位置，请在句尾附加 [[ACTION:{"kind":"click","x":0.5,"y":0.5,"label":"按钮名"}]]（x/y 为 0-1 相对屏幕坐标，也可改用 dclick/box/circle/arrow）。'
+              : '若要指向或圈出某个按钮/位置，请在句尾附加 [[ACTION:{"kind":"circle","x":0.5,"y":0.5,"label":"按钮名"}]]（x/y 为 0-1 相对屏幕坐标，也可改用 box/arrow/highlight）。',
+          ].filter(Boolean);
           if (screenContext) {
             sysParts.push(screenContext);
           }
