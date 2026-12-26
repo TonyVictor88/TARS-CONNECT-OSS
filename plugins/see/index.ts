@@ -1719,43 +1719,47 @@ export default {
             const tokResp = await fetch(`${selfOrigin}/api/tokens`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ pluginId: 'chat', family: 'chat', action: 'send' }),
+              body: JSON.stringify({ pluginId: 'chat', family: 'chat', action: 'chat-reset' }),
             });
-            const tokData = (await tokResp.json().catch(() => ({}))) as { token?: string };
-            const chatResp = await fetch(`${selfOrigin}/api/chat/send`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(tokData.token ? { 'X-Tars-Token': tokData.token } : {}),
-              },
-              body: JSON.stringify({ text, source: 'see-hud' }),
-            });
-            const chatJson = (await chatResp.json().catch(() => ({}))) as {
-              ok?: boolean; reply?: string; text?: string; queued?: boolean; assistant?: { text?: string }; error?: string;
-            };
-            if (chatResp.ok && chatJson.ok !== false) {
-              replyText = String(chatJson.reply || chatJson.assistant?.text || chatJson.text || '').trim();
-              if (!replyText && chatJson.queued === true) {
-                const deadline = Date.now() + 45_000;
-                while (Date.now() < deadline) {
-                  if (hudBus.getSnapshot().generation !== genBefore) break;
-                  await new Promise((r) => setTimeout(r, 150));
-                  const nowMsgs = await fetchChatMessages();
-                  for (let i = nowMsgs.length - 1; i >= 0; i--) {
-                    const m = nowMsgs[i];
-                    if (!m || m.role !== 'assistant') continue;
-                    const key = String(m.id || m.at || '');
-                    const isNew = (key && !beforeIds.has(key)) || i >= beforeCount;
-                    if (isNew && typeof m.text === 'string' && m.text.trim()) {
-                      replyText = m.text.trim();
-                      break;
-                    }
-                  }
-                  if (replyText) break;
-                }
-              }
+            const tokData = (await tokResp.json().catch(() => ({}))) as { token?: string; error?: string };
+            if (!tokResp.ok || !tokData.token) {
+              brainError = String(tokData.error || `token_mint_http_${tokResp.status}`);
             } else {
-              brainError = String(chatJson.error || `chat_http_${chatResp.status}`);
+              const chatResp = await fetch(`${selfOrigin}/api/chat/send`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Tars-Token': tokData.token,
+                },
+                body: JSON.stringify({ text, source: 'see-hud' }),
+              });
+              const chatJson = (await chatResp.json().catch(() => ({}))) as {
+                ok?: boolean; reply?: string; text?: string; queued?: boolean; assistant?: { text?: string }; error?: string;
+              };
+              if (chatResp.ok && chatJson.ok !== false) {
+                replyText = String(chatJson.reply || chatJson.assistant?.text || chatJson.text || '').trim();
+                if (!replyText && chatJson.queued === true) {
+                  const deadline = Date.now() + 45_000;
+                  while (Date.now() < deadline) {
+                    if (hudBus.getSnapshot().generation !== genBefore) break;
+                    await new Promise((r) => setTimeout(r, 150));
+                    const nowMsgs = await fetchChatMessages();
+                    for (let i = nowMsgs.length - 1; i >= 0; i--) {
+                      const m = nowMsgs[i];
+                      if (!m || m.role !== 'assistant') continue;
+                      const key = String(m.id || m.at || '');
+                      const isNew = (key && !beforeIds.has(key)) || i >= beforeCount;
+                      if (isNew && typeof m.text === 'string' && m.text.trim()) {
+                        replyText = m.text.trim();
+                        break;
+                      }
+                    }
+                    if (replyText) break;
+                  }
+                }
+              } else {
+                brainError = String(chatJson.error || `chat_http_${chatResp.status}`);
+              }
             }
           } catch (err) {
             brainError = String((err as Error)?.message || 'chat_unreachable');
