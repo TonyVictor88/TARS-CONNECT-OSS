@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.4.13 (2026-12-26)
+清零 `v0.4.12` 独立复测全部 8 项问题，采用全新补丁版本号发布以确保更新器可正确检测到版本变更（解决 `412-04`）。
+
+### 关键修复（v0.4.12 复测全量闭环）
+- **412-01 实体提案审批跨进程互斥锁**：`server/core/entity-pack.mjs` 新增同槽 `entity-tx.lock` 跨进程锁。审批写入与崩后恢复共用互斥锁；普通读取遇到活跃写事务绝不回滚或删除 `entity-tx.json`，而是安全返回事务前的一致快照，并发写入返回 `entity_tx_busy`；持有进程退出后自动回收陈旧锁并完成恢复。
+- **412-02 大脑选择文件损坏 fail-closed**：`server/routes/brains-api.ts` 新增 `readBrainSelectionStrict()` 严格区分「首次缺失」与「文件损坏/不可读/缺 `brainId`」。损坏或 `{}` 时 `GET /api/brains` 报 `selectionCorrupt: true`（`activeBrainId: null`），`POST /api/chat/send` 返回 `503`（`recorded: false`），绝不静默回退到旧 Lite 地址或覆盖原件。
+- **412-03 宽屏总览与窄屏拓扑布局修复**：`ui/layout-wide.css` 移除 `#overview` 下脆弱的 `.block:nth-child` 12 栏规则，改回整宽弹性纵排，修复 `>=1920px` 下状态栏被挤压至 `122px` 的问题；`ui/styles.css` 补充 `@media (max-width: 1180px)` 单栏折行规则，消除 `1024px` 拓扑卡片重叠。
+- **412-04 正式补丁版本号升级**：从 `0.4.12` 递增至 **`0.4.13`**，避免同版本替换附件导致更新器检测不到变化。
+- **412-05 Core 与 Full 安装形态解耦**：`plugins/overview/ui.js` 新增 `detectInstallMode()`，严格区分安装形态（`core` / `full`）、实际聊天路径（`lite` / `bridge`）与服务可用性；`core` 包 Lite 直聊正常时不再误标 `FULL` 或建议拉起未安装的 QQ 桥。
+- **412-06 单源日志按需读取与尾读预算**：`plugins/console/index.ts` 新增 `512 KiB` 首次尾读预算与按文件元信息（`resolvedPath + name + ino + birth + size + mtimeMs`）键控的 `countCache`；选中小日志重复轮询时，无关大日志不再被整文件重复读取。
+- **412-07 日志增量游标文件代次（`fileSig`）**：复合游标支持可选 `offset@fileSig` 代次标记（100% 兼容旧 `b=...,s=...,w=...`），同长度新日志文件轮转立即触发 `reset: true` 并完整读取新文件开头。
+- **412-08 本机兼容接口真实标签**：`plugins/chat/index.ts` 与 `plugins/chat/ui.js` 对 `openai-compat` / `lite` 端点区分回环与远端，诚实标注为「兼容接口 · 本机地址，计费未知」（`本机兼容`）或「兼容接口 · 路由/计费未知」（`兼容接口`），不再误标「线上云端」。
+
 ## v0.4.12 (2026-12-26)
 清零 `v0.4.11` 独立复测全部 5 项缺陷，落地总览驾驶舱与通用插件控制条重构，并将控制台日志升级为动态多源发现。
 

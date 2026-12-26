@@ -366,17 +366,93 @@ function slotPaths(repoRoot, slotId, opts = {}) {
     pendingFile: path.join(slotDir, 'entity-pending.json'),
     auditFile: path.join(slotDir, 'entity-audit.jsonl'),
     txFile: path.join(slotDir, 'entity-tx.json'),
+    txLockFile: path.join(slotDir, 'entity-tx.lock'),
   };
 }
 
-/**
- * Journaled crash/EBUSY recovery for 3-file entity proposal approvals.
- * Restores only files whose current disk content still matches the uncommitted
- * transaction payload (never clobbering newer owner manual edits).
- */
-export function recoverEntityTx(repoRoot, slotId, opts = {}) {
-  if (!isValidSlotId(slotId)) throw new Error('invalid_slot_id');
-  const paths = slotPaths(repoRoot, slotId, opts);
+function isPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    // EPERM means the process exists but belongs to another user; ESRCH means dead.
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+function tryAcquireEntityTxLock(lockFile, timeoutMs = 0) {
+  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  while (true) {
+    try {
+      const fd = fs.openSync(lockFile, 'wx');
+      try {
+        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }) + '\n', 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      return true;
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') throw err;
+      // Reclaim stale lock ONLY if the recorded owner PID is definitively dead (or unreadable & old).
+      try {
+        const raw = fs.readFileSync(lockFile, 'utf8');
+        const info = JSON.parse(raw);
+        if (info && Number.isInteger(Number(info.pid)) && !isPidAlive(info.pid)) {
+          fs.unlinkSync(lockFile);
+          continue;
+        }
+      } catch {
+        try {
+          const st = fs.statSync(lockFile);
+          if (Date.now() - st.mtimeMs > 15_000) {
+            fs.unlinkSync(lockFile);
+            continue;
+          }
+        } catch {
+          // lock vanished, retry immediately
+          continue;
+        }
+      }
+      if (Date.now() >= deadline) return false;
+      const pauseUntil = Date.now() + 15;
+      while (Date.now() < pauseUntil) {
+        // short synchronous spin-wait bounded by timeoutMs
+      }
+    }
+  }
+}
+
+function releaseEntityTxLock(lockFile) {
+  try {
+    if (fs.existsSync(lockFile)) {
+      const info = readJsonSafe(lockFile);
+      if (!info || info.pid === process.pid) {
+        fs.unlinkSync(lockFile);
+      }
+    }
+  } catch {
+    // non-fatal cleanup
+  }
+}
+
+function isEntityTxActive(paths) {
+  if (!fs.existsSync(paths.txLockFile)) return false;
+  try {
+    const info = readJsonSafe(paths.txLockFile);
+    if (info && Number.isInteger(Number(info.pid))) {
+      return isPidAlive(info.pid);
+    }
+    const st = fs.statSync(paths.txLockFile);
+    return Date.now() - st.mtimeMs <= 15_000;
+  } catch {
+    return false;
+  }
+}
+
+function recoverEntityTxUnlocked(paths) {
   if (!fs.existsSync(paths.txFile)) {
     return { ok: true, recovered: false };
   }
@@ -404,6 +480,25 @@ export function recoverEntityTx(repoRoot, slotId, opts = {}) {
     fs.unlinkSync(paths.txFile);
   }
   return { ok: true, recovered: true, proposalId: tx.proposalId || null };
+}
+
+/**
+ * Journaled crash/EBUSY recovery for 3-file entity proposal approvals.
+ * Synchronized across processes via `entity-tx.lock`: NEVER rolls back an
+ * in-flight transaction owned by another live process!
+ */
+export function recoverEntityTx(repoRoot, slotId, opts = {}) {
+  if (!isValidSlotId(slotId)) throw new Error('invalid_slot_id');
+  const paths = slotPaths(repoRoot, slotId, opts);
+  const acquired = tryAcquireEntityTxLock(paths.txLockFile, opts.lockTimeoutMs ?? 0);
+  if (!acquired) {
+    return { ok: true, recovered: false, busy: true };
+  }
+  try {
+    return recoverEntityTxUnlocked(paths);
+  } finally {
+    releaseEntityTxLock(paths.txLockFile);
+  }
 }
 
 function appendAuditEntry(auditFile, entry) {
@@ -559,16 +654,34 @@ function statSlotAssets(slotDir, repoRoot) {
 export function loadEntityPack(repoRoot, opts = {}) {
   const savesRoot = getSavesRoot(repoRoot, opts);
   const slotId = isValidSlotId(opts.slotId) ? opts.slotId : resolveActiveSlotId(repoRoot, opts);
-  try {
-    recoverEntityTx(repoRoot, slotId, opts);
-  } catch {
-    // Keep read path non-fatal if target file is still transiently locked;
-    // mutation paths enforce strict recovery before allowing verdicts.
+  const paths = slotPaths(repoRoot, slotId, opts);
+  // Read path must NEVER roll back an active write transaction held by another live process!
+  // Only recover if a stale tx journal exists AND no live process holds entity-tx.lock.
+  let rawEntity = null;
+  if (fs.existsSync(paths.txFile)) {
+    if (!isEntityTxActive(paths)) {
+      try {
+        recoverEntityTx(repoRoot, slotId, { ...opts, lockTimeoutMs: 0 });
+      } catch {
+        // Keep read path non-fatal if target file is still transiently locked.
+      }
+    } else {
+      // Active write transaction in another live process: serve pre-tx consistent entity snapshot!
+      const tx = readJsonSafe(paths.txFile);
+      const entEntry = Array.isArray(tx?.files)
+        ? tx.files.find((f) => f && path.resolve(String(f.path || '')) === path.resolve(paths.entityFile))
+        : null;
+      if (entEntry && entEntry.existed && typeof entEntry.raw === 'string') {
+        try {
+          rawEntity = JSON.parse(entEntry.raw);
+        } catch {
+          rawEntity = null;
+        }
+      }
+    }
   }
-  const slotDir = path.join(savesRoot, slotId);
-  assertInsideDir(savesRoot, slotDir);
-  const entityFile = path.join(slotDir, 'entity.json');
-  const raw = readJsonSafe(entityFile);
+  const slotDir = paths.slotDir;
+  const raw = rawEntity !== null ? rawEntity : readJsonSafe(paths.entityFile);
   const config = normalizeEntityConfig(raw);
   const stats = statSlotAssets(slotDir, repoRoot);
   return {
@@ -934,129 +1047,138 @@ export function getEntityDriftStatus(repoRoot, opts = {}) {
 export function resolvePendingEntityProposal(repoRoot, slotId, proposalId, decision, opts = {}) {
   if (!isValidSlotId(slotId)) throw new Error('invalid_slot_id');
   if (decision !== 'approve' && decision !== 'reject') throw new Error('invalid_decision');
-  // Must finish recovering any prior aborted 3-file approval before allowing a new verdict.
-  recoverEntityTx(repoRoot, slotId, opts);
   const paths = slotPaths(repoRoot, slotId, opts);
-  const pending = readPendingList(paths.pendingFile);
-  const idx = pending.findIndex((p) => p.id === proposalId);
-  if (idx < 0) {
-    return { ok: false, error: 'proposal_not_found' };
+  const acquired = tryAcquireEntityTxLock(paths.txLockFile, opts.lockTimeoutMs ?? 3000);
+  if (!acquired) {
+    return { ok: false, error: 'entity_tx_busy' };
   }
-  const proposal = pending[idx];
-  const remaining = pending.filter((_, i) => i !== idx);
+  try {
+    // Re-check and recover any aborted prior 3-file approval under the exclusive cross-process lock.
+    recoverEntityTxUnlocked(paths);
+    const pending = readPendingList(paths.pendingFile);
+    const idx = pending.findIndex((p) => p.id === proposalId);
+    if (idx < 0) {
+      return { ok: false, error: 'proposal_not_found' };
+    }
+    const proposal = pending[idx];
+    const remaining = pending.filter((_, i) => i !== idx);
 
-  const now = Date.now();
-  if (decision === 'approve') {
-    const before = normalizeEntityConfig(readJsonSafe(paths.entityFile));
-    const cand = normalizeEntityConfig(proposal.candidate);
-    const allowedSet = new Set(ALLOWED_SELF_EDIT_FIELDS);
-    const requestedFields = Array.isArray(proposal.changedFields) && proposal.changedFields.length > 0
-      ? proposal.changedFields.filter((f) => allowedSet.has(f))
-      : [...ALLOWED_SELF_EDIT_FIELDS];
-    const fieldsToApply = new Set(requestedFields);
+    const now = Date.now();
+    if (decision === 'approve') {
+      const before = normalizeEntityConfig(readJsonSafe(paths.entityFile));
+      const cand = normalizeEntityConfig(proposal.candidate);
+      const allowedSet = new Set(ALLOWED_SELF_EDIT_FIELDS);
+      const requestedFields = Array.isArray(proposal.changedFields) && proposal.changedFields.length > 0
+        ? proposal.changedFields.filter((f) => allowedSet.has(f))
+        : [...ALLOWED_SELF_EDIT_FIELDS];
+      const fieldsToApply = new Set(requestedFields);
 
-    // Safe merge: keep all owner-locked fields strictly from `before` so approving an
-    // older pending proposal never clobbers newer owner edits or pinned dates.
-    const merged = {
-      ...before,
-      displayName: before.displayName,
-      ownerLabel: before.ownerLabel,
-      mustReplyKeywords: [...before.mustReplyKeywords],
-      recommendedKeywords: [...before.recommendedKeywords],
-      selfEditPolicy: { ...before.selfEditPolicy },
-    };
-    if (fieldsToApply.has('personaSummary')) {
-      merged.personaSummary = cand.personaSummary;
-    }
-    if (fieldsToApply.has('nicknames')) {
-      merged.nicknames = [...before.nicknames, ...cand.nicknames];
-    }
-    if (fieldsToApply.has('evolvingNotes')) {
-      merged.evolvingNotes = cand.evolvingNotes;
-    }
-    if (fieldsToApply.has('customDates')) {
-      const preserved = before.customDates.filter((d) => d && d.pinnedByOwner === true);
-      const seen = new Set(preserved.map((d) => `${d.mmdd}:${d.label}`));
-      const extra = [];
-      for (const d of cand.customDates) {
-        const k = `${d.mmdd}:${d.label}`;
-        if (seen.has(k)) continue;
-        seen.add(k);
-        extra.push({ ...d, pinnedByOwner: false });
-      }
-      merged.customDates = [...preserved, ...extra];
-    }
-    const nextCfg = normalizeEntityConfig(merged);
-    const entityRaw = JSON.stringify({ ...nextCfg, updatedAt: now }, null, 2) + '\n';
-    const baselineRaw = JSON.stringify({ at: now, actor: 'owner', config: nextCfg }, null, 2) + '\n';
-    const pendingRaw = JSON.stringify(remaining, null, 2) + '\n';
-
-    const snapFile = (filePath, expectedNewRaw) => {
-      const existed = fs.existsSync(filePath);
-      const raw = existed ? fs.readFileSync(filePath, 'utf8') : null;
-      return {
-        path: filePath,
-        existed,
-        raw,
-        origSha256: raw !== null ? sha256Text(raw) : null,
-        expectedNewSha256: sha256Text(expectedNewRaw),
+      // Safe merge: keep all owner-locked fields strictly from `before` so approving an
+      // older pending proposal never clobbers newer owner edits or pinned dates.
+      const merged = {
+        ...before,
+        displayName: before.displayName,
+        ownerLabel: before.ownerLabel,
+        mustReplyKeywords: [...before.mustReplyKeywords],
+        recommendedKeywords: [...before.recommendedKeywords],
+        selfEditPolicy: { ...before.selfEditPolicy },
       };
-    };
-
-    const txRecord = {
-      schema: 'tars-entity-tx-v1',
-      proposalId,
-      startedAt: now,
-      files: [
-        snapFile(paths.entityFile, entityRaw),
-        snapFile(paths.baselineFile, baselineRaw),
-        snapFile(paths.pendingFile, pendingRaw),
-      ],
-    };
-
-    // Journal original state BEFORE touching any of the 3 target files so an EBUSY/crash
-    // at step 1, 2, or 3 rolls back cleanly immediately or on next boot/operation.
-    writeJsonAtomic(paths.txFile, txRecord);
-    try {
-      writeRawAtomic(paths.entityFile, entityRaw);
-      writeRawAtomic(paths.baselineFile, baselineRaw);
-      writeRawAtomic(paths.pendingFile, pendingRaw);
-      if (fs.existsSync(paths.txFile)) fs.unlinkSync(paths.txFile);
-    } catch (err) {
-      try {
-        recoverEntityTx(repoRoot, slotId, opts);
-      } catch {
-        // Leave entity-tx.json intact on disk so startup/next call completes rollback.
+      if (fieldsToApply.has('personaSummary')) {
+        merged.personaSummary = cand.personaSummary;
       }
-      throw err;
+      if (fieldsToApply.has('nicknames')) {
+        merged.nicknames = [...before.nicknames, ...cand.nicknames];
+      }
+      if (fieldsToApply.has('evolvingNotes')) {
+        merged.evolvingNotes = cand.evolvingNotes;
+      }
+      if (fieldsToApply.has('customDates')) {
+        const preserved = before.customDates.filter((d) => d && d.pinnedByOwner === true);
+        const seen = new Set(preserved.map((d) => `${d.mmdd}:${d.label}`));
+        const extra = [];
+        for (const d of cand.customDates) {
+          const k = `${d.mmdd}:${d.label}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          extra.push({ ...d, pinnedByOwner: false });
+        }
+        merged.customDates = [...preserved, ...extra];
+      }
+      const nextCfg = normalizeEntityConfig(merged);
+      const entityRaw = JSON.stringify({ ...nextCfg, updatedAt: now }, null, 2) + '\n';
+      const baselineRaw = JSON.stringify({ at: now, actor: 'owner', config: nextCfg }, null, 2) + '\n';
+      const pendingRaw = JSON.stringify(remaining, null, 2) + '\n';
+
+      const snapFile = (filePath, expectedNewRaw) => {
+        const existed = fs.existsSync(filePath);
+        const raw = existed ? fs.readFileSync(filePath, 'utf8') : null;
+        return {
+          path: filePath,
+          existed,
+          raw,
+          origSha256: raw !== null ? sha256Text(raw) : null,
+          expectedNewSha256: sha256Text(expectedNewRaw),
+        };
+      };
+
+      const txRecord = {
+        schema: 'tars-entity-tx-v1',
+        proposalId,
+        ownerPid: process.pid,
+        startedAt: now,
+        files: [
+          snapFile(paths.entityFile, entityRaw),
+          snapFile(paths.baselineFile, baselineRaw),
+          snapFile(paths.pendingFile, pendingRaw),
+        ],
+      };
+
+      // Journal original state BEFORE touching any of the 3 target files so an EBUSY/crash
+      // at step 1, 2, or 3 rolls back cleanly immediately or on next boot/operation.
+      writeJsonAtomic(paths.txFile, txRecord);
+      try {
+        writeRawAtomic(paths.entityFile, entityRaw);
+        writeRawAtomic(paths.baselineFile, baselineRaw);
+        writeRawAtomic(paths.pendingFile, pendingRaw);
+        if (fs.existsSync(paths.txFile)) fs.unlinkSync(paths.txFile);
+      } catch (err) {
+        try {
+          recoverEntityTxUnlocked(paths);
+        } catch {
+          // Leave entity-tx.json intact on disk so next call after lock clears completes rollback.
+        }
+        throw err;
+      }
+
+      appendAuditEntry(paths.auditFile, {
+        at: now,
+        actor: 'owner',
+        verdict: 'approved',
+        score: proposal.score || 0,
+        reasons: proposal.reasons || [],
+        changedFields: computeChangedFields(before, nextCfg),
+        before,
+        after: nextCfg,
+        note: `主人批准提案 ${proposalId}`,
+      });
+      return { ok: true, decision: 'approve', proposalId, config: nextCfg };
     }
+
+    writeJsonAtomic(paths.pendingFile, remaining);
 
     appendAuditEntry(paths.auditFile, {
       at: now,
       actor: 'owner',
-      verdict: 'approved',
+      verdict: 'rejected',
       score: proposal.score || 0,
       reasons: proposal.reasons || [],
-      changedFields: computeChangedFields(before, nextCfg),
-      before,
-      after: nextCfg,
-      note: `主人批准提案 ${proposalId}`,
+      changedFields: proposal.changedFields || [],
+      note: `主人驳回提案 ${proposalId}`,
     });
-    return { ok: true, decision: 'approve', proposalId, config: nextCfg };
+    return { ok: true, decision: 'reject', proposalId };
+  } finally {
+    releaseEntityTxLock(paths.txLockFile);
   }
-
-  writeJsonAtomic(paths.pendingFile, remaining);
-
-  appendAuditEntry(paths.auditFile, {
-    at: now,
-    actor: 'owner',
-    verdict: 'rejected',
-    score: proposal.score || 0,
-    reasons: proposal.reasons || [],
-    changedFields: proposal.changedFields || [],
-    note: `主人驳回提案 ${proposalId}`,
-  });
-  return { ok: true, decision: 'reject', proposalId };
 }
 
 export function rollbackEntityConfig(repoRoot, slotId, target = 'baseline', opts = {}) {

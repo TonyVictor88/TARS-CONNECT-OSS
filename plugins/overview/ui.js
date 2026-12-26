@@ -715,12 +715,21 @@ function resolveChainNodes(services, hubStatus) {
   });
 }
 
-function deriveOverviewHero({ services, summary, plSum, brains, entity, inboxPending }) {
+function deriveOverviewHero({ services, summary, plSum, brains, entity, inboxPending, installMode, chatState }) {
   const list = Array.isArray(services) ? services : [];
-  const hasBridge = list.some((s) => s && (s.id === 'bridge' || s.id === 'qq-bridge' || s.id === 'snowluma'));
-  const mode = hasBridge ? 'full' : 'lite';
-  const residentDown = list.filter((s) => s && isCoreService(s) && s.state === 'down');
-  const degradedList = list.filter((s) => s && isCoreService(s) && s.state === 'degraded');
+  // 区分「安装形态（core/full）」、「实际聊天路径（lite/bridge）」与「服务可用性」：
+  // core 包不带 QQ 桥或未启用 bridge/snowluma 插件时，绝不误报 FULL 或建议一键拉起 QQ 桥。
+  const bridgeInstalled = installMode
+    ? installMode === 'full'
+    : (list.some((s) => s && (s.id === 'bridge' || s.id === 'qq-bridge' || s.id === 'snowluma'))
+      && !isCoreVariantFromPlugins(plSum));
+  const mode = bridgeInstalled ? 'full' : 'lite';
+  const visibleServices = mode === 'lite'
+    ? list.filter((s) => s && s.id !== 'bridge' && s.id !== 'qq-bridge' && s.id !== 'snowluma' && s.id !== 'snowluma-ws')
+    : list;
+  const residentDown = visibleServices.filter((s) => s && isCoreService(s) && s.state === 'down');
+  const degradedList = visibleServices.filter((s) => s && isCoreService(s) && s.state === 'degraded');
+  const liteActive = Boolean(chatState && chatState.mode === 'lite' && chatState.brainAvailable === true);
 
   let verdictState = 'ok';
   let title = '';
@@ -729,6 +738,10 @@ function deriveOverviewHero({ services, summary, plSum, brains, entity, inboxPen
     verdictState = 'down';
     title = '面板后端探测中断 · 只读安全模式';
     badge = 'OFFLINE';
+  } else if (liteActive && mode === 'lite') {
+    verdictState = 'ok';
+    title = 'Lite 无桥直连就绪 · Web 对话与记忆可用';
+    badge = 'CORE · LITE 无桥直连';
   } else if (residentDown.length > 0) {
     verdictState = 'degraded';
     const names = residentDown.map((s) => String(s.label || s.id)).slice(0, 2).join('、');
@@ -748,10 +761,12 @@ function deriveOverviewHero({ services, summary, plSum, brains, entity, inboxPen
     title = '全链路就绪 · ' + okCount + ' / ' + totalCount + ' 项服务在线';
   }
 
-  const dshSvc = list.find((s) => s && s.id === 'dsh-web');
-  const activeBrain = dshSvc && dshSvc.state === 'ok'
-    ? 'DSH SuperAgent (:' + (dshSvc.port || 3220) + ')'
-    : (brains && brains.activeBrainId ? String(brains.activeBrainId) + ' (BrainRegistry)' : '未连接主脑');
+  const dshSvc = visibleServices.find((s) => s && s.id === 'dsh-web');
+  const activeBrain = liteActive && chatState?.activeBrainId
+    ? String(chatState.activeBrainId) + ' (Lite 直连)'
+    : (dshSvc && dshSvc.state === 'ok'
+      ? 'DSH SuperAgent (:' + (dshSvc.port || 3220) + ')'
+      : (brains && brains.activeBrainId ? String(brains.activeBrainId) + ' (BrainRegistry)' : '未连接主脑'));
   const activeSlot = entity && entity.active && entity.active.slotId
     ? String(entity.active.slotId)
     : 'default';
@@ -787,6 +802,16 @@ function deriveOverviewHero({ services, summary, plSum, brains, entity, inboxPen
   };
 }
 
+function isCoreVariantFromPlugins(plSum) {
+  return Boolean(plSum && plSum.hasBridgePlugin === false);
+}
+
+function detectInstallMode(pl) {
+  if (!pl || !Array.isArray(pl.items)) return null;
+  const hasBridgePlugin = pl.items.some((p) => p && (p.id === 'bridge' || p.id === 'snowluma'));
+  return hasBridgePlugin ? 'full' : 'core';
+}
+
 function buildSvgEl(tag, attrs) {
   const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
   if (attrs) {
@@ -795,9 +820,11 @@ function buildSvgEl(tag, attrs) {
   return node;
 }
 
-function resolveOption3Topology(services, hubStatus, brains) {
+function resolveOption3Topology(services, hubStatus, brains, installMode) {
   const list = Array.isArray(services) ? services : [];
-  const hasBridge = list.some((s) => s && (s.id === 'bridge' || s.id === 'qq-bridge' || s.id === 'snowluma'));
+  const hasBridge = installMode
+    ? installMode === 'full'
+    : list.some((s) => s && (s.id === 'bridge' || s.id === 'qq-bridge' || s.id === 'snowluma'));
   const baseNodes = resolveChainNodes(list, hubStatus);
 
   if (!hasBridge) {
@@ -902,7 +929,7 @@ function makeFoldSection(ui, num, title, contentNode) {
 function renderChainTopology(ui, state, services, ctx) {
   const host = state.chainBox;
   if (!host) return;
-  const topo = resolveOption3Topology(services, state.hubStatus, state.brainsInfo);
+  const topo = resolveOption3Topology(services, state.hubStatus, state.brainsInfo, state.installMode);
   const { nodes, edges } = topo;
   if (!state.selectedChainKey || !nodes.some((n) => n.key === state.selectedChainKey)) {
     const broken = nodes.find((n) => n.state === 'down' || n.state === 'degraded');
@@ -1076,6 +1103,8 @@ function renderHeroBar(ui, state, ctx, summary, services, plSum) {
     brains: state.brainsInfo,
     entity: state.entityInfo,
     inboxPending: state.inboxPending,
+    installMode: state.installMode,
+    chatState: state.chatState,
   });
 
   const bar = ui.el('div', 'ov-hero');
@@ -1460,8 +1489,10 @@ export default {
     const pl = ctx.data && ctx.data.plugins;
     const plSum = pl && pl.summary;
     state.lastServices = services;
+    state.installMode = detectInstallMode(pl);
     state.brainsInfo = null;
     state.entityInfo = null;
+    state.chatState = null;
     state.inboxPending = 0;
 
     /* 第 1 层：顶部健康总灯带（Hero Status Bar） */
@@ -1490,17 +1521,19 @@ export default {
     chainBlock.body.appendChild(state.chainBox);
     renderChainTopology(ui, state, services, ctx);
 
-    /* 并行加载轻量辅助上下文（/api/hub/status、/api/brains、/api/entity、/api/inbox/pending），不阻塞首屏 */
+    /* 并行加载轻量辅助上下文（/api/hub/status、/api/brains、/api/entity、/api/inbox/pending、/api/chat/state），不阻塞首屏 */
     void (async () => {
-      const [hs, br, ent, inb] = await Promise.all([
+      const [hs, br, ent, inb, cs] = await Promise.all([
         ctx.api.get('/api/hub/status').catch((err) => { noteDegrade(state, 'hub-status', err); return null; }),
         ctx.api.get('/api/brains').catch((err) => { noteDegrade(state, 'brains', err); return null; }),
         ctx.api.get('/api/entity').catch((err) => { noteDegrade(state, 'entity', err); return null; }),
         ctx.api.get('/api/inbox/pending').catch((err) => { noteDegrade(state, 'inbox', err); return null; }),
+        ctx.api.get('/api/chat/state').catch((err) => { noteDegrade(state, 'chat-state', err); return null; }),
       ]);
       if (hs && hs.ok !== false) state.hubStatus = hs;
       if (br && br.ok !== false) state.brainsInfo = br;
       if (ent && ent.ok !== false) state.entityInfo = ent;
+      if (cs && cs.ok !== false) state.chatState = cs;
       if (inb && inb.ok !== false && Number.isFinite(Number(inb.totalPending))) state.inboxPending = Number(inb.totalPending);
       if (state.heroBox && state.heroBox.isConnected) {
         renderHeroBar(ui, state, ctx, summary, state.lastServices || services, plSum);
@@ -1673,6 +1706,7 @@ export default {
     }
     const pl = ctx.data && ctx.data.plugins;
     const plSum = pl && pl.summary;
+    st.installMode = detectInstallMode(pl);
     st.lastServices = services;
 
     renderHeroBar(ctx.ui, st, ctx, summary, services, plSum);

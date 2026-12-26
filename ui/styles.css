@@ -5690,6 +5690,12 @@ html[data-wireframe-glow='on']
   border-bottom: 1px solid var(--line-strong);
   min-height: 280px;
 }
+@media (max-width: 1180px) {
+  .ov-map-area { grid-template-columns: minmax(0, 1fr); }
+  .ov-map-left { padding: 12px 0; border-right: 0; border-bottom: 1px solid var(--line-strong); }
+  .ov-inspector { padding: 12px 0 8px; }
+  .ov-node { min-width: 96px; padding: 8px 9px; }
+}
 .ov-map-left {
   display: flex;
   flex-direction: column;

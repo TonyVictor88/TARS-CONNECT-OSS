@@ -26,23 +26,18 @@
    本文件不改动 styles.css / app.js / index.html / plugins / server。
    ========================================================================== */
 
-/* ---- ≥1920 扩展档：12 栏 ---- */
+/* ---- ≥1920 扩展档：总览驾驶舱按语义类满宽排布（不再依赖 nth-child，杜绝横幅/折叠插槽错位） ---- */
 @media (min-width: 1920px) {
   #app[data-view="overview"] .blocks {
-    display: grid;
-    column-gap: 16px;
-    row-gap: 16px;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    grid-template-areas:
-      "overview overview overview overview overview overview overview overview overview overview overview overview"
-      "control  control  control  control  control  control  control  probe    probe    probe    probe    probe"
-      "bot      bot      bot      bot      feat     feat     feat     feat     feat     feat     feat     feat";
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
   }
-  #app[data-view="overview"] .blocks > .block:nth-child(1) { grid-area: overview; }
-  #app[data-view="overview"] .blocks > .block:nth-child(2) { grid-area: bot; }
-  #app[data-view="overview"] .blocks > .block:nth-child(3) { grid-area: control; }
-  #app[data-view="overview"] .blocks > .block:nth-child(4) { grid-area: probe; }
-  #app[data-view="overview"] .blocks > .block:nth-child(5) { grid-area: feat; }
+  #app[data-view="overview"] .blocks > * {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
 
   /* KPI 一排 4 个 */
   #app[data-view="overview"] .kpi-row {

@@ -195,21 +195,36 @@ function messageKey(msg) {
   return 'sig:' + msg.role + '|' + msg.text;
 }
 
+function isLocalLmcModel(model) {
+  const src = model !== null && typeof model === 'object' ? model : {};
+  const provider = typeof src.provider === 'string' ? src.provider : '';
+  const name = typeof src.model === 'string' ? src.model : '';
+  return provider === 'lmc' || /LMC/i.test(name);
+}
+
 function modelText(model) {
   const src = model !== null && typeof model === 'object' ? model : {};
   const provider = typeof src.provider === 'string' && src.provider !== '' ? src.provider : '—';
   const name = typeof src.model === 'string' && src.model !== '' ? src.model : '—';
-  const local = provider === 'lmc' || /LMC/i.test(name);
-  return provider + ' / ' + name + '（' + (local ? '本地 LMC' : '线上云端') + '）';
+  if (isLocalLmcModel(src)) {
+    return provider + ' / ' + name + '（本地 LMC）';
+  }
+  if (src.mode === 'lite' || provider === 'openai-compat') {
+    const isLoopback = src.isLoopback === true;
+    return provider + ' / ' + name + (isLoopback
+      ? '（兼容接口 · 本机地址，计费未知）'
+      : '（兼容接口 · 路由/计费未知）');
+  }
+  return provider + ' / ' + name + '（线上云端）';
 }
 
 function effortText(model) {
   const src = model !== null && typeof model === 'object' ? model : {};
   const effort = typeof src.reasoningEffort === 'string' && src.reasoningEffort !== '' ? src.reasoningEffort : '—';
-  const provider = typeof src.provider === 'string' ? src.provider : '';
-  const name = typeof src.model === 'string' ? src.model : '';
-  const local = provider === 'lmc' || /LMC/i.test(name);
-  const mode = src.usingFallback === true ? '云端兜底' : local ? '本地' : '云端';
+  let mode = '云端';
+  if (src.usingFallback === true) mode = '云端兜底';
+  else if (isLocalLmcModel(src)) mode = '本地';
+  else if (src.mode === 'lite' || src.provider === 'openai-compat') mode = src.isLoopback === true ? '本机兼容' : '兼容接口';
   return effort + ' · ' + mode;
 }
 

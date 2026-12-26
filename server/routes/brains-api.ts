@@ -6,21 +6,27 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handleWrite } from '../plugins/write-gate.ts';
 import type { IBrainRegistry } from '../runtime/brain-contract.ts';
 import { readPersistedLiteRuntimeConfig } from '../runtime/builtin-brains.ts';
+import {
+  BRAIN_SELECTION_FILE,
+  readBrainSelectionStrict,
+  readBrainSelection,
+  saveBrainSelectionAtomic,
+  type BrainSelectionState,
+  type BrainSelectionReadResult,
+} from '../runtime/brain-selection.ts';
 
-const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-export const BRAIN_SELECTION_FILE = path.join(REPO_ROOT, 'user-data', 'brain-selection.json');
-
-export interface BrainSelectionState {
-  schema: 'tars-brain-selection-v1';
-  brainId: string;
-  model?: string;
-  updatedAt: number;
-}
+export {
+  BRAIN_SELECTION_FILE,
+  readBrainSelectionStrict,
+  readBrainSelection,
+  saveBrainSelectionAtomic,
+  type BrainSelectionState,
+  type BrainSelectionReadResult,
+};
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body, null, 2);
@@ -30,32 +36,6 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
     'cache-control': 'no-store',
   });
   res.end(payload);
-}
-
-export function readBrainSelection(filePath = BRAIN_SELECTION_FILE): BrainSelectionState {
-  try {
-    if (!fs.existsSync(filePath)) {
-      return { schema: 'tars-brain-selection-v1', brainId: 'openai-compat', updatedAt: 0 };
-    }
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')) as Partial<BrainSelectionState>;
-    const brainId = typeof raw?.brainId === 'string' && raw.brainId.trim() ? raw.brainId.trim() : 'openai-compat';
-    const model = typeof raw?.model === 'string' && raw.model.trim() ? raw.model.trim() : undefined;
-    return {
-      schema: 'tars-brain-selection-v1',
-      brainId,
-      ...(model ? { model } : {}),
-      updatedAt: Number.isFinite(Number(raw?.updatedAt)) ? Number(raw?.updatedAt) : 0,
-    };
-  } catch {
-    return { schema: 'tars-brain-selection-v1', brainId: 'openai-compat', updatedAt: 0 };
-  }
-}
-
-export function saveBrainSelectionAtomic(state: BrainSelectionState, filePath = BRAIN_SELECTION_FILE): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, filePath);
 }
 
 export function createBrainsApiHandler(options: {
@@ -77,7 +57,20 @@ export function createBrainsApiHandler(options: {
     }
 
     if (req.method === 'GET' && pathname === '/api/brains') {
-      const sel = readBrainSelection(selectionFile);
+      const strict = readBrainSelectionStrict(selectionFile);
+      if (!strict.ok || !strict.state) {
+        const brains = registry.list().map((b) => ({ ...b, active: false }));
+        sendJson(res, 200, {
+          ok: true,
+          selectionCorrupt: true,
+          selectionError: strict.error || 'brain_selection_invalid',
+          activeBrainId: null,
+          activeModel: null,
+          brains,
+        });
+        return true;
+      }
+      const sel = strict.state;
       const brains = registry.list().map((b) => ({
         ...b,
         active: b.id === sel.brainId,
@@ -124,18 +117,32 @@ export function createBrainsApiHandler(options: {
         tokenFamily: 'settings',
         badJsonError: 'bad_request',
         handler: async ({ body }) => {
-          const sel = readBrainSelection(selectionFile);
-          const brainId = typeof body.brainId === 'string' && body.brainId.trim()
-            ? body.brainId.trim()
-            : sel.brainId;
+          const explicitBrainId = typeof body.brainId === 'string' ? body.brainId.trim() : '';
+          let brainId = explicitBrainId;
+          let activeModel: string | undefined;
+          if (!brainId) {
+            const strict = readBrainSelectionStrict(selectionFile);
+            if (!strict.ok || !strict.state) {
+              sendJson(res, 409, { ok: false, error: strict.error || 'brain_selection_invalid' });
+              return;
+            }
+            brainId = strict.state.brainId;
+            if (strict.state.brainId === 'openai-compat' && strict.state.model) {
+              activeModel = strict.state.model;
+            }
+          } else {
+            const strict = readBrainSelectionStrict(selectionFile);
+            if (strict.ok && strict.state && strict.state.brainId === 'openai-compat' && strict.state.model) {
+              activeModel = strict.state.model;
+            }
+          }
           let probeConfig: Record<string, unknown> | undefined;
           if (brainId === 'openai-compat') {
             const persisted = readPersistedLiteRuntimeConfig(liteConfigFile);
-            const activeModel = sel.brainId === 'openai-compat' && sel.model ? sel.model : persisted.model;
             probeConfig = {
               baseUrl: persisted.baseUrl,
               apiKey: persisted.apiKey,
-              model: activeModel,
+              model: activeModel || persisted.model,
             };
           }
           const result = await registry.health(brainId, probeConfig);

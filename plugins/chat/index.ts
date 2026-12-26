@@ -22,6 +22,7 @@ import { assembleUserWithDelta } from '../../server/runtime/brain-contract.ts';
 import { OpenAICompatRuntime } from '../../server/runtime/openai-compat-runtime.ts';
 import type { IBrainRegistry } from '../../server/runtime/brain-contract.ts';
 import { loadBrainSystemPromptForSlot } from '../../server/core/cognitive-layers.mjs';
+import { readBrainSelectionStrict } from '../../server/runtime/brain-selection.ts';
 
 const CHAT_REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const LITE_CONFIG_PATH = join(CHAT_REPO_ROOT, 'user-data', 'lite-chat.json');
@@ -77,6 +78,13 @@ function setLiteHistoryBounded(key: string, value: LiteHistoryEntry[]): void {
 type EffectiveChatDestination =
   | { kind: 'unconfigured' }
   | {
+    kind: 'selection_invalid';
+    error: string;
+    saveSlot: string;
+    agentName: string;
+    systemPrompt: string;
+  }
+  | {
     kind: 'unavailable';
     brainId: string;
     provider: string;
@@ -114,14 +122,32 @@ function resolveEffectiveDestination(
   liteCfg: LiteChatConfig | null,
   registry: IBrainRegistry | null,
   brainSelOverride?: Record<string, unknown>,
+  selectionFile = BRAIN_SELECTION_PATH,
 ): EffectiveChatDestination {
-  const brainSel = brainSelOverride ?? readJsonFile(BRAIN_SELECTION_PATH);
-  const rawBrainId = optString(brainSel.brainId);
-  const selectedBrainId = rawBrainId || 'openai-compat';
-  const selectedModel = optString(brainSel.model);
   const agentName = liteCfg?.agentName || optString(process.env.TARS_AGENT_NAME) || 'AI 伙伴';
   const saveSlot = liteCfg?.saveSlot || readActiveSaveSlot('default');
   const systemPrompt = liteCfg?.systemPrompt || `你是 ${agentName}，一个自然、真诚、简练的本地优先 AI 伙伴。`;
+
+  let brainSel: Record<string, unknown>;
+  if (brainSelOverride !== undefined) {
+    brainSel = brainSelOverride;
+  } else {
+    const strict = readBrainSelectionStrict(selectionFile);
+    if (!strict.ok || !strict.state) {
+      // Fail-closed when brain-selection.json exists but is corrupt, unreadable, or missing brainId.
+      return {
+        kind: 'selection_invalid',
+        error: strict.error || 'brain_selection_invalid',
+        saveSlot,
+        agentName,
+        systemPrompt,
+      };
+    }
+    brainSel = strict.state as unknown as Record<string, unknown>;
+  }
+  const rawBrainId = optString(brainSel.brainId);
+  const selectedBrainId = rawBrainId || 'openai-compat';
+  const selectedModel = optString(brainSel.model);
 
   if (selectedBrainId !== 'openai-compat') {
     const registered = Boolean(registry && typeof registry.get === 'function' && registry.get(selectedBrainId));
@@ -650,8 +676,24 @@ export default {
         const registry = !bridgeProbe.up ? await loadBrainRegistrySafe() : null;
         const dest = !bridgeProbe.up ? resolveEffectiveDestination(liteCfg, registry) : { kind: 'unconfigured' as const };
         const hasDirectDest = dest.kind === 'lite' || dest.kind === 'plugin' || dest.kind === 'unavailable';
+        const isLoopbackLite = (() => {
+          if (!liteCfg?.baseUrl) return false;
+          try {
+            const h = new URL(liteCfg.baseUrl).hostname.toLowerCase();
+            return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+          } catch {
+            return false;
+          }
+        })();
         const model = hasDirectDest
-          ? { provider: dest.provider, model: dest.model, mode: 'lite', reasoningEffort: null, catalog: [dest.model] }
+          ? {
+            provider: dest.provider,
+            model: dest.model,
+            mode: 'lite',
+            isLoopback: dest.kind === 'lite' ? isLoopbackLite : false,
+            reasoningEffort: null,
+            catalog: [dest.model],
+          }
           : normalizeModel(downModel, dsh);
         const liteMessages = hasDirectDest
           ? formatLiteMessages(liteHistories.get(buildDestContextKey(key, dest)) ?? [], key)
@@ -660,10 +702,11 @@ export default {
 
         ctx.json(res, 200, {
           ok: true,
-          mode: bridgeProbe.up ? 'bridge' : (hasDirectDest ? 'lite' : 'offline'),
+          mode: bridgeProbe.up ? 'bridge' : (dest.kind === 'selection_invalid' ? 'offline' : (hasDirectDest ? 'lite' : 'offline')),
           liteConfigured: Boolean(liteCfg),
           activeBrainId: hasDirectDest ? dest.brainId : null,
           brainAvailable: bridgeProbe.up ? true : (dest.kind === 'lite' || dest.kind === 'plugin'),
+          ...(dest.kind === 'selection_invalid' ? { selectionError: dest.error } : {}),
           personaSource: compiledStatePrompt ? compiledStatePrompt.personaSource : null,
           agentName: compiledStatePrompt ? compiledStatePrompt.agentName : null,
           saveSlot: hasDirectDest ? dest.saveSlot : null,
@@ -758,6 +801,17 @@ export default {
           const dest = refused && uploads.files.length === 0
             ? resolveEffectiveDestination(liteCfg, registry)
             : { kind: 'unconfigured' as const };
+
+          if (dest.kind === 'selection_invalid') {
+            ctx.json(res, 503, {
+              ok: false,
+              error: dest.error,
+              mode: 'lite',
+              recorded: false,
+              detail: '大脑选择配置文件损坏、不可读或缺少 brainId，已阻止自动回退到原 Lite 地址；请在设置中重新选择大脑（原文件未被覆盖）。',
+            });
+            return;
+          }
 
           if (dest.kind === 'unavailable') {
             ctx.json(res, 503, {
