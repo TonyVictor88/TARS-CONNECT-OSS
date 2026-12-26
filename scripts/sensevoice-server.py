@@ -211,11 +211,24 @@ def _build_vad(vad_model_path: Optional[Path], threshold: float, min_silence: fl
     cfg.silero_vad.model = str(vad_model_path)
     cfg.silero_vad.threshold = max(0.15, min(0.95, float(threshold)))
     cfg.silero_vad.min_silence_duration = min_silence
-    cfg.silero_vad.min_speech_duration = 0.18
+    cfg.silero_vad.min_speech_duration = 0.35
     cfg.silero_vad.window_size = 512
     cfg.sample_rate = TARGET_SR
     cfg.num_threads = 1
     return sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=30)
+
+
+_NOISE_HALLUCINATIONS = {
+    "yeah", "yep", "yes", "yup", "ok", "okay", "co", "go", "oh", "ah", "uh", "um", "hm", "hmm", "mm",
+    "嗯", "啊", "哦", "呃", "唉", "哼",
+}
+
+
+def _is_noise_hallucination(text: str) -> bool:
+    cleaned = re.sub(r"[\s\.,!?;:。，！？；：、·\"'()\[\]]+", "", str(text or "")).lower()
+    if len(cleaned) < 2:
+        return True
+    return cleaned in _NOISE_HALLUCINATIONS
 
 
 class TarsNotifier:
@@ -394,9 +407,10 @@ class AudioCaptureWorker:
                     continue
 
                 vad.accept_waveform(mono16.tolist())
-                if self.auto_barge_in and vad.is_speech_detected() and not speech_active:
+                rms = float(np.sqrt(np.mean(mono16 * mono16))) if mono16.size > 0 else 0.0
+                if self.auto_barge_in and vad.is_speech_detected() and not speech_active and rms >= 0.025:
                     speech_active = True
-                    if now - last_barge_ts > 0.85:
+                    if now - last_barge_ts > 1.2:
                         last_barge_ts = now
                         threading.Thread(
                             target=self.notifier.interrupt,
@@ -409,7 +423,7 @@ class AudioCaptureWorker:
                 while not vad.empty():
                     seg = np.asarray(vad.front.samples, dtype=np.float32)
                     vad.pop()
-                    if seg.size < int(TARGET_SR * 0.25):
+                    if seg.size < int(TARGET_SR * 0.35):
                         continue
                     with self.rec_lock:
                         s = self.recognizer.create_stream()
@@ -417,7 +431,7 @@ class AudioCaptureWorker:
                         self.recognizer.decode_stream(s)
                         raw_text = s.result.text
                     clean_text, _lang, _emo = _clean_sensevoice_text(raw_text)
-                    if not clean_text or len(clean_text) < 2:
+                    if not clean_text or _is_noise_hallucination(clean_text):
                         continue
                     self.utterances += 1
                     print(f"[sensevoice:{self.name}] #{self.utterances}: {clean_text}")
