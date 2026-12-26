@@ -1337,6 +1337,7 @@ export default {
       return `http://${safeHost}`;
     };
     const hudBus = createLiveHudBus(readHudConfig());
+    let lastExecutedAction: { kind: string; label: string; localX: number; localY: number; ok: boolean; ts: number } | null = null;
 
     ctx.addRoute('GET', '/api/see/hud/state', async (_req, res) => {
       const snap = hudBus.getSnapshot();
@@ -1752,8 +1753,8 @@ export default {
           let brainLane: 'local-fast' | 'bridge' = 'bridge';
           const brainStartedAt = Date.now();
 
-          // P1-A: Live multimodal screen context (real JPEG frame + UIA tree on visual/action queries)
-          const wantsVisualOrAct = /(屏幕|画面|看到|看见|看得到|看得见|看下|看看|帮我看|上面|这个|这里|那儿|窗口|浏览器|视频|游戏|按钮|点一下|点击|帮我点|双击|圈出来|框出来|在哪|怎么点|操作|桌面)/.test(text);
+          // P1-A: Live multimodal screen context (real JPEG frame + UIA tree on visual/action/follow-up queries)
+          const wantsVisualOrAct = /(屏幕|画面|看到|看见|看得到|看得见|看下|看看|帮我看|上面|这个|这里|那儿|窗口|浏览器|视频|游戏|按钮|点一下|点击|帮我点|双击|圈出来|框出来|在哪|怎么点|操作|桌面|继续|播放|暂停|再点|重试|不对|偏了|歪了|错了|重来|往左|往右|往上|往下|那边|旁边|打开|关掉|切换|滚动|下滑|上滑)/.test(text);
           let screenContext = '';
           let screenImageB64 = '';
           let capRect: { left: number; top: number; width: number; height: number } | null = null;
@@ -1809,7 +1810,11 @@ export default {
           }
           const recentSubs = hudBus.getSnapshot().subtitles
             .filter((s) => s.id !== userSubtitle?.id && (s.role === 'user' || s.role === 'assistant'))
-            .slice(-6);
+            .slice(-16);
+          const recentActionHint =
+            lastExecutedAction && Date.now() - lastExecutedAction.ts < 5 * 60 * 1000
+              ? `你上一轮刚执行过：${lastExecutedAction.kind}「${lastExecutedAction.label}」单屏坐标=(${lastExecutedAction.localX.toFixed(2)},${lastExecutedAction.localY.toFixed(2)}) ok=${lastExecutedAction.ok}。若用户说“继续/再点/偏了/不对/重试”，请直接延续上文任务并结合当前截图执行或修正坐标，不要反问“你想操作什么”。`
+              : '若用户说“继续/再点/再来”，请直接延续上方对话里的任务并立即执行，不要反问“你想操作什么”。';
           const modeLabel = cfg.mode === 'control'
             ? '鼠标操控（可看全屏并直接移动鼠标执行 click/dclick 或标注）'
             : '伴随只读（可看全屏并画 box/circle/arrow 指引，不可直接点击；若用户要求代为点击，请先圈出目标并简短提示切到「鼠标操控」模式）';
@@ -1824,6 +1829,7 @@ export default {
               ? '若用户要点击、播放、暂停或操作某个按钮/位置，必须在句尾附加 [[ACTION:{"kind":"click","x":0.42,"y":0.68,"label":"播放"}]]（x/y 为 0-1 相对屏幕坐标，也可改用 dclick/box/circle/arrow）。不要只说“我帮你点”却漏掉标签。'
               : '若要指向或圈出某个按钮/位置，可在句尾附加 [[ACTION:{"kind":"circle","x":0.42,"y":0.68,"label":"按钮名"}]]（x/y 为 0-1 相对屏幕坐标，也可改用 box/arrow/highlight）。',
             '不要在中英文或数字之间加多余空格（写“B站视频”，不要写“ B 站视频”）。',
+            recentActionHint,
           ].filter(Boolean);
           if (screenContext) {
             sysParts.push(screenContext);
@@ -1899,6 +1905,7 @@ export default {
                       hudBus.setReticle({ kind: kind === 'dclick' ? 'double_click' : 'click', x: ax, y: ay, label: act.label || kind });
                       const dr = await performDesktopClick(kind, ax, ay);
                       executedAction = { kind, localX: nx, localY: ny, x: ax, y: ay, ok: dr.ok };
+                      lastExecutedAction = { kind, label: act.label || kind, localX: nx, localY: ny, ok: Boolean(dr.ok), ts: Date.now() };
                       console.log(`[see:action] ${kind} local=(${nx.toFixed(3)},${ny.toFixed(3)}) vs=(${ax.toFixed(3)},${ay.toFixed(3)}) label=${act.label || ''} ok=${dr.ok}`);
                     } else {
                       hudBus.setReticle({ kind: 'circle', x: ax, y: ay, w: 0.08, label: act.label || '目标' });
