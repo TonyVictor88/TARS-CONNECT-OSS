@@ -1368,6 +1368,7 @@ export default {
     }
     let recentActions: PersistedHudAction[] = [];
     let lastObservedScreens: ScreenInfo[] = [];
+    let lastWindowHint: { hint: string; screenIdx?: number; ts: number } | null = null;
     const modelCache = new Map<string, { choice: DynamicModelChoice; expiresAt: number }>();
 
     const loadHudSession = (): void => {
@@ -1884,8 +1885,8 @@ export default {
           let hasScreenFrame = false;
 
           // P0-1/P0-3: Visual/action/follow-up/correction intent detection
-          const wantsVisualOrAct = /(屏幕|画面|看到|看见|看得到|看得见|看下|看看|帮我看|上面|这个|这里|那儿|窗口|浏览器|视频|游戏|按钮|点一下|点击|帮我点|双击|右键|圈出来|框出来|在哪|怎么点|操作|桌面|继续|播放|暂停|再点|重试|不对|偏了|歪了|错了|重来|往左|往右|往上|往下|那边|旁边|打开|关掉|关闭|切换|滚动|下滑|上滑|翻页|静音|全屏|快进|输入|搜索|搜一下|打字|左屏|右屏|下屏|主屏|b站|bilibili|chrome|edge|没点)/i.test(text);
-          const isCorrection = /(偏了|歪了|错了|不对|没点到|没点下去|没反应|重试|再点|重来|往左|往右|往上|往下)/.test(text);
+          const wantsVisualOrAct = /(屏幕|画面|看到|看见|看得到|看得见|看下|看看|帮我看|上面|这个|这里|那儿|窗口|浏览器|视频|游戏|按钮|点一下|点击|帮我点|双击|右键|圈出来|框出来|在哪|怎么点|操作|桌面|继续|播放|暂停|再点|重试|不对|偏了|歪了|错了|重来|往左|往右|往上|往下|那边|旁边|打开|关掉|关闭|切换|滚动|下滑|上滑|翻页|静音|全屏|快进|输入|搜索|搜一下|打字|左屏|右屏|下屏|主屏|b站|bilibili|chrome|edge|没点|重新定位|放就行|播就行)/i.test(text);
+          const isCorrection = /(偏了|歪了|错了|不对|没点到|没点下去|没点过去|没反应|重试|再点|重来|重新定位|往左|往右|往上|往下)/.test(text);
           const isMultiStep = /(然后|接着|再帮我|先.*再|打开.*并|搜.*点|搜索|帮我找|步骤|计划)/.test(text);
           const needsThinking = isCorrection || isMultiStep || /(为什么|总结)/.test(text);
 
@@ -1896,7 +1897,18 @@ export default {
             discoverFastModels(fallbackBase),
           ]);
 
-          const monitorIntent = resolveMonitorIntent(text);
+          const rawMonitorIntent = resolveMonitorIntent(text);
+          // Sticky window lock: follow-up commands ("继续放就行了" / "重新定位") inherit the previous target window for 5 min
+          const monitorIntent =
+            rawMonitorIntent.scope === 'active' &&
+            lastWindowHint &&
+            Date.now() - lastWindowHint.ts < 5 * 60 * 1000 &&
+            (isCorrection || /(继续|放|播|停|再|点|重试|定位)/.test(text))
+              ? { scope: 'window' as const, windowHint: lastWindowHint.hint }
+              : rawMonitorIntent;
+          if (rawMonitorIntent.windowHint) {
+            lastWindowHint = { hint: rawMonitorIntent.windowHint, ts: Date.now() };
+          }
           const lastPointerAct = [...recentActions]
             .reverse()
             .find((a) => (a.kind === 'click' || a.kind === 'dclick' || a.kind === 'rclick' || a.kind === 'mark' || a.kind === 'nudge') && Date.now() - a.ts < 5 * 60 * 1000) || null;
@@ -2248,6 +2260,9 @@ export default {
 
             if (executedAction) {
               executedActionsLog.push(executedAction);
+              if (!replyText) {
+                replyText = stepSummary ? `好，${stepSummary}` : '好，已操作';
+              }
               hudBus.pushTrace({
                 step,
                 kind: 'action',

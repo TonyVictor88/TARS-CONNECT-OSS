@@ -70,6 +70,13 @@ test('parseHudReplyAndActions strips think tags, removes Pangu spaces, and parse
   const p3 = parseHudReplyAndActions('按空格播吧 [[ACTION:{"kind":"key","key":"space","label":"播放/暂停"}]]');
   assert.equal(p3.cleanText, '按空格播吧');
   assert.equal(p3.actions[0].key, 'space');
+
+  // Tolerate VLM bracket typo: `[[ACTION]:{...}]]`
+  const p4 = parseHudReplyAndActions('[[ACTION]:{"kind":"click","x":0.5,"y":0.5,"label":"视频播放区域"}]]');
+  assert.equal(p4.cleanText, '');
+  assert.equal(p4.actions.length, 1);
+  assert.equal(p4.actions[0].kind, 'click');
+  assert.equal(p4.actions[0].label, '视频播放区域');
 });
 
 test('mapLocalToVirtualScreen handles negative-X multi-monitor desktop accurately', () => {

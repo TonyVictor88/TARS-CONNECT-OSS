@@ -753,7 +753,8 @@ export function parseHudReplyAndActions(rawText: string): {
     .trim();
   const thinking = thinkChunks.join(' ').slice(0, 400);
   const actions: ParsedHudAction[] = [];
-  const re = /\[\[ACTION:\s*(\{[\s\S]*?\})\s*\]\]/g;
+  // Tolerate minor bracket typos emitted by VLMs (e.g. `[[ACTION]:{...}]]` or `[ACTION:{...}]`)
+  const re = /\[\[?\s*ACTION\s*\]?\s*:\s*(\{[\s\S]*?\})\s*\]\]?/gi;
   working = working.replace(re, (_full, jsonStr: string) => {
     try {
       const obj = JSON.parse(jsonStr) as Record<string, unknown>;
@@ -784,6 +785,7 @@ export function parseHudReplyAndActions(rawText: string): {
     return '';
   });
   const cleanText = working
+    .replace(/\[\[?\s*ACTION\s*\]?\s*:[^\]]*\]\]?/gi, '')
     .replace(/([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])\s+([A-Za-z0-9])/g, '$1$2')
     .replace(/([A-Za-z0-9])\s+([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])/g, '$1$2')
     .replace(/([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])\s+([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])/g, '$1$2')
