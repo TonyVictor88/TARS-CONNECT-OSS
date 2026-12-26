@@ -70,6 +70,15 @@ public static class TarsHudWin32 {
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool GetCursorPos(out POINT lpPoint);
+
     public static void SetClickThrough(IntPtr hWnd, bool enabled) {
         if (hWnd == IntPtr.Zero) return;
         int ex = GetWindowLong(hWnd, GWL_EXSTYLE);
@@ -91,6 +100,8 @@ $state = [hashtable]::Synchronized(@{
   AutoSpeakReplies = $true
   OverlayAudioEnabled = $true
   ShowSpeakerLabel = $true
+  VirtualCursorEnabled = $true
+  FollowMode = 'bottom'
   Generation = 0
   SseConnected = $false
   Closing = $false
@@ -98,6 +109,7 @@ $state = [hashtable]::Synchronized(@{
   Subtitles = New-Object System.Collections.ArrayList
   PendingReticle = $null
   ReticleHideAt = [DateTime]::MinValue
+  CursorSeq = 0
   StatusFlash = ''
   StatusFlashUntil = [DateTime]::MinValue
   SpeechQueue = [System.Collections.Queue]::Synchronized((New-Object System.Collections.Queue))
@@ -212,7 +224,10 @@ $reticleXaml = @"
         ResizeMode="NoResize"
         IsHitTestVisible="False"
         Visibility="Collapsed">
-  <Canvas x:Name="ReticleCanvas" Background="Transparent" IsHitTestVisible="False"/>
+  <Grid Background="Transparent" IsHitTestVisible="False">
+    <Canvas x:Name="ReticleCanvas" Background="Transparent" IsHitTestVisible="False"/>
+    <Canvas x:Name="CursorCanvas" Background="Transparent" IsHitTestVisible="False"/>
+  </Grid>
 </Window>
 "@
 
@@ -236,15 +251,67 @@ $btnSend = $hudWin.FindName('BtnSend')
 $retReader = New-Object System.Xml.XmlNodeReader ([xml]$reticleXaml)
 $retWin = [Windows.Markup.XamlReader]::Load($retReader)
 $retCanvas = $retWin.FindName('ReticleCanvas')
+$cursorCanvas = $retWin.FindName('CursorCanvas')
 $retWin.Left = [System.Windows.SystemParameters]::VirtualScreenLeft
 $retWin.Top = [System.Windows.SystemParameters]::VirtualScreenTop
 $retWin.Width = [System.Windows.SystemParameters]::VirtualScreenWidth
 $retWin.Height = [System.Windows.SystemParameters]::VirtualScreenHeight
 
+# Persistent AI virtual cursor elements (smooth easing + click ripple + pill label)
+$brushCursorFill = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#E80B1118')
+$brushCursorBadgeBg = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#D80B1118')
+$cursorRipple = New-Object System.Windows.Shapes.Ellipse
+$cursorRipple.Width = 10
+$cursorRipple.Height = 10
+$cursorRipple.StrokeThickness = 2
+$cursorRipple.Opacity = 0
+$cursorRipple.IsHitTestVisible = $false
+[void]$cursorCanvas.Children.Add($cursorRipple)
+
+$cursorArrow = New-Object System.Windows.Shapes.Polygon
+$cursorPts = New-Object System.Windows.Media.PointCollection
+@(
+  @(0, 0), @(0, 20), @(5, 15), @(9, 24), @(12, 22), @(8, 14), @(15, 14)
+) | ForEach-Object { [void]$cursorPts.Add((New-Object System.Windows.Point($_[0], $_[1]))) }
+$cursorArrow.Points = $cursorPts
+$cursorArrow.Fill = $brushCursorFill
+$cursorArrow.StrokeThickness = 1.8
+$cursorArrow.StrokeLineJoin = [System.Windows.Media.PenLineJoin]::Round
+$cursorArrow.Opacity = 0
+$cursorArrow.IsHitTestVisible = $false
+[void]$cursorCanvas.Children.Add($cursorArrow)
+
+$cursorBadge = New-Object System.Windows.Controls.Border
+$cursorBadge.Background = $brushCursorBadgeBg
+$cursorBadge.BorderThickness = New-Object System.Windows.Thickness(1)
+$cursorBadge.CornerRadius = New-Object System.Windows.CornerRadius(3)
+$cursorBadge.Padding = New-Object System.Windows.Thickness(6, 1.5, 6, 1.5)
+$cursorBadge.Opacity = 0
+$cursorBadge.IsHitTestVisible = $false
+$cursorLabel = New-Object System.Windows.Controls.TextBlock
+$cursorLabel.FontFamily = New-Object System.Windows.Media.FontFamily('Microsoft YaHei UI')
+$cursorLabel.FontSize = 10.5
+$cursorLabel.Text = ''
+$cursorBadge.Child = $cursorLabel
+[void]$cursorCanvas.Children.Add($cursorBadge)
+
 # Place bottom-center above taskbar
 $work = [System.Windows.SystemParameters]::WorkArea
-$hudWin.Left = $work.Left + ($work.Width - $hudWin.Width) / 2.0
-$hudWin.Top = $work.Bottom - 160
+$defaultHudLeft = $work.Left + ($work.Width - $hudWin.Width) / 2.0
+$defaultHudTop = $work.Bottom - 160
+$hudWin.Left = $defaultHudLeft
+$hudWin.Top = $defaultHudTop
+
+# Virtual cursor runtime state (UI thread only)
+$vcCurX = $work.Width / 2.0
+$vcCurY = $work.Height - 180.0
+$vcTargetX = $vcCurX
+$vcTargetY = $vcCurY
+$vcOpacity = 0.0
+$vcActiveUntil = [DateTime]::MinValue
+$vcRippleStart = [DateTime]::MinValue
+$vcLastSeq = 0
+$vcIsControl = $false
 
 $brushCyan = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#58c4dc')
 $brushOk = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#3fb950')
@@ -440,6 +507,8 @@ $ssePs.Runspace = $sseRunspace
                   $shared.AutoSpeakReplies = [bool]$payload.config.autoSpeakReplies
                   $shared.OverlayAudioEnabled = [bool]$payload.config.overlayAudioEnabled
                   $shared.ShowSpeakerLabel = [bool]$payload.config.showSpeakerLabel
+                  if ($null -ne $payload.config.virtualCursorEnabled) { $shared.VirtualCursorEnabled = [bool]$payload.config.virtualCursorEnabled }
+                  if ($payload.config.followMode) { $shared.FollowMode = [string]$payload.config.followMode }
                 }
                 if ($null -ne $payload.generation) { $shared.Generation = [int]$payload.generation }
                 $shared.Subtitles.Clear()
@@ -485,12 +554,15 @@ $ssePs.Runspace = $sseRunspace
                   $shared.AutoSpeakReplies = [bool]$payload.config.autoSpeakReplies
                   $shared.OverlayAudioEnabled = [bool]$payload.config.overlayAudioEnabled
                   $shared.ShowSpeakerLabel = [bool]$payload.config.showSpeakerLabel
+                  if ($null -ne $payload.config.virtualCursorEnabled) { $shared.VirtualCursorEnabled = [bool]$payload.config.virtualCursorEnabled }
+                  if ($payload.config.followMode) { $shared.FollowMode = [string]$payload.config.followMode }
                   $shared.ConfigDirty = $true
                 }
               }
               'reticle' {
                 $shared.PendingReticle = $payload.reticle
                 $shared.ReticleHideAt = [DateTime]::UtcNow.AddMilliseconds(2200)
+                $shared.CursorSeq = [int]$shared.CursorSeq + 1
                 $shared.ReticleDirty = $true
               }
               'interrupt' {
@@ -655,15 +727,16 @@ $retWin.Add_SourceInitialized({
   [TarsHudWin32]::SetClickThrough($rh, $true)
 })
 
-# Periodic UI refresh timer (runs on STA thread, lightweight dirty-flag driven)
+# Periodic UI refresh timer (runs on STA thread, lightweight 33ms for smooth cursor & follow damping)
 $uiTimer = New-Object System.Windows.Threading.DispatcherTimer
-$uiTimer.Interval = [TimeSpan]::FromMilliseconds(120)
+$uiTimer.Interval = [TimeSpan]::FromMilliseconds(33)
 $lastAppliedClickThrough = $null
 $uiTimer.Add_Tick({
   if ($state.Closing) {
     $uiTimer.Stop()
     return
   }
+  $nowUtc = [DateTime]::UtcNow
 
   # Sync click-through & config chrome
   if ($state.ConfigDirty -or ($lastAppliedClickThrough -ne [bool]$state.ClickThrough)) {
@@ -822,13 +895,137 @@ $uiTimer.Add_Tick({
         [void]$retCanvas.Children.Add($tag)
       }
       $retWin.Visibility = [System.Windows.Visibility]::Visible
+      # Trigger smooth AI virtual cursor movement to reticle target
+      if ($state.VirtualCursorEnabled -and $vcLastSeq -ne [int]$state.CursorSeq) {
+        $script:vcLastSeq = [int]$state.CursorSeq
+        $script:vcTargetX = $rx
+        $script:vcTargetY = $ry
+        $script:vcIsControl = -not $isDrawOnly
+        $script:vcActiveUntil = $nowUtc.AddSeconds(6.5)
+        $script:vcOpacity = 1.0
+        if ($ret.kind -in @('click', 'double_click', 'arc_drag', 'circle', 'box', 'highlight')) {
+          $script:vcRippleStart = $nowUtc
+        }
+        $kLabel = switch ([string]$ret.kind) {
+          'click' { '点击' }
+          'double_click' { '双击' }
+          'arc_drag' { '拖拽' }
+          'circle' { '圈选' }
+          'box' { '框选' }
+          'arrow' { '指向' }
+          'highlight' { '高亮' }
+          default { '定位' }
+        }
+        $cursorLabel.Text = if ($ret.label) { [string]$ret.label } else { $kLabel }
+      }
     } else {
-      $retWin.Visibility = [System.Windows.Visibility]::Collapsed
+      $retCanvas.Children.Clear()
     }
-  } elseif ($retWin.Visibility -eq [System.Windows.Visibility]::Visible -and [DateTime]::UtcNow -gt $state.ReticleHideAt) {
-    $retWin.Visibility = [System.Windows.Visibility]::Collapsed
+  } elseif ($retCanvas.Children.Count -gt 0 -and $nowUtc -gt $state.ReticleHideAt) {
     $retCanvas.Children.Clear()
     $state.PendingReticle = $null
+  }
+
+  # Animate persistent AI virtual cursor & click ripple on CursorCanvas
+  $vcActive = $state.VirtualCursorEnabled -and ($nowUtc -lt $vcActiveUntil)
+  if ($vcActive -or $vcOpacity -gt 0.02) {
+    $dx = $vcTargetX - $vcCurX
+    $dy = $vcTargetY - $vcCurY
+    if ([Math]::Abs($dx) -gt 0.4 -or [Math]::Abs($dy) -gt 0.4) {
+      $script:vcCurX += $dx * 0.24
+      $script:vcCurY += $dy * 0.24
+    } else {
+      $script:vcCurX = $vcTargetX
+      $script:vcCurY = $vcTargetY
+    }
+    if ($vcActive) {
+      $script:vcOpacity = [Math]::Min(1.0, $vcOpacity + 0.18)
+    } else {
+      $script:vcOpacity = [Math]::Max(0.0, $vcOpacity - 0.08)
+    }
+    $cBrush = if ($vcIsControl) { $brushWarn } else { $brushCyan }
+    $cursorArrow.Stroke = $cBrush
+    $cursorBadge.BorderBrush = $cBrush
+    $cursorLabel.Foreground = $cBrush
+    $cursorArrow.Opacity = $vcOpacity
+    [System.Windows.Controls.Canvas]::SetLeft($cursorArrow, $vcCurX)
+    [System.Windows.Controls.Canvas]::SetTop($cursorArrow, $vcCurY)
+    $showBadge = ($cursorLabel.Text -ne '') -and ($vcOpacity -gt 0.1)
+    $cursorBadge.Opacity = if ($showBadge) { $vcOpacity } else { 0.0 }
+    if ($showBadge) {
+      [System.Windows.Controls.Canvas]::SetLeft($cursorBadge, $vcCurX + 16)
+      [System.Windows.Controls.Canvas]::SetTop($cursorBadge, $vcCurY + 14)
+    }
+    $ripAge = ($nowUtc - $vcRippleStart).TotalMilliseconds
+    if ($ripAge -ge 0 -and $ripAge -lt 650) {
+      $t = $ripAge / 650.0
+      $sz = 12.0 + ($t * 54.0)
+      $cursorRipple.Width = $sz
+      $cursorRipple.Height = $sz
+      $cursorRipple.Stroke = $cBrush
+      $cursorRipple.Opacity = (1.0 - $t) * $vcOpacity * 0.9
+      [System.Windows.Controls.Canvas]::SetLeft($cursorRipple, $vcTargetX - ($sz / 2.0))
+      [System.Windows.Controls.Canvas]::SetTop($cursorRipple, $vcTargetY - ($sz / 2.0))
+    } else {
+      $cursorRipple.Opacity = 0.0
+    }
+    if ($retWin.Visibility -ne [System.Windows.Visibility]::Visible) {
+      $retWin.Visibility = [System.Windows.Visibility]::Visible
+    }
+  } elseif ($retCanvas.Children.Count -eq 0 -and $retWin.Visibility -eq [System.Windows.Visibility]::Visible) {
+    $retWin.Visibility = [System.Windows.Visibility]::Collapsed
+  }
+
+  # Following caption box damping (mouse / virtual-cursor) with screen edge clamping
+  $fm = [string]$state.FollowMode
+  if ($fm -eq 'mouse' -or $fm -eq 'virtual-cursor') {
+    $anchorX = $null
+    $anchorY = $null
+    if ($fm -eq 'mouse') {
+      $pt = New-Object TarsHudWin32+POINT
+      if ([TarsHudWin32]::GetCursorPos([ref]$pt)) {
+        $ax = [double]$pt.X
+        $ay = [double]$pt.Y
+        try {
+          $src = [System.Windows.PresentationSource]::FromVisual($hudWin)
+          if ($src -and $src.CompositionTarget) {
+            $m = $src.CompositionTarget.TransformFromDevice
+            $dp = $m.Transform((New-Object System.Windows.Point($ax, $ay)))
+            $ax = $dp.X
+            $ay = $dp.Y
+          }
+        } catch { }
+        $anchorX = $ax
+        $anchorY = $ay
+      }
+    } elseif ($vcActive) {
+      $anchorX = $retWin.Left + $vcCurX
+      $anchorY = $retWin.Top + $vcCurY
+    }
+
+    $hw = if ($hudWin.ActualWidth -gt 0) { $hudWin.ActualWidth } else { 560.0 }
+    $hh = if ($hudWin.ActualHeight -gt 0) { $hudWin.ActualHeight } else { 120.0 }
+    if ($null -ne $anchorX -and $null -ne $anchorY) {
+      $vsL = [System.Windows.SystemParameters]::VirtualScreenLeft
+      $vsT = [System.Windows.SystemParameters]::VirtualScreenTop
+      $vsR = $vsL + [System.Windows.SystemParameters]::VirtualScreenWidth
+      $vsB = $vsT + [System.Windows.SystemParameters]::VirtualScreenHeight
+      $wantL = $anchorX + 24.0
+      $wantT = $anchorY + 26.0
+      if (($wantL + $hw) -gt ($vsR - 8.0)) { $wantL = $anchorX - $hw - 20.0 }
+      if (($wantT + $hh) -gt ($vsB - 48.0)) { $wantT = $anchorY - $hh - 18.0 }
+      $wantL = [Math]::Max($vsL + 8.0, [Math]::Min($vsR - $hw - 8.0, $wantL))
+      $wantT = [Math]::Max($vsT + 8.0, [Math]::Min($vsB - $hh - 8.0, $wantT))
+    } else {
+      $wantL = $defaultHudLeft
+      $wantT = $defaultHudTop
+    }
+    $ldx = $wantL - $hudWin.Left
+    $ldy = $wantT - $hudWin.Top
+    if ([Math]::Abs($ldx) -gt 4.0 -or [Math]::Abs($ldy) -gt 4.0) {
+      $hudWin.Left += $ldx * 0.22
+      $hudWin.Top += $ldy * 0.22
+    }
   }
 })
 

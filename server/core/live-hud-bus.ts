@@ -26,6 +26,8 @@ export type LiveHudTtsBackend =
   | 'gpt-sovits'
   | 'browser-speech';
 
+export type LiveHudFollowMode = 'bottom' | 'virtual-cursor' | 'mouse';
+
 export interface LiveHudConfig {
   readonly mode: LiveHudMode;
   readonly asrBackend: LiveHudAsrBackend;
@@ -52,6 +54,8 @@ export interface LiveHudConfig {
   readonly opacity: number;
   readonly showSpeakerLabel: boolean;
   readonly autoSpeakReplies: boolean;
+  readonly virtualCursorEnabled: boolean;
+  readonly followMode: LiveHudFollowMode;
 }
 
 export interface SubtitleItem {
@@ -316,6 +320,7 @@ export const UPSTREAM_ECOSYSTEM: readonly UpstreamProjectRef[] = [
   },
 ];
 
+const VALID_FOLLOW = new Set<LiveHudFollowMode>(['bottom', 'virtual-cursor', 'mouse']);
 const VALID_MODES = new Set<LiveHudMode>(['companion', 'control', 'passive']);
 const VALID_ASR = new Set<LiveHudAsrBackend>([
   'browser-webspeech',
@@ -368,6 +373,8 @@ export const DEFAULT_LIVE_HUD_CONFIG: LiveHudConfig = {
   opacity: 0.88,
   showSpeakerLabel: true,
   autoSpeakReplies: true,
+  virtualCursorEnabled: true,
+  followMode: 'bottom',
 };
 
 /** Enforce local loopback-only HTTP(S) endpoints to prevent SSRF or credential leakage. */
@@ -464,6 +471,15 @@ export function sanitizeLiveHudConfig(
     typeof input.showSpeakerLabel === 'boolean' ? input.showSpeakerLabel : base.showSpeakerLabel;
   const autoSpeakReplies =
     typeof input.autoSpeakReplies === 'boolean' ? input.autoSpeakReplies : base.autoSpeakReplies;
+  const virtualCursorEnabled =
+    typeof input.virtualCursorEnabled === 'boolean' ? input.virtualCursorEnabled : base.virtualCursorEnabled;
+
+  let followMode = base.followMode;
+  if ('followMode' in input && input.followMode !== undefined) {
+    const fm = String(input.followMode).trim() as LiveHudFollowMode;
+    if (!VALID_FOLLOW.has(fm)) return { ok: false, error: 'invalid_follow_mode', field: 'followMode' };
+    followMode = fm;
+  }
 
   let vadThreshold = base.vadThreshold;
   if ('vadThreshold' in input && input.vadThreshold !== undefined) {
@@ -547,6 +563,8 @@ export function sanitizeLiveHudConfig(
       opacity,
       showSpeakerLabel,
       autoSpeakReplies,
+      virtualCursorEnabled,
+      followMode,
     },
   };
 }

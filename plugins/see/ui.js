@@ -3355,6 +3355,19 @@ function buildLiveHudDock(ui, ctx, state) {
   const autoSpeakCtl = makeCheck('自动朗读', (checked) => { void saveHudPatch({ autoSpeakReplies: checked }); });
   const mirrorWatchCtl = makeCheck('同步陪看旁白', (checked) => { void saveHudPatch({ autoMirrorWatch: checked }); });
   const overlayAudioCtl = makeCheck('桌面窗独占发声', (checked) => { void saveHudPatch({ overlayAudioEnabled: checked }); });
+  const virtualCursorCtl = makeCheck('虚拟鼠标', (checked) => { void saveHudPatch({ virtualCursorEnabled: checked }); });
+  virtualCursorCtl.lbl.setAttribute('data-tars-tip', '在桌面穿透层显示 AI 虚拟指针与点击涟漪动画');
+
+  const followSelect = ui.el('select');
+  followSelect.style.cssText = 'padding:3px 6px;border:1px solid var(--line-strong);background:var(--bg);color:var(--fg);font-family:var(--font-mono);font-size:11.5px;';
+  for (const [val, lbl] of [['bottom', '固定底栏'], ['virtual-cursor', '跟随虚拟鼠标'], ['mouse', '跟随本机鼠标']]) {
+    const opt = ui.el('option', null, lbl);
+    opt.value = val;
+    followSelect.append(opt);
+  }
+  followSelect.addEventListener('change', () => {
+    void saveHudPatch({ followMode: followSelect.value });
+  });
 
   const renderMeta = () => {
     const c = hudState.config;
@@ -3370,6 +3383,10 @@ function buildLiveHudDock(ui, ctx, state) {
       autoSpeakCtl.cb.checked = speakOn;
       mirrorWatchCtl.cb.checked = c.autoMirrorWatch !== false;
       overlayAudioCtl.cb.checked = c.overlayAudioEnabled !== false;
+      virtualCursorCtl.cb.checked = c.virtualCursorEnabled !== false;
+      if (c.followMode && Array.from(followSelect.options).some((o) => o.value === c.followMode)) {
+        followSelect.value = c.followMode;
+      }
       if (c.ttsVoice && Array.from(voiceSelect.options).some((o) => o.value === c.ttsVoice)) {
         voiceSelect.value = c.ttsVoice;
       }
@@ -3675,8 +3692,12 @@ function buildLiveHudDock(ui, ctx, state) {
   voiceSelect.addEventListener('change', () => {
     void saveHudPatch({ ttsVoice: voiceSelect.value });
   });
+  const followWrap = ui.el('span');
+  followWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-family:var(--font-mono);color:var(--fg-2);';
+  followWrap.append(ui.el('span', null, '字幕位置'), followSelect);
+  followWrap.setAttribute('data-tars-tip', '桌面浮窗停靠模式：固定底栏 / 跟随 AI 虚拟鼠标 / 跟随本机鼠标（自动防边缘裁剪）');
   overlayAudioCtl.lbl.setAttribute('data-tars-tip', '开启后桌面浮窗运行时由浮窗独占发声，避免与网页双响回声');
-  optsRow.append(voiceWrap, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
+  optsRow.append(voiceWrap, followWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
 
   /* --- 音频设备选择（收纳进设置抽屉） --- */
   const devPanel = ui.el('div');
