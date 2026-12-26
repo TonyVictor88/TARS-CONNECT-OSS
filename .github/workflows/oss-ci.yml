@@ -54,7 +54,8 @@ jobs:
             'server/test-lumine2-stage2-orchestration.mjs', 'plugins/see/lumine-controller.test.ts',
             'server/test-memory-write-gate.mjs', 'server/test-tui-log-filter.mjs',
             'server/test-archive.mjs', 'server/test-archive-harden.mjs', 'qq-bridge/src/core/session-router.test.mjs',
-            'server/test-mood-inner-state.mjs', 'server/test-w248-brain-route.mjs'
+            'server/test-mood-inner-state.mjs', 'server/test-w248-brain-route.mjs',
+            'server/test-live-hud-agent.mjs'
           )
           foreach ($file in $tests) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing test $file" }

@@ -910,6 +910,8 @@ export function createLiveHudBus(
   const listeners = new Set<(ev: LiveHudEvent) => void>();
   let activeReticle: ReticleAction | null = null;
   let lastRecapSubtitleId: string | null = null;
+  let lastRecapSaveId: string | null = null;
+  let lastRecapBridgeId: string | null = null;
   let agentStatus: HudAgentStatus = 'idle';
   let agentStatusLabel = '';
   let seq = 0;
@@ -967,8 +969,12 @@ export function createLiveHudBus(
     if (!VALID_MODES.has(m)) {
       return { ok: false as const, error: 'invalid_mode' };
     }
+    const prevMode = config.mode;
     config = { ...config, mode: m };
-    if (m !== 'control' && activeReticle) {
+    // Leaving control mode invalidates any in-flight action generation immediately (HUD-01).
+    if (prevMode === 'control' && m !== 'control') {
+      interrupt('mode_exit_control');
+    } else if (m !== 'control' && activeReticle) {
       activeReticle = null;
       emit({ type: 'reticle', reticle: null, ts: now() });
     }
@@ -1032,6 +1038,11 @@ export function createLiveHudBus(
       firstChunkMaxChars: opts?.firstChunkMaxChars ?? 22,
       chunkMaxChars: opts?.chunkMaxChars ?? 56,
     });
+    // Bound pending speech queue so headless/slow consumers never grow unbounded (HUD-07).
+    const MAX_PENDING_SPEECH = 40;
+    while (speechQueue.size() > MAX_PENDING_SPEECH) {
+      speechQueue.next();
+    }
     const generation = speechQueue.getGeneration();
     if (chunks.length > 0) {
       emit({ type: 'speech', generation, chunks });
@@ -1086,6 +1097,50 @@ export function createLiveHudBus(
       lastRecapSubtitleId = recap.lastId;
     }
     return recap;
+  }
+
+  function peekPendingRecap(dest: 'save' | 'bridge', trigger: LiveHudRecapTrigger = 'manual'): CompanionRecap | null {
+    const afterId = dest === 'save' ? lastRecapSaveId : lastRecapBridgeId;
+    return buildCompanionRecap({
+      subtitles,
+      mode: config.mode,
+      trigger,
+      afterId,
+      now: now(),
+    });
+  }
+
+  function ackRecap(dest: 'save' | 'bridge', lastId: string): void {
+    if (!lastId) return;
+    if (dest === 'save') lastRecapSaveId = lastId;
+    else lastRecapBridgeId = lastId;
+    if (lastRecapSaveId && lastRecapBridgeId && lastRecapSaveId === lastRecapBridgeId) {
+      lastRecapSubtitleId = lastRecapSaveId;
+    }
+  }
+
+  function setRecapWatermarks(marks: { saveId?: string | null; bridgeId?: string | null; legacyId?: string | null }): void {
+    if (marks.saveId !== undefined) lastRecapSaveId = marks.saveId || null;
+    if (marks.bridgeId !== undefined) lastRecapBridgeId = marks.bridgeId || null;
+    if (marks.legacyId !== undefined) lastRecapSubtitleId = marks.legacyId || null;
+  }
+
+  function getRecapWatermarks() {
+    return {
+      saveId: lastRecapSaveId,
+      bridgeId: lastRecapBridgeId,
+      legacyId: lastRecapSubtitleId,
+    };
+  }
+
+  function clearSession(reason = 'slot_switch'): void {
+    interrupt(reason);
+    subtitles.length = 0;
+    traces.length = 0;
+    lastRecapSubtitleId = null;
+    lastRecapSaveId = null;
+    lastRecapBridgeId = null;
+    emit({ type: 'subtitle', item: { id: `sub-${++seq}`, role: 'system', speaker: '系统', text: '已切换存档，浮窗会话已隔离。', generation: speechQueue.getGeneration(), ts: now() } });
   }
 
   function getSnapshot() {
@@ -1208,6 +1263,11 @@ export function createLiveHudBus(
     notifyOverlay,
     subscribe,
     consumePendingRecap,
+    peekPendingRecap,
+    ackRecap,
+    setRecapWatermarks,
+    getRecapWatermarks,
+    clearSession,
     nextSpeechChunk: () => speechQueue.next(),
   };
 }

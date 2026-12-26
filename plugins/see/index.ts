@@ -1446,15 +1446,40 @@ export default {
       }
     };
 
+    const readCurrentSlotId = (): string => {
+      try {
+        const p = path.join(hudRepoRoot, 'runtime', 'active-save.json');
+        if (!existsSync(p)) return '';
+        const j = JSON.parse(readFileSync(p, 'utf8')) as { slotId?: string };
+        const s = String(j?.slotId || '').trim();
+        return s && !/[\\/]|\.\./.test(s) ? s : '';
+      } catch {
+        return '';
+      }
+    };
+    let activeHudSlotId = readCurrentSlotId();
+
     const loadHudSession = (): void => {
       try {
         if (!existsSync(hudSessionPath)) return;
         const raw = JSON.parse(readFileSync(hudSessionPath, 'utf8')) as {
+          slotId?: string;
           subtitles?: Partial<SubtitleItem>[];
           traces?: Partial<HudTraceEntry>[];
           actions?: PersistedHudAction[];
           lastWindowHint?: { hint: string; ts: number } | null;
+          recapAck?: { saveId?: string | null; bridgeId?: string | null; legacyId?: string | null };
         };
+        const currentSlot = readCurrentSlotId();
+        activeHudSlotId = currentSlot;
+        // HUD-03: Only hydrate session state when it belongs to the active save slot.
+        if (currentSlot && raw.slotId && raw.slotId !== currentSlot) {
+          return;
+        }
+        if (currentSlot && !raw.slotId) {
+          // Legacy un-scoped session file: do not leak into arbitrary slots.
+          return;
+        }
         if (Array.isArray(raw.subtitles) && raw.subtitles.length > 0) {
           hudBus.hydrateSubtitles(raw.subtitles);
         }
@@ -1467,21 +1492,38 @@ export default {
         if (raw.lastWindowHint && typeof raw.lastWindowHint.hint === 'string') {
           lastWindowHint = raw.lastWindowHint;
         }
+        if (raw.recapAck && typeof raw.recapAck === 'object') {
+          hudBus.setRecapWatermarks(raw.recapAck);
+        }
       } catch {
         /* ignore corrupt session file */
       }
+    };
+    const syncSlotIsolation = (): string => {
+      const currentSlot = readCurrentSlotId();
+      if (currentSlot !== activeHudSlotId) {
+        activeHudSlotId = currentSlot;
+        personaCache = null;
+        recentActions = [];
+        lastWindowHint = null;
+        hudBus.clearSession('slot_switch');
+        loadHudSession();
+      }
+      return activeHudSlotId;
     };
     const saveHudSession = (): void => {
       try {
         const snap = hudBus.getSnapshot();
         const payload = JSON.stringify(
           {
-            schema: 'tars-hud-session-v1',
+            schema: 'tars-hud-session-v2',
+            slotId: activeHudSlotId || readCurrentSlotId(),
             updatedAt: new Date().toISOString(),
             subtitles: snap.subtitles.slice(-30),
             traces: snap.traces.slice(-30),
             actions: recentActions.slice(-8),
             lastWindowHint,
+            recapAck: hudBus.getRecapWatermarks(),
           },
           null,
           2,
@@ -1741,68 +1783,98 @@ export default {
       saveWritten?: boolean;
       bridgeWritten?: boolean;
       bridgeSelfMemory?: boolean;
+      partial?: boolean;
     }> => {
-      const recap = hudBus.consumePendingRecap(trigger);
-      if (!recap) return { written: false, reason: 'no_new_subtitles' };
+      const slotId = syncSlotIsolation();
+      // HUD-05: Peek per destination so failures keep pending subtitles retryable and restarts never double-submit.
+      const saveRecap = hudBus.peekPendingRecap('save', trigger);
+      const bridgeRecap = hudBus.peekPendingRecap('bridge', trigger);
+      if (!saveRecap && !bridgeRecap) return { written: false, reason: 'no_new_subtitles' };
 
       let saveWritten = false;
-      try {
-        const ctl = new AbortController();
-        const timer = setTimeout(() => ctl.abort(), 4000);
-        const r = await fetch(`${selfOrigin}/api/saves/remember`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            scope: 'private',
-            content: recap.summary,
-            tags: ['companion', 'recap', recap.mode],
-            source: 'see-hud',
-          }),
-          signal: ctl.signal,
-        });
-        clearTimeout(timer);
-        saveWritten = r.ok;
-      } catch {
-        saveWritten = false;
+      if (saveRecap) {
+        try {
+          const ctl = new AbortController();
+          const timer = setTimeout(() => ctl.abort(), 4000);
+          // HUD-04: Use valid owner_private scope required by scope-guard.ts.
+          const r = await fetch(`${selfOrigin}/api/saves/remember`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              scope: 'owner_private',
+              ...(slotId ? { slotId } : {}),
+              content: saveRecap.summary,
+              tags: ['companion', 'recap', saveRecap.mode],
+              source: 'see-hud',
+            }),
+            signal: ctl.signal,
+          });
+          clearTimeout(timer);
+          saveWritten = r.ok;
+          if (saveWritten) hudBus.ackRecap('save', saveRecap.lastId);
+        } catch {
+          saveWritten = false;
+        }
       }
 
       let bridgeWritten = false;
       let bridgeSelfMemory = false;
-      try {
-        const br = await bridgeApi<{ ok?: boolean; selfMemorySaved?: boolean }>('/api/socialV2/working-memory', {
-          method: 'POST',
-          timeoutMs: 3000,
-          body: {
-            room: 'console:watch',
-            kind: 'reflect',
-            actor: '我',
-            summary: recap.shortLine,
-            longNote: recap.summary,
-            visibility: 'owner_private',
-          },
-        });
-        bridgeWritten = br?.ok === true;
-        bridgeSelfMemory = br?.selfMemorySaved === true;
-      } catch {
-        bridgeWritten = false;
+      if (bridgeRecap) {
+        try {
+          const br = await bridgeApi<{ ok?: boolean; selfMemorySaved?: boolean }>('/api/socialV2/working-memory', {
+            method: 'POST',
+            timeoutMs: 3000,
+            body: {
+              room: 'console:watch',
+              kind: 'reflect',
+              actor: '我',
+              summary: bridgeRecap.shortLine,
+              longNote: bridgeRecap.summary,
+              visibility: 'owner_private',
+              ...(slotId ? { slotId } : {}),
+            },
+          });
+          bridgeWritten = br?.ok === true;
+          bridgeSelfMemory = br?.selfMemorySaved === true;
+          if (bridgeWritten) hudBus.ackRecap('bridge', bridgeRecap.lastId);
+        } catch {
+          bridgeWritten = false;
+        }
       }
 
-      if (saveWritten || bridgeWritten) {
+      saveHudSession();
+      const anyWritten = saveWritten || bridgeWritten;
+      const allAttemptedOk = (!saveRecap || saveWritten) && (!bridgeRecap || bridgeWritten);
+      const partial = anyWritten && !allAttemptedOk;
+      if (saveWritten && bridgeWritten) {
         hudBus.pushSubtitle({
           role: 'system',
           speaker: '系统',
-          text: bridgeWritten
-            ? '已沉淀本轮陪伴复盘至私有存档与 QQ 私聊工作记忆，回 QQ 私聊也能直接聊。'
-            : '已沉淀本轮陪伴复盘至当前存档私有记忆。',
+          text: '已沉淀本轮陪伴复盘至私有存档与 QQ 私聊工作记忆。',
+        });
+      } else if (saveWritten && !bridgeWritten) {
+        hudBus.pushSubtitle({
+          role: 'system',
+          speaker: '系统',
+          text: '已沉淀至私有存档；QQ 桥暂不可用，可稍后重试补写。',
+        });
+      } else if (!saveWritten && bridgeWritten) {
+        hudBus.pushSubtitle({
+          role: 'system',
+          speaker: '系统',
+          text: '已写入 QQ 私聊工作记忆；私有存档写入失败，可稍后重试补写。',
         });
       }
+      const chosen = saveRecap || bridgeRecap;
       return {
-        written: saveWritten || bridgeWritten,
-        summary: recap.summary,
-        count: recap.count,
+        written: anyWritten,
+        ...(anyWritten ? {} : { reason: 'write_failed' }),
+        summary: chosen?.summary,
+        count: chosen?.count,
         saveWritten,
         bridgeWritten,
         bridgeSelfMemory,
+        partial,
       };
     };
 
@@ -1882,8 +1954,8 @@ export default {
         handler: async ({ body }) => {
           const next = hudBus.setMode(body?.mode);
           if (!next.ok) return ctx.json(res, 400, { ok: false, error: next.error });
-          saveHudConfig(next.config);
-          ctx.json(res, 200, { ok: true, mode: next.mode, config: next.config });
+          const persisted = saveHudConfig(next.config);
+          ctx.json(res, 200, { ok: true, mode: next.mode, config: next.config, persisted });
         },
       });
     }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
@@ -2001,13 +2073,14 @@ export default {
         allowedActions: ['hud-utterance', 'utterance'],
         actionFrom: 'pathTail',
         handler: async ({ body }) => {
+          syncSlotIsolation();
           const text = typeof body?.text === 'string' ? body.text.trim() : '';
           if (!text) return ctx.json(res, 400, { ok: false, error: 'text_empty' });
           const speaker = typeof body?.speaker === 'string' ? body.speaker.trim() : '你';
           const forwardToBrain = body?.forwardToBrain !== false;
           const cfg = hudBus.getConfig();
-          // Layer 2 echo safety net: ignore mic captures matching recent assistant speech within 18s
-          if (forwardToBrain && cfg.echoDucking !== false && body?.fromMic !== false) {
+          // HUD-06: Only apply echo suppression to microphone captures (explicit fromMic === true).
+          if (forwardToBrain && cfg.echoDucking !== false && body?.fromMic === true) {
             const nowTs = Date.now();
             const recentAsst = hudBus.getSnapshot().subtitles
               .filter((s) => s.role === 'assistant' && nowTs - Number(s.ts || 0) <= 18_000)
@@ -2367,6 +2440,23 @@ export default {
             }
             const act = parsed.actions[0];
             if (act.kind === 'done') break;
+            // HUD-01: Re-check live generation and control mode AFTER model wait and BEFORE any desktop dispatch.
+            const liveGen = hudBus.getSnapshot().generation;
+            const liveMode = hudBus.getConfig().mode;
+            if (liveGen !== genBefore) {
+              console.log(`[see:action] step=${step} aborted_interrupted gen=${liveGen}!=${genBefore}`);
+              break;
+            }
+            const canControlNow = () =>
+              hudBus.getSnapshot().generation === genBefore && hudBus.getConfig().mode === 'control';
+            const isInputAction =
+              act.kind === 'key' || act.kind === 'hotkey' || act.kind === 'type' ||
+              act.kind === 'scroll' || act.kind === 'drag' || act.kind === 'click' ||
+              act.kind === 'dclick' || act.kind === 'rclick' || act.kind === 'mark' || act.kind === 'nudge';
+            if (isInputAction && liveMode !== 'control') {
+              console.log(`[see:action] step=${step} blocked_not_control mode=${liveMode} kind=${act.kind}`);
+              break;
+            }
             if (act.kind === 'screenshot' || act.kind === 'observe') {
               if (step < maxSteps) {
                 hudBus.pushTrace({ step: step + 1, kind: 'loop', summary: '收到看屏请求，重新抓取目标窗口', ok: true });
@@ -2386,11 +2476,13 @@ export default {
             let stepSummary = '';
             let spokenSummary = '';
             let stepOk = false;
+            let stepError = '';
 
-            if (act.kind === 'key' && cfg.mode === 'control' && act.key) {
+            if (act.kind === 'key' && canControlNow() && act.key) {
               hudBus.setStatus('acting', `按键 ${act.key}`);
               const dr = await performDesktopKey(act.key, { verify: true, focusHwnd, screenRect: capRect });
               stepOk = Boolean(dr.ok);
+              stepError = String(dr.error || '');
               stepChanged = dr.changed;
               stepDiff = Number(dr.diffRatio ?? 0);
               stepSummary = `按键 ${act.key} (${label})`;
@@ -2403,9 +2495,10 @@ export default {
               executedAction = { kind: 'key', key: act.key, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
               recordAction({ kind: `key:${act.key}`, label, localX: 0.5, localY: 0.5, vsX: 0.5, vsY: 0.5, ok: stepOk, changed: dr.changed, ts: Date.now() });
               console.log(`[see:action] step=${step} key=${act.key} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
-            } else if (act.kind === 'hotkey' && cfg.mode === 'control' && act.combo) {
+            } else if (act.kind === 'hotkey' && canControlNow() && act.combo) {
               const dr = await performDesktopHotkey(act.combo, { verify: true, focusHwnd, screenRect: capRect });
               stepOk = Boolean(dr.ok);
+              stepError = String(dr.error || '');
               stepChanged = dr.changed;
               stepDiff = Number(dr.diffRatio ?? 0);
               stepSummary = `组合键 ${act.combo} (${label})`;
@@ -2413,9 +2506,10 @@ export default {
               executedAction = { kind: 'hotkey', combo: act.combo, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
               recordAction({ kind: `hotkey:${act.combo}`, label, localX: 0.5, localY: 0.5, vsX: 0.5, vsY: 0.5, ok: stepOk, changed: dr.changed, ts: Date.now() });
               console.log(`[see:action] step=${step} hotkey=${act.combo} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
-            } else if (act.kind === 'type' && cfg.mode === 'control' && act.text) {
+            } else if (act.kind === 'type' && canControlNow() && act.text) {
               const dr = await performDesktopType(act.text, { submit: act.submit === true, verify: true, focusHwnd, screenRect: capRect });
               stepOk = Boolean(dr.ok);
+              stepError = String(dr.error || '');
               stepChanged = dr.changed;
               stepDiff = Number(dr.diffRatio ?? 0);
               stepSummary = `输入文本(${act.text.length}字${act.submit ? '+回车' : ''})`;
@@ -2423,11 +2517,12 @@ export default {
               executedAction = { kind: 'type', length: act.text.length, submit: act.submit === true, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
               recordAction({ kind: 'type', label, localX: 0.5, localY: 0.5, vsX: 0.5, vsY: 0.5, ok: stepOk, changed: dr.changed, ts: Date.now() });
               console.log(`[see:action] step=${step} type len=${act.text.length} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
-            } else if (act.kind === 'scroll' && cfg.mode === 'control') {
+            } else if (act.kind === 'scroll' && canControlNow()) {
               const delta = Number.isFinite(act.delta) ? Number(act.delta) : -480;
               const centerMapped = mapLocalToVirtualScreen(0.5, 0.5, capRect, capVs);
               const dr = await performDesktopScroll(delta, { x: centerMapped.vsX, y: centerMapped.vsY, verify: true, focusHwnd, screenRect: capRect });
               stepOk = Boolean(dr.ok);
+              stepError = String(dr.error || '');
               stepChanged = dr.changed;
               stepDiff = Number(dr.diffRatio ?? 0);
               stepSummary = `滚动 ${delta}`;
@@ -2435,14 +2530,16 @@ export default {
               executedAction = { kind: 'scroll', delta, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
               recordAction({ kind: 'scroll', label, localX: 0.5, localY: 0.5, vsX: centerMapped.vsX, vsY: centerMapped.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
               console.log(`[see:action] step=${step} scroll=${delta} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
-            } else if (act.kind === 'drag' && cfg.mode === 'control' && Number.isFinite(act.x) && Number.isFinite(act.y) && Number.isFinite(act.toX) && Number.isFinite(act.toY)) {
+            } else if (act.kind === 'drag' && canControlNow() && Number.isFinite(act.x) && Number.isFinite(act.y) && Number.isFinite(act.toX) && Number.isFinite(act.toY)) {
               const fromM = mapLocalToVirtualScreen(Number(act.x), Number(act.y), capRect, capVs);
               const toM = mapLocalToVirtualScreen(Number(act.toX), Number(act.toY), capRect, capVs);
               hudBus.setStatus('acting', label || '拖动');
               hudBus.setReticle({ kind: 'arc_drag', x: fromM.vsX, y: fromM.vsY, toX: toM.vsX, toY: toM.vsY, label });
               await new Promise((r) => setTimeout(r, 75));
+              if (!canControlNow()) break;
               const dr = await performDesktopDrag(fromM.vsX, fromM.vsY, toM.vsX, toM.vsY, { verify: true, screenRect: capRect });
               stepOk = Boolean(dr.ok);
+              stepError = String(dr.error || '');
               stepChanged = dr.changed;
               stepDiff = Number(dr.diffRatio ?? 0);
               stepSummary = `拖动 (${Number(act.x).toFixed(2)},${Number(act.y).toFixed(2)})→(${Number(act.toX).toFixed(2)},${Number(act.toY).toFixed(2)})`;
@@ -2453,13 +2550,14 @@ export default {
             } else if (act.kind === 'mark' && Number.isFinite(act.id) && obs?.marks) {
               const targetMark = obs.marks.find((m) => m.id === Math.round(Number(act.id)));
               if (targetMark) {
-                if (cfg.mode === 'control') {
+                if (canControlNow()) {
                   hudBus.setStatus('acting', `点击 #${targetMark.id}`);
                   hudBus.setReticle({ kind: 'click', x: targetMark.vsX, y: targetMark.vsY, label: `${targetMark.id}:${targetMark.name}` });
                   await new Promise((r) => setTimeout(r, 85));
+                  if (!canControlNow()) break;
                   let dr = await performDesktopClick('click', targetMark.vsX, targetMark.vsY, { verify: true, screenRect: capRect });
                   let method = 'sendinput';
-                  if (dr.changed === false) {
+                  if (dr.ok && dr.changed === false && canControlNow()) {
                     const inv = await performDesktopInvokePoint(targetMark.vsX, targetMark.vsY, { verify: true, screenRect: capRect });
                     if (inv.ok) {
                       dr = inv;
@@ -2467,6 +2565,7 @@ export default {
                     }
                   }
                   stepOk = Boolean(dr.ok);
+                  stepError = String(dr.error || '');
                   stepChanged = dr.changed;
                   stepDiff = Number(dr.diffRatio ?? 0);
                   stepSummary = `编号点击 #${targetMark.id}「${targetMark.name}」(${method})`;
@@ -2480,13 +2579,14 @@ export default {
                   stepOk = true;
                 }
               }
-            } else if (act.kind === 'nudge' && cfg.mode === 'control' && lastPointerAct) {
+            } else if (act.kind === 'nudge' && canControlNow() && lastPointerAct) {
               const nx = Math.max(0.01, Math.min(0.99, lastPointerAct.localX + (Number.isFinite(act.dx) ? Number(act.dx) : 0)));
               const ny = Math.max(0.01, Math.min(0.99, lastPointerAct.localY + (Number.isFinite(act.dy) ? Number(act.dy) : 0)));
               const mapped = mapLocalToVirtualScreen(nx, ny, capRect, capVs);
               hudBus.setReticle({ kind: 'click', x: mapped.vsX, y: mapped.vsY, label });
               const dr = await performDesktopClick('click', mapped.vsX, mapped.vsY, { verify: true, screenRect: capRect });
               stepOk = Boolean(dr.ok);
+              stepError = String(dr.error || '');
               stepChanged = dr.changed;
               stepDiff = Number(dr.diffRatio ?? 0);
               stepSummary = `微调点击 (${nx.toFixed(2)},${ny.toFixed(2)})`;
@@ -2543,8 +2643,10 @@ export default {
                   hudBus.setStatus('acting', label);
                   hudBus.setReticle({ kind: rKind, x: finalMapped.vsX, y: finalMapped.vsY, label });
                   await new Promise((r) => setTimeout(r, 85));
+                  if (!canControlNow()) break;
                   const dr = await performDesktopClick(act.kind, finalMapped.vsX, finalMapped.vsY, { verify: true, screenRect: capRect });
                   stepOk = Boolean(dr.ok);
+                  stepError = String(dr.error || '');
                   stepChanged = dr.changed;
                   stepDiff = Number(dr.diffRatio ?? 0);
                   stepSummary = `${act.kind} (${targetNx.toFixed(2)},${targetNy.toFixed(2)})「${label}」`;
@@ -2585,8 +2687,15 @@ export default {
             }
 
             const wantsMore = act.continue === true;
-            const shouldRetryVerify = cfg.mode === 'control' && stepChanged === false && step < maxSteps && !isCorrection;
-            const shouldContinueMulti = cfg.mode === 'control' && wantsMore && step < maxSteps;
+            // HUD-02: Never auto-replay an already-succeeded action solely because visual diff was small;
+            // only retry when the action explicitly failed (and not an unknown-outcome daemon timeout).
+            const shouldRetryVerify =
+              canControlNow() &&
+              !stepOk &&
+              stepError !== 'daemon_timeout_unknown' &&
+              step < maxSteps &&
+              !isCorrection;
+            const shouldContinueMulti = canControlNow() && wantsMore && step < maxSteps;
             if (!shouldRetryVerify && !shouldContinueMulti) break;
 
             console.log(`[see:loop] step=${step}->${step + 1} reason=${shouldContinueMulti ? 'continue' : 'verify_retry'} changed=${String(stepChanged)} diff=${stepDiff}`);

@@ -138,6 +138,8 @@ function normalizePersona(raw) {
   return {
     ok,
     error: typeof data.error === 'string' ? data.error : '',
+    slotId: typeof data.slotId === 'string' ? data.slotId : '',
+    revision: typeof data.revision === 'string' ? data.revision : '',
     exists: data.exists === true,
     content: typeof data.content === 'string' ? data.content : '',
     bytes: Number(data.bytes) || 0,
@@ -369,7 +371,11 @@ function buildPersonaBlock(ui, ctx, initial) {
     setResult(result, '回滚中…', null);
     let res;
     try {
-      res = await postWithToken(ctx, PERSONA_ROLLBACK_PATH, { snapshotName: name });
+      res = await postWithToken(ctx, PERSONA_ROLLBACK_PATH, {
+        snapshotName: name,
+        ...(state.loaded && state.loaded.slotId ? { expectedSlotId: state.loaded.slotId } : {}),
+        ...(state.loaded && state.loaded.revision ? { expectedRevision: state.loaded.revision } : {}),
+      });
     } catch (err) {
       res = { ok: false, error: err && err.message ? err.message : 'invoke_failed' };
     } finally {

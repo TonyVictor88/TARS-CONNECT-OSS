@@ -230,17 +230,23 @@ export function disposeDesktopActDaemon(): void {
   rejectAllPending('daemon_disposed');
 }
 
-async function callDaemon<T>(payload: Record<string, unknown>, timeoutMs = 5500): Promise<T | null> {
+type DaemonCallOutcome<T> =
+  | { status: 'ok'; value: T }
+  | { status: 'not_sent' }
+  | { status: 'timeout' };
+
+async function callDaemon<T>(payload: Record<string, unknown>, timeoutMs = 5500): Promise<DaemonCallOutcome<T>> {
   const ok = await ensureDaemon();
-  if (!ok || !daemonProc || daemonProc.killed) return null;
+  if (!ok || !daemonProc || daemonProc.killed) return { status: 'not_sent' };
   const id = ++daemonSeq;
-  return new Promise<T | null>((resolve) => {
+  return new Promise<DaemonCallOutcome<T>>((resolve) => {
     const timer = setTimeout(() => {
       daemonPending.delete(id);
-      resolve(null);
+      // Command was already written to stdin; mark timeout as unknown outcome so callers never double-dispatch (HUD-10).
+      resolve({ status: 'timeout' });
     }, timeoutMs);
     daemonPending.set(id, {
-      resolve: (v) => resolve(v as T),
+      resolve: (v) => resolve({ status: 'ok', value: v as T }),
       timer,
     });
     try {
@@ -248,7 +254,7 @@ async function callDaemon<T>(payload: Record<string, unknown>, timeoutMs = 5500)
     } catch {
       daemonPending.delete(id);
       clearTimeout(timer);
-      resolve(null);
+      resolve({ status: 'not_sent' });
     }
   });
 }
@@ -349,7 +355,7 @@ export async function captureScreenJpeg(
   const fast = await callDaemon<ScreenCaptureResult>({
     mode: 'capture', maxWidth: w, quality: q, scope, windowHint,
   }, 4000);
-  if (fast && typeof fast.ok === 'boolean') return fast;
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
 
   const args = ['-Mode', 'capture', '-MaxWidth', String(w), '-Quality', String(q), '-Scope', scope];
   if (windowHint) args.push('-WindowHint', windowHint);
@@ -377,7 +383,8 @@ export async function performDesktopDrag(
     rectWidth: sr ? Math.round(sr.width) : 0,
     rectHeight: sr ? Math.round(sr.height) : 0,
   }, 6000);
-  if (fast && typeof fast.ok === 'boolean') return fast;
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
 
   const args = ['-Mode', 'drag', '-X', x.toFixed(5), '-Y', y.toFixed(5), '-ToX', tx.toFixed(5), '-ToY', ty.toFixed(5)];
   appendVerifyArgs(args, opts);
@@ -402,7 +409,8 @@ export async function performDesktopClick(
     rectWidth: sr ? Math.round(sr.width) : 0,
     rectHeight: sr ? Math.round(sr.height) : 0,
   }, 5000);
-  if (fast && typeof fast.ok === 'boolean') return fast;
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
 
   const args = ['-Mode', mode, '-X', nx.toFixed(5), '-Y', ny.toFixed(5)];
   appendVerifyArgs(args, opts);
@@ -425,7 +433,8 @@ export async function performDesktopInvokePoint(
     rectWidth: sr ? Math.round(sr.width) : 0,
     rectHeight: sr ? Math.round(sr.height) : 0,
   }, 5000);
-  if (fast && typeof fast.ok === 'boolean') return fast;
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
 
   const args = ['-Mode', 'invoke', '-X', nx.toFixed(5), '-Y', ny.toFixed(5)];
   appendVerifyArgs(args, opts);
@@ -457,7 +466,8 @@ export async function performDesktopKey(
     rectWidth: sr ? Math.round(sr.width) : 0,
     rectHeight: sr ? Math.round(sr.height) : 0,
   }, 4500);
-  if (fast && typeof fast.ok === 'boolean') return fast;
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
 
   const args = ['-Mode', 'key', '-Key', k];
   appendVerifyArgs(args, opts);
@@ -487,7 +497,8 @@ export async function performDesktopHotkey(
     rectWidth: sr ? Math.round(sr.width) : 0,
     rectHeight: sr ? Math.round(sr.height) : 0,
   }, 4500);
-  if (fast && typeof fast.ok === 'boolean') return fast;
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
 
   const args = ['-Mode', 'hotkey', '-Combo', c];
   appendVerifyArgs(args, opts);
@@ -512,7 +523,8 @@ export async function performDesktopScroll(
     rectWidth: sr ? Math.round(sr.width) : 0,
     rectHeight: sr ? Math.round(sr.height) : 0,
   }, 4500);
-  if (fast && typeof fast.ok === 'boolean') return fast;
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
 
   const args = ['-Mode', 'scroll', '-ScrollDelta', String(d), '-X', hasPt ? sx.toFixed(5) : '-1', '-Y', hasPt ? sy.toFixed(5) : '-1'];
   appendVerifyArgs(args, opts);
@@ -535,7 +547,8 @@ export async function performDesktopType(
     rectWidth: sr ? Math.round(sr.width) : 0,
     rectHeight: sr ? Math.round(sr.height) : 0,
   }, 5000);
-  if (fast && typeof fast.ok === 'boolean') return fast;
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
 
   const args = ['-Mode', 'type', '-Text', safe];
   if (opts?.submit) args.push('-Submit');

@@ -69,7 +69,7 @@ const bundledPlugins = isCore ? corePlugins : new Set([
 ]);
 const publicRoots = new Set(['.github', 'assets', 'bin', 'docs', 'eval', 'registry', 'scripts', 'server', 'tests', 'ui']);
 const publicFiles = new Set([
-  ...required, '.gitignore', 'CHANGELOG.md', 'LICENSE', 'README.md', 'start.bat', 'start-app.vbs', 'stop.bat',
+  ...required, '.gitignore', 'CHANGELOG.md', 'CONTRIBUTING.md', 'LICENSE', 'README.md', 'README_EN.md', 'start.bat', 'start-app.vbs', 'stop.bat',
   'tools/verify/plugin-rules.json',
   ...(isCore ? [] : ['qq-bridge/scripts/patch-snowluma-sdk.mjs']),
 ]);

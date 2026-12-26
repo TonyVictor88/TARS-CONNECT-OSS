@@ -140,3 +140,44 @@ test('mergeExternalMarks appends non-overlapping OmniParser icons with negative-
   assert.equal(merged[1].name, 'play');
   assert.ok(merged[1].px < 0);
 });
+
+test('HUD-01: leaving control mode bumps generation so late replies cannot revive actions', () => {
+  const bus = createLiveHudBus({ mode: 'control' });
+  const genBefore = bus.getSnapshot().generation;
+  bus.setMode('companion');
+  const genAfterExit = bus.getSnapshot().generation;
+  assert.ok(genAfterExit > genBefore, 'generation must advance when exiting control mode');
+  bus.setMode('control');
+  assert.ok(bus.getSnapshot().generation > genBefore, 'returning to control must not restore old generation');
+});
+
+test('HUD-05: peekPendingRecap keeps failed recap retryable and ackRecap tracks destinations independently', () => {
+  const bus = createLiveHudBus({ mode: 'companion' });
+  bus.pushSubtitle({ role: 'user', speaker: '你', text: '刚才那个镜头不错' });
+  bus.pushSubtitle({ role: 'assistant', speaker: '伙伴', text: '是啊挺好看' });
+
+  // Un-acked -> both destinations see pending recap
+  const s1 = bus.peekPendingRecap('save', 'manual');
+  const b1 = bus.peekPendingRecap('bridge', 'manual');
+  assert.ok(s1 && b1);
+  assert.equal(s1.lastId, b1.lastId);
+
+  // Only save succeeds -> bridge must still see the same pending recap on retry
+  bus.ackRecap('save', s1.lastId);
+  assert.equal(bus.peekPendingRecap('save', 'manual'), null);
+  const b2 = bus.peekPendingRecap('bridge', 'manual');
+  assert.ok(b2);
+  assert.equal(b2.lastId, s1.lastId);
+
+  // After bridge succeeds -> neither repeats
+  bus.ackRecap('bridge', b2.lastId);
+  assert.equal(bus.peekPendingRecap('bridge', 'manual'), null);
+});
+
+test('HUD-07: pending speech queue is bounded for slow/headless consumers', () => {
+  const bus = createLiveHudBus({ mode: 'companion' });
+  for (let i = 0; i < 100; i++) {
+    bus.enqueueAssistantSpeech(`第${i}句回复。`);
+  }
+  assert.ok(bus.getSnapshot().pendingSpeechChunks <= 40, `expected <= 40 pending chunks, got ${bus.getSnapshot().pendingSpeechChunks}`);
+});

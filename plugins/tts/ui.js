@@ -875,7 +875,9 @@ export default {
         if (Array.isArray(d.discoveredModels)) discoveredModels = d.discoveredModels;
         populateModelOptions(liveActiveProvider, liveActiveModel);
         renderEngineSpec(liveActiveProvider);
-        if (d.switchError) {
+        if (d.persisted === false) {
+          engStatusLine.textContent = `已临时切换为 ${liveActiveProvider} / ${liveActiveModel}，但保存配置失败（重启后可能恢复旧值）`;
+        } else if (d.switchError) {
           engStatusLine.textContent = `已保存配置，但模型热切失败：${d.switchError}`;
         } else if (d.switched) {
           engStatusLine.textContent = `已热切模型为 ${liveActiveModel}（${d.switchMs || 0} ms · 在线）`;

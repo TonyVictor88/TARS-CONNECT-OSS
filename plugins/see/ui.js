@@ -3541,6 +3541,9 @@ function buildLiveHudDock(ui, ctx, state) {
     if (res.ok && res.data && res.data.config) {
       hudState.config = res.data.config;
       renderMeta();
+      if (res.data.persisted === false) {
+        setNote(msgEl, false, '模式已临时生效，但落盘保存失败（重启后可能恢复旧值）。');
+      }
     } else if (!res.ok) {
       setNote(msgEl, false, String(res.error || '配置保存失败'));
     }
@@ -3587,16 +3590,22 @@ function buildLiveHudDock(ui, ctx, state) {
     }
     const d = res.data || {};
     if (!d.written) {
-      setNote(msgEl, true, '本轮暂无新的互动字幕需要沉淀。');
+      if (d.reason === 'write_failed') {
+        setNote(msgEl, false, '复盘写入失败（私有存档与 QQ 桥均未成功），内容已保留可稍后重试。');
+      } else {
+        setNote(msgEl, true, '本轮暂无新的互动字幕需要沉淀。');
+      }
       return;
     }
-    setNote(
-      msgEl,
-      true,
-      d.bridgeWritten
-        ? `已沉淀 ${d.count || 0} 条互动复盘至私有存档 + QQ 私聊工作记忆（回 QQ 私聊可直接续聊）。`
-        : `已沉淀 ${d.count || 0} 条互动复盘至当前存档私有记忆。`,
-    );
+    if (d.saveWritten && d.bridgeWritten) {
+      setNote(msgEl, true, `已沉淀 ${d.count || 0} 条互动复盘至私有存档 + QQ 私聊工作记忆。`);
+    } else if (d.saveWritten && !d.bridgeWritten) {
+      setNote(msgEl, true, `已写入私有存档（${d.count || 0} 条）；QQ 桥暂不可用，可稍后重试补写。`);
+    } else if (!d.saveWritten && d.bridgeWritten) {
+      setNote(msgEl, false, `已写入 QQ 私聊工作记忆；私有存档写入失败，可稍后重试补写。`);
+    } else {
+      setNote(msgEl, true, `已沉淀 ${d.count || 0} 条互动复盘。`);
+    }
   }
 
   async function toggleClickThrough() {
@@ -3628,6 +3637,9 @@ function buildLiveHudDock(ui, ctx, state) {
     if (res.ok && res.data && res.data.config) {
       hudState.config = res.data.config;
       renderMeta();
+      if (res.data.persisted === false) {
+        setNote(msgEl, false, '模式已临时生效，但落盘保存失败（重启后可能恢复旧值）。');
+      }
     }
     setNote(msgEl, res.ok, res.ok ? `浮窗模式已切至：${HUD_MODE_LABEL[m] || m}` : String(res.error || '切换失败'));
   };
@@ -3689,7 +3701,7 @@ function buildLiveHudDock(ui, ctx, state) {
     setNote(msgEl, null, '正在发送伴随字幕至当前主脑…');
     const res = await postWithWriteGate(ctx, {
       pluginId: 'see', family: 'see', action: 'hud-utterance',
-      url: '/api/see/hud/utterance', body: { text, forwardToBrain: true }, timeoutMs: 120_000,
+      url: '/api/see/hud/utterance', body: { text, forwardToBrain: true, fromMic: false }, timeoutMs: 120_000,
     });
     if (!res.ok) {
       setNote(msgEl, false, String(res.error || '发送失败'));
