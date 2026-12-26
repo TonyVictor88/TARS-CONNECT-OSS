@@ -31,5 +31,6 @@
   ],
   "ui": {
     "entry": "ui.js"
-  }
+  },
+  "defaultEnabled": true
 }

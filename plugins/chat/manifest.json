@@ -41,7 +41,10 @@
       "style": "primary",
       "method": "POST",
       "path": "/api/chat/model",
-      "body": { "target": "cloud", "scope": "global" },
+      "body": {
+        "target": "cloud",
+        "scope": "global"
+      },
       "enableWhen": "always",
       "multi": "single",
       "busyLabel": "切换中"
@@ -53,7 +56,10 @@
       "style": "ghost",
       "method": "POST",
       "path": "/api/chat/model",
-      "body": { "target": "local", "scope": "global" },
+      "body": {
+        "target": "local",
+        "scope": "global"
+      },
       "enableWhen": "always",
       "multi": "single",
       "busyLabel": "切换中"
@@ -65,7 +71,9 @@
       "style": "warn",
       "method": "POST",
       "path": "/api/chat/send",
-      "body": { "text": "/new" },
+      "body": {
+        "text": "/new"
+      },
       "enableWhen": "always",
       "multi": "single",
       "busyLabel": "重置中"
@@ -77,7 +85,9 @@
       "style": "ghost",
       "method": "POST",
       "path": "/api/chat/send",
-      "body": { "text": "/status" },
+      "body": {
+        "text": "/status"
+      },
       "enableWhen": "always",
       "multi": "single",
       "busyLabel": "查询中"
@@ -85,5 +95,6 @@
   ],
   "ui": {
     "entry": "ui.js"
-  }
+  },
+  "defaultEnabled": true
 }

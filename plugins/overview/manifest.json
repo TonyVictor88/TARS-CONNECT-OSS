@@ -19,5 +19,6 @@
   "actions": [],
   "ui": {
     "entry": "ui.js"
-  }
+  },
+  "defaultEnabled": true
 }

@@ -2497,7 +2497,7 @@ function navEntries() {
 function resolveHash(raw) {
   const h = (raw || '').trim().replace(/^#/, '');
   if (h === 'contract') {
-    return { moduleId: HELP_MODULE_ID, section: null, raw: HELP_HASH_PREFIX, redirected: true };
+    return { moduleId: HELP_MODULE_ID, section: 'schema', raw: HELP_HASH_PREFIX + '/schema', redirected: true };
   }
   if (h === 'settings') {
     /* W58：直达设置悬浮窗；不再重定向到帮助页，避免打断当前页面。 */
@@ -2930,12 +2930,45 @@ function patchNav() {
   syncNavCursor();
 }
 
+function showRouteNotice(message) {
+  state.routeNotice = message ? String(message) : null;
+  const body = $('page-body');
+  if (!body) return;
+  const old = body.querySelector(':scope > .route-notice-bar');
+  if (old) old.remove();
+  if (!state.routeNotice) return;
+  const bar = el('div', 'route-notice-bar');
+  bar.style.display = 'flex';
+  bar.style.alignItems = 'center';
+  bar.style.justifyContent = 'space-between';
+  bar.style.gap = '12px';
+  bar.style.padding = '8px 12px';
+  bar.style.marginBottom = '10px';
+  bar.style.border = '1px solid var(--warn)';
+  bar.style.background = 'var(--surface-2)';
+  bar.style.color = 'var(--fg)';
+  bar.style.fontSize = '12px';
+  bar.appendChild(el('span', 'route-notice-text', state.routeNotice));
+  const closeBtn = el('button', 'tool-btn', '知道了');
+  closeBtn.type = 'button';
+  closeBtn.addEventListener('click', () => {
+    state.routeNotice = null;
+    bar.remove();
+  });
+  bar.appendChild(closeBtn);
+  body.insertBefore(bar, body.firstChild);
+}
+
 function goModule(id, section) {
   const entries = allEntries();
-  const m = entries.find((x) => x.id === id) || entries[0];
+  const exact = entries.find((x) => x.id === id);
+  const m = exact || entries.find((x) => x.id === 'overview') || entries[0];
   if (!m) return;
   state.current = m;
   state.subOverride = null;
+  state.routeNotice = !exact && id
+    ? '页面「' + String(id) + '」对应插件未启用或不可用，已切换至「' + m.title + '」（可在插件市场或插件管理中开启）。'
+    : null;
   if (section !== undefined) state.helpSection = section;
   const hash = m.id === HELP_MODULE_ID ? helpHashFor(state.helpSection) : m.id;
   history.replaceState(null, '', '#' + hash);
@@ -3537,7 +3570,10 @@ async function mountPage(enter) {
   if (!body) return;
   body.replaceChildren();
   ensurePrompt(body, m);
+  if (state.routeNotice) showRouteNotice(state.routeNotice);
   if (state.helpOpen) body.appendChild(helpCard(m));
+  const loadingHint = el('div', 'empty-state page-loading', '正在载入「' + m.title + '」…');
+  body.appendChild(loadingHint);
   let node = null;
   let failure = null;
   try {
@@ -3551,6 +3587,7 @@ async function mountPage(enter) {
     failure = err;
   }
   if (gen !== mountGen || state.current !== m) return;
+  if (loadingHint.parentNode === body) loadingHint.remove();
   if (failure) {
     node = buildFallback(m, failure);
     state.pageRoot = null; // 兜底/失败态：patchPage 不接管

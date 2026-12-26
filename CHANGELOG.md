@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.4.11 (2026-12-26)
+全面清零 `v0.4.10`/main 独立复测全部 9 项缺陷（含 `core` 变体启动解耦与发行包补齐），落地统一可插拔大脑注册表 `BrainRegistry`，并完成全 9 页开箱即用与 UX 审计收口。
+
+- **`core` 与 `qq-bridge/` 彻底解耦 & 发行包闭环（#01–#02）**：
+  - 将 `entity-pack.mjs`、`cognitive-layers.mjs`、`chat-knowledge.js`、`knowledge-inspector.mjs` 迁至 `server/core/` 作为唯一真源，`qq-bridge/src/` 保留向后兼容 re-export shim；`plugins/entity/index.ts` 将 `self-memory-store.mjs` 与 `slang-learner.js` 改为可选动态导入。
+  - `scripts/pack-release.mjs`（`corePlugins` + `bundledPlugins`）与 `registry/index.json` 纳入 `entity` 与 `knowledge`；`.github/workflows/oss-ci.yml` 新增 `full` + `core` 双变体解压拉起冒烟门禁（校验 5 个核心端点返回 HTTP 200）。
+- **实体槽位初始化、快照回滚与审批原子性修复（#03–#04）**：
+  - `TarsSaveBus` 新增幂等 `ensureSlot()` / `hasSlot()`；`/api/entity/{config,snapshot}` 自动补全未初始化槽位，`/api/entity/switch` 强校验目标槽位存在（404）。
+  - `SnapshotMeta` 新增 `absentOptionalFiles` 并在 `restoreSnapshot` 中补偿删除快照时不存在的可选文件（兼容历史旧快照）。
+  - `resolvePendingEntityProposal` 改为先落盘 `entity.json` 与 `entity-baseline.json`，成功后再移除待审提案，防止写入 `EBUSY` 丢单。
+- **知识库并发/跨槽/损毁保护与非破坏性导入（#05–#07）**：
+  - `runIdleKnowledgePatrol` 在异步查证前后与写回前重读磁盘 `unresolved-memes.json`，不再覆盖并发新增或重开已忽略条目。
+  - `createKnowledgeResearchQueue` 支持槽位与读档代际绑定（`captureContext` / `onDropped`）；`qq-bridge/src/bridge.js` 使用 `mtimeMs` 实现切槽/改实体 `0ms` 即时失效，并补充一次性旧库迁移标记。
+  - 新增 `loadKnowledgeStoreStrict` / `loadUnresolvedMemesStrict` 与 `skipExisting`：损毁文件拒绝覆写（HTTP `409`），`importLegacyKnowledgeToSlot` 默认不覆写已有词条（严格保护 `owner:manual`）。
+- **态势感知回执与旧版永久近实时收敛（#08–#09）**：
+  - `server/data/local/low-power.ts` 完整保留 `appliedRevision`、`lastDecisionAt`、`lastDecisionReason`。
+  - `loadActivityPolicyWithMeta` 将旧版 v0.4.6 永久 `localDefault: "realtime"` 与无过期覆盖自动收敛为 `normal` 并透出 `migrationNotice`；`plugins/low-power/ui.js` 修复继承全局近实时的高亮与倒计时展示。
+- **统一可插拔大脑注册表（`BrainRegistry`）**：
+  - 新增 `server/runtime/brain-registry.ts`、`server/runtime/builtin-brains.ts`（内置 `openai-compat`、`gemini-cli`、`codex-cli`、`claude-cli`）、`server/routes/brains-api.ts`（`GET /api/brains`、`POST /api/brains/active`、`POST /api/brains/health`）与契约文档 `docs/brain-plugin-contract.md`。
+  - `server/plugins/runtime.ts` 支持插件导出 `registerBrains(registry)`（零修改冻结 9 成员 `PluginCtx`、归属隔离、卸载自动清理）；`plugins/chat/index.ts` Lite 模式按需动态调用统一调度入口。
+- **开箱体验与全 9 页 UX 审计修复**：
+  - 为全部 12 个核心页清单（`overview`、`chat`、`entity`、`knowledge`、`archive`、`gate`、`marketplace`、`plugins`、`settings`、`contract`、`guardian`、`low-power`）补齐 `"defaultEnabled": true`，全新安装即可直达完整控制台。
+  - `ui/app.js`：`#contract` 自动跳至 `#help/schema` 并展开「契约参考」；未启用页面回退增加可关闭提示条；插件切页增加轻量加载占位消除空白闪烁。
+  - `plugins/knowledge/ui.js` 折叠外部 Agent CLI 命令块；`plugins/_shared/service-control.js` 动态显示当前服务端口。
+- **测试**：新增 `tests/test-v0410-retest-fixes.mjs` 与 `tests/test-brain-registry.mjs` 并纳入 CI，全量 106 个测试文件 **546/546 通过**。
+
+## v0.4.10 (2026-12-25)
+落地实体包（`entity`）与槽位隔离知识库（`knowledge`）双核心底座、四层认知解耦架构、时间意义感知（含自定义纪念日）与空闲知识库自巡检。
+
 ## v0.4.9 (2026-12-25)
 全面落地两期实测视频（Skydive 本地复刻 + 看视频插件三件套原理解析）精华与下一阶段三项王牌能力：**HSV 因果切点检测 + 陪看稳健护栏 + 多屏预取与后台操控接线 + 准双工语音纯核 + 第二通道 Webhook 适配器 + 探索技能回放晋升与一键 Undo**。
 

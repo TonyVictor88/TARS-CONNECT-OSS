@@ -129,7 +129,10 @@
       "style": "primary",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "target": "global", "state": "NORMAL" }
+      "body": {
+        "target": "global",
+        "state": "NORMAL"
+      }
     },
     {
       "id": "circuit-cautious",
@@ -140,7 +143,10 @@
       "style": "warn",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "target": "global", "state": "CAUTIOUS" }
+      "body": {
+        "target": "global",
+        "state": "CAUTIOUS"
+      }
     },
     {
       "id": "circuit-quarantine",
@@ -151,7 +157,10 @@
       "style": "danger",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "target": "global", "state": "QUARANTINE" }
+      "body": {
+        "target": "global",
+        "state": "QUARANTINE"
+      }
     },
     {
       "id": "policy-enable",
@@ -162,7 +171,9 @@
       "style": "primary",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "enabled": true }
+      "body": {
+        "enabled": true
+      }
     },
     {
       "id": "policy-disable",
@@ -173,7 +184,9 @@
       "style": "warn",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "enabled": false }
+      "body": {
+        "enabled": false
+      }
     },
     {
       "id": "safety-audit",
@@ -195,7 +208,14 @@
       "style": "primary",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "sessionKey": "global", "channel": "group", "excerpts": [], "triggeredRules": ["manual_check"] }
+      "body": {
+        "sessionKey": "global",
+        "channel": "group",
+        "excerpts": [],
+        "triggeredRules": [
+          "manual_check"
+        ]
+      }
     },
     {
       "id": "safety-proposal",
@@ -266,5 +286,6 @@
   ],
   "ui": {
     "entry": "ui.js"
-  }
+  },
+  "defaultEnabled": true
 }

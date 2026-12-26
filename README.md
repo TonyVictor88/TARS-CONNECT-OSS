@@ -12,16 +12,16 @@
 
 ---
 
-## 选择你的发行包（`v0.4.10`）
+## 选择你的发行包（`v0.4.11`）
 
 | 发行包 | 类型 | 是否内置 Node | 适用场景 | 校验清单 |
 | :--- | :--- | :--- | :--- | :--- |
-| `tars-connect-oss-v0.4.10.zip` | `full` 完整版 | 需 Node ≥ 24 | 含控制台 + 可选 QQ 桥源码与完整组件 | `manifest.json` |
-| `tars-connect-oss-core-v0.4.10.zip` | `core` 极简核心 | 需 Node ≥ 24 | 纯 Web 对话 / 记忆 / 安全治理，不含 QQ 桥 | `manifest-core.json` |
-| `tars-connect-oss-portable-v0.4.10.zip` | `full` 便携版 | 内置 Node `24.19.0` | Windows 免装环境，解压即用（完整版） | `manifest-portable.json` |
-| `tars-connect-oss-core-portable-v0.4.10.zip` | `core` 便携版 | 内置 Node `24.19.0` | Windows 免装环境，解压即用（极简核心） | `manifest-core-portable.json` |
+| `tars-connect-oss-v0.4.11.zip` | `full` 完整版 | 需 Node ≥ 24 | 含控制台 + 可选 QQ 桥源码与完整组件 | `manifest.json` |
+| `tars-connect-oss-core-v0.4.11.zip` | `core` 极简核心 | 需 Node ≥ 24 | 纯 Web 对话 / 记忆 / 实体 / 知识库 / 安全治理，不含 QQ 桥 | `manifest-core.json` |
+| `tars-connect-oss-portable-v0.4.11.zip` | `full` 便携版 | 内置 Node `24.19.0` | Windows 免装环境，解压即用（完整版） | `manifest-portable.json` |
+| `tars-connect-oss-core-portable-v0.4.11.zip` | `core` 便携版 | 内置 Node `24.19.0` | Windows 免装环境，解压即用（极简核心） | `manifest-core-portable.json` |
 
-> `v0.4.10` Release 同时附带 `plugins-manifest.json` 与 **13 个独立插件 ZIP**（统一 `<id>/` 布局，新增受保护底座 `entity` 与 `archive`，含四层解耦架构、漂移闸与时间意义感知）。每个主发行包内置 `official-hashes.json` 官方基线哈希清单，首次自动升级即可完成本地改动检测。完整 SHA-256 见对应 `manifest*.json`。通用软件桥契约见 [docs/entity-bridge-contract.md](./docs/entity-bridge-contract.md)。
+> `v0.4.11` Release 同时附带 `plugins-manifest.json` 与 **15 个独立插件 ZIP**（统一 `<id>/` 布局，包含默认启用的受保护底座 `entity`、`knowledge`、`archive` 等 12 个开箱核心页），新增统一可插拔大脑注册表 `BrainRegistry`（见 [docs/brain-plugin-contract.md](./docs/brain-plugin-contract.md)）并修复 `v0.4.10` 独立复测全部 9 项缺陷。每个主发行包内置 `official-hashes.json` 官方基线哈希清单，首次自动升级即可完成本地改动检测。完整 SHA-256 见对应 `manifest*.json`。通用软件桥契约见 [docs/entity-bridge-contract.md](./docs/entity-bridge-contract.md)。
 
 ---
 

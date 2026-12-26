@@ -679,7 +679,8 @@ function setCardTally(card, up, total) {
 function createHostCard(state) {
   const ui = state.ctx.ui;
   const wrap = ui.el('div', 'svc-card svc-host-card');
-  const h = cardHead(ui, { title: '控制台宿主 · TARS 面板 :3210' });
+  const panelPort = (typeof window !== 'undefined' && window.location && window.location.port) ? window.location.port : '3210';
+  const h = cardHead(ui, { title: '控制台宿主 · TARS 面板 :' + panelPort });
   h.meta.textContent = '宿主自身 · 不参与批量';
   h.meta.title = '3210 是本控制台端口；停止即面板退出';
   const body = ui.el('div', 'svc-card-body svc-host-body');

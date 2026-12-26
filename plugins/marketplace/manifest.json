@@ -11,10 +11,20 @@
   "description": "五大分类官方插件注册表 · 兼容徽章 · 权限透明展示",
   "deps": [],
   "featureIds": [],
-  "permissions": ["api:register:get", "ui:render"],
+  "permissions": [
+    "api:register:get",
+    "ui:render"
+  ],
   "routes": [
-    { "method": "GET", "path": "/api/marketplace/index", "readOnly": true }
+    {
+      "method": "GET",
+      "path": "/api/marketplace/index",
+      "readOnly": true
+    }
   ],
   "actions": [],
-  "ui": { "entry": "ui.js" }
+  "ui": {
+    "entry": "ui.js"
+  },
+  "defaultEnabled": true
 }

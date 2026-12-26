@@ -61,7 +61,11 @@ test('#02 pack-release and registry/index.json include entity and knowledge', ()
   const ids = new Set((reg.plugins || []).map((p) => p.id));
   assert.ok(ids.has('entity'), 'registry/index.json must include entity');
   assert.ok(ids.has('knowledge'), 'registry/index.json must include knowledge');
-  for (const id of ['entity', 'knowledge']) {
+  const coreDefaultEnabled = [
+    'overview', 'chat', 'entity', 'knowledge', 'archive', 'gate',
+    'marketplace', 'plugins', 'settings', 'contract', 'guardian', 'low-power',
+  ];
+  for (const id of coreDefaultEnabled) {
     const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugins', id, 'manifest.json'), 'utf8'));
     assert.equal(manifest.defaultEnabled, true, `plugins/${id}/manifest.json must set defaultEnabled: true`);
   }

@@ -626,15 +626,32 @@ function buildKnowledgeView(root, initial, ui, ctx) {
   st.auditHost.style.gap = '4px';
   b3.appendChild(st.auditHost);
 
+  const cliToggle = styleBtn(ui.el('button', 'tool-btn', '展开外部 Agent CLI 命令 ▾'), false);
+  cliToggle.type = 'button';
+  cliToggle.setAttribute('aria-expanded', 'false');
+  const cliWrap = ui.el('div', 'kb-cli-wrap');
+  cliWrap.hidden = true;
+  cliWrap.style.display = 'none';
+  cliWrap.style.flexDirection = 'column';
+  cliWrap.style.gap = '6px';
   const cliLabel = ui.el('div', 'kb-cli-label', '外部 Agent 巡检命令（只读 JSON 输出，错误时退出码为 1）：');
   cliLabel.style.fontSize = '12px';
   cliLabel.style.color = 'var(--fg-2)';
-  b3.appendChild(cliLabel);
   st.cliHost = ui.el('div', 'kb-cli-host');
   st.cliHost.style.display = 'flex';
   st.cliHost.style.flexDirection = 'column';
   st.cliHost.style.gap = '6px';
-  b3.appendChild(st.cliHost);
+  cliWrap.appendChild(cliLabel);
+  cliWrap.appendChild(st.cliHost);
+  cliToggle.addEventListener('click', () => {
+    const open = cliWrap.hidden;
+    cliWrap.hidden = !open;
+    cliWrap.style.display = open ? 'flex' : 'none';
+    cliToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    cliToggle.textContent = open ? '收起外部 Agent CLI 命令 ▴' : '展开外部 Agent CLI 命令 ▾';
+  });
+  b3.appendChild(cliToggle);
+  b3.appendChild(cliWrap);
   root.appendChild(b3);
 
   // Block 04: Search & Ledger
