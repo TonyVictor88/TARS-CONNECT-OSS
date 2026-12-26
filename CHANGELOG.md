@@ -5,7 +5,7 @@
 
 ### 关键修复（v0.4.11 复测全量闭环）
 - **411-01 已选大脑停用 fail-closed**：显式选中的大脑插件停用/未注册时，聊天发送严格返回 `503 brain_not_registered`（`recorded: false`），绝不静默回退到原 Lite 接口或泄漏历史，并保留用户选择以便重载自恢复。
-- **411-02 统一目的地解析与跨大脑/跨模型会话隔离**：`GET /api/chat/state`、`/status` 与 `POST /api/chat/send` 共用统一目的地解析器（`brainId + provider + model`），跨提供方与跨模型自动隔离上下文与 `sessionId`，状态实时准确；独立大脑插件支持免配 Lite 直接对话。
+- **411-02 统一目的地解析与跨提供方会话隔离**：`GET /api/chat/state`、`/status` 与 `POST /api/chat/send` 共用统一目的地解析器（`brainId + provider + model`），**跨提供方一律隔离新会话**、同一提供方内切模型默认保留上下文并实时展示当前实际模型；独立大脑插件支持免配 Lite 直接对话。
 - **410-04 续 三文件提案批准预写日志事务**：`server/core/entity-pack.mjs` 引入 `entity-tx.json` 预写日志，`entity.json` / `entity-baseline.json` / `entity-pending.json` 任一步遇 `EBUSY` 或进程中断均可即时补偿回滚或在重启后自动恢复（不覆盖后续人工编辑）。
 - **411-03 后台查词保护人工修订**：`createKnowledgeResearchQueue` 启用 `skipExisting: true`，异步查词返回时遇已有手工条目（`owner:manual`）跳过覆盖并通知丢弃，绝不误报入库成功。
 - **411-04 内置 `openai-compat` 健康探测复用向导配置**：`POST /api/brains/health` 与 `registerBuiltinBrains` 读取 `user-data/lite-chat.json` 并严格遵循 `apiKeyCleared` 清除语义，零凭据回传前端。

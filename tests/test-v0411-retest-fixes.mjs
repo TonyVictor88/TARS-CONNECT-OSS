@@ -319,7 +319,9 @@ test('411-01 & 411-02: explicit disabled brain fails closed (no silent Lite fall
     saveSlot: 'default',
   };
 
-  // 1) A -> B -> test-provider -> A all produce distinct, isolated context keys & sessionIds
+  // 1) Same-provider model switch (A -> B) preserves context while updating live model;
+  //    cross-provider switch (openai-compat -> test-provider) strictly isolates context & sessionId;
+  //    returning to A restores original provider session cleanly.
   const dA = resolveEffectiveDestination(liteCfg, reg, { brainId: 'openai-compat', model: 'fixture-a' });
   const dB = resolveEffectiveDestination(liteCfg, reg, { brainId: 'openai-compat', model: 'model-B' });
   const dP = resolveEffectiveDestination(liteCfg, reg, { brainId: 'test-provider', model: 'fixture-other' });
@@ -337,15 +339,15 @@ test('411-01 & 411-02: explicit disabled brain fails closed (no silent Lite fall
   const keyB = buildDestContextKey('console:owner', dB);
   const keyP = buildDestContextKey('console:owner', dP);
   const keyA2 = buildDestContextKey('console:owner', dA2);
-  assert.notEqual(keyA, keyB, 'switching model A -> B must isolate context key');
-  assert.notEqual(keyB, keyP, 'switching provider openai-compat -> test-provider must isolate context key');
+  assert.equal(keyA, keyB, 'same-provider model switch A -> B preserves context per product rule');
+  assert.notEqual(keyB, keyP, 'cross-provider switch openai-compat -> test-provider must isolate context key');
   assert.notEqual(keyA, keyP, 'A and plugin must isolate context key');
   assert.equal(keyA, keyA2, 'returning to A preserves A context key');
 
   const sidA = formatDestSessionId('console:owner', dA);
   const sidB = formatDestSessionId('console:owner', dB);
   const sidP = formatDestSessionId('console:owner', dP);
-  assert.notEqual(sidA, sidB);
+  assert.equal(sidA, sidB);
   assert.notEqual(sidB, sidP);
 
   // 2) Independent plugin works even when Lite is NOT configured!

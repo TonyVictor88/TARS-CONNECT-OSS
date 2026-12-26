@@ -167,27 +167,32 @@ function resolveEffectiveDestination(
   };
 }
 
-function epochKeyFor(chatKey: string, dest: { saveSlot: string; brainId: string; baseUrlKey: string; model: string }): string {
-  return `${chatKey}::${dest.saveSlot}::${dest.brainId}::${dest.baseUrlKey}::${dest.model}`;
+function epochKeyFor(chatKey: string, dest: { saveSlot: string; brainId: string; baseUrlKey: string }): string {
+  return `${chatKey}::${dest.saveSlot}::${dest.brainId}::${dest.baseUrlKey}`;
 }
 
+/**
+ * 会话上下文隔离策略：
+ * - 跨提供方（brainId 或 baseUrlKey 变化）一律隔离为独立新会话，绝不跨大脑携带历史；
+ * - 同一提供方内切换模型（如 fixture-a -> model-B）默认保留当前会话上下文，同时 state / /status 明确显示当前实际模型。
+ */
 function buildDestContextKey(
   chatKey: string,
-  dest: { saveSlot: string; brainId: string; baseUrlKey: string; model: string },
+  dest: { saveSlot: string; brainId: string; baseUrlKey: string },
 ): string {
   const epoch = liteSessionEpochs.get(epochKeyFor(chatKey, dest)) ?? 0;
   const gen = readSlotGeneration(dest.saveSlot);
-  return `${chatKey}::${dest.saveSlot}::${dest.brainId}::${dest.baseUrlKey}::${dest.model}::${gen}::${epoch}`;
+  return `${chatKey}::${dest.saveSlot}::${dest.brainId}::${dest.baseUrlKey}::${gen}::${epoch}`;
 }
 
 function formatDestSessionId(
   chatKey: string,
-  dest: { saveSlot: string; brainId: string; baseUrlKey: string; model: string },
+  dest: { saveSlot: string; brainId: string; baseUrlKey: string },
 ): string {
   const epoch = liteSessionEpochs.get(epochKeyFor(chatKey, dest)) ?? 0;
   const gen = readSlotGeneration(dest.saveSlot);
   const baseHash = createHash('sha256').update(`${dest.brainId}|${dest.baseUrlKey}`).digest('hex').slice(0, 12);
-  return `lite:${chatKey}:${dest.saveSlot}:${dest.brainId}:${baseHash}:${dest.model}:${gen}:${epoch}`;
+  return `lite:${chatKey}:${dest.saveSlot}:${dest.brainId}:${baseHash}:${gen}:${epoch}`;
 }
 
 function formatLiteMessages(hist: LiteHistoryEntry[], key: string) {
@@ -759,7 +764,7 @@ export default {
             if (text === '/status') {
               ctx.json(res, 200, {
                 ok: true, kind: 'command', mode: 'lite',
-                reply: `Lite 直连模式 · 提供方=${dest.provider} · 模型=${dest.model} · 存档槽=${dest.saveSlot} · 轮次=${Math.floor(hist.length / 2)}`,
+                reply: `Lite 直连模式 · 提供方=${dest.provider} · 模型=${dest.model} · 存档槽=${dest.saveSlot} · 轮次=${Math.floor(hist.length / 2)}（同提供方切模型保留上下文，跨提供方自动隔离）`,
                 queued: false, recorded: true, requestId: null, wake: null,
                 provider: dest.provider, model: dest.model,
                 sessionId: formatDestSessionId(chatKey, dest), key: chatKey, messages: fmtMsgs(),

@@ -5736,21 +5736,24 @@ html[data-wireframe-glow='on']
 }
 .ov-node:hover { border-color: var(--led); }
 .ov-node.is-selected {
-  background: var(--led);
+  background: var(--bg);
   border-color: var(--led);
-  color: var(--bg);
+  color: var(--led-hi);
+  box-shadow: inset 0 0 0 1px var(--led), 0 0 10px rgba(var(--led-rgb), .24);
 }
 .ov-node.is-selected .ov-node-step,
-.ov-node.is-selected .ov-node-sub { color: var(--bg); opacity: 0.88; }
+.ov-node.is-selected .ov-node-sub { color: var(--fg-2); opacity: 1; }
 .ov-node.is-selected.is-warn {
-  background: var(--surface);
-  border: 2px solid var(--warn);
+  background: var(--bg);
+  border-color: var(--warn);
   color: var(--warn);
+  box-shadow: inset 0 0 0 1px var(--warn), 0 0 10px rgba(var(--warn-rgb), .22);
 }
 .ov-node.is-selected.is-down {
-  background: var(--surface);
-  border: 2px solid var(--err);
+  background: var(--bg);
+  border-color: var(--err);
   color: var(--err);
+  box-shadow: inset 0 0 0 1px var(--err), 0 0 10px rgba(var(--err-rgb), .22);
 }
 .ov-node.is-selected.is-warn .ov-node-step,
 .ov-node.is-selected.is-warn .ov-node-sub,
