@@ -1332,7 +1332,9 @@ const CORE_TOOL_NAMES = [
   // 执行侧由桥接的 owner-channel 校验与 qq-tool-restrict 的敏感工具闸门拦截，非主人不可用。
   'qq_group_policy', 'qq_delegate_group', 'qq_peek_group',
   // W97：Super Agent 团队治理与上下文按需工具，同样仅主人主脑可用。
-  'qq_role_group', 'qq_subagent_bindings', 'qq_group_context'
+  'qq_role_group', 'qq_subagent_bindings', 'qq_group_context',
+  // 主脑主动拉起桌面陪伴浮窗 / 悬浮字幕 / 语音 / 受控键鼠接管（仅主人主脑，群聊硬禁用）。
+  'companion_hud'
 ];
 const CORE_TOOL_SET = new Set(CORE_TOOL_NAMES);
 // 目录的入口（describe / call / load / unload）：自己必须常驻（否则模型连"有个目录"都不知道），
@@ -1454,6 +1456,7 @@ const CATALOG_SUMMARIES = {
   // 看屏 / 中断草稿 / B 站上下文（WL-2）
   screen_view: '当场看一眼主人的屏幕：单帧或连续观察，图片直接进对话',
   desktop_control: '本机电脑键鼠操控：status/screenshot/ui_tree/move/click/drag/scroll/type/key/focus_window/wait/batch（支持 background 后台输入与帧预取去重，仅主人私聊/控制台）',
+  companion_hud: '主脑主动调用桌面陪伴浮窗：status/open/close/say/mode/task/interrupt（仅主人主脑，切 control/task 需 allowDesktop=true）',
   autonomy_qq_interruption: '查/决定被中断的分段草稿（默认读当前会话；continue 会让桥真实续发未发完的段）',
   bilibili_watch_context: '按 BV 号取 B 站视频标题、UP 主、分 P、字幕清单与热评',
   qq_fetch_url: '读一个网页的正文（每轮最多 3 次）',
@@ -4789,6 +4792,174 @@ server.tool(
       return { content };
     } catch (error) {
       return { content: [{ type: 'text', text: `桌面操控异常：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+// ── companion_hud：主脑主动调用桌面陪伴浮窗（开关 / 悬浮字幕说话 / 切模式 / 委派看屏操控）──
+// 仅对主人主脑（console:owner / private:<ownerQQ>）开放；群聊硬禁止；
+// 切到 control 模式或委派 task 必须通过 socialV2.actionGate.allowDesktop 闸门。
+server.tool(
+  'companion_hud',
+  '主动调用桌面陪伴浮窗（Live HUD）与主人互动（仅限主人私聊/控制台主脑，群聊禁止）。' +
+    'action 支持：status（查浮窗/模式/双工语音/TTS/allowDesktop 状态）、' +
+    'open（打开桌面陪伴浮窗）、close（收起浮窗并沉淀复盘）、' +
+    'say（直接往悬浮字幕推一句话并可选用 TTS 念出来，不二次走视觉模型）、' +
+    'mode（切换 companion 伴随只读 / control 鼠标操控；切到 control 需 allowDesktop=true）、' +
+    'task（把自然语言电脑操控任务交给 Live HUD 看屏操控回合；需 allowDesktop=true）、' +
+    'interrupt（立即打断当前播报/操控）。' +
+    '主人随时可双击 Esc 或晃动鼠标抢回控制权。',
+  {
+    key: z.string().optional().describe('会话 key（private:主人QQ 或 console:owner）'),
+    action: z.enum(['status', 'open', 'close', 'say', 'mode', 'task', 'interrupt']).describe('动作类型'),
+    text: z.string().optional().describe('say 要说的话（≤400字），或 task 要执行的电脑操控指令'),
+    speaker: z.string().optional().describe('say 说话人名字（默认 Assistant）'),
+    speak: z.boolean().optional().describe('say 是否同时用 TTS 念出来（默认 true；false 仅显示悬浮字幕）'),
+    openOverlay: z.boolean().optional().describe('say / task 时若浮窗未开，是否自动打开浮窗（默认 true）'),
+    mode: z.enum(['companion', 'control']).optional().describe('mode 要切换的目标模式'),
+    reason: z.string().optional().describe('interrupt 原因（可选）')
+  },
+  async ({ key, action, text, speaker, speak, openOverlay, mode, reason }) => {
+    const callerKey = String(key ?? '').trim();
+    if (callerKey.startsWith('group:')) {
+      return { content: [{ type: 'text', text: '安全拦截：companion_hud 仅限主人私聊或控制台主脑调用（群聊禁止）' }], isError: true };
+    }
+    const rawPort = Number(process.env.TARS_CONNECT_PORT);
+    const port = Number.isInteger(rawPort) && rawPort >= 1024 && rawPort <= 65535 ? rawPort : 3210;
+    const base = `http://127.0.0.1:${port}`;
+    const readAllowDesktop = () => {
+      try {
+        const fresh = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
+        return fresh?.socialV2?.actionGate?.allowDesktop === true;
+      } catch {
+        return cfg?.socialV2?.actionGate?.allowDesktop === true;
+      }
+    };
+    const postHud = async (apiPath, tokenAction, body = {}, timeoutMs = 12000) => {
+      const tkRes = await fetch(`${base}/api/tokens`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: JSON.stringify({ pluginId: 'see', action: tokenAction }),
+        signal: AbortSignal.timeout(5000)
+      });
+      const tkData = await tkRes.json().catch(() => null);
+      const tok = typeof tkData?.token === 'string' ? tkData.token : '';
+      if (!tok) throw new Error(tkData?.error || `TARS token 获取失败（HTTP ${tkRes.status}）`);
+      const res = await fetch(`${base}${apiPath}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base, 'x-tars-token': tok },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      return data;
+    };
+    try {
+      if (action === 'status') {
+        const [stRes, ovRes] = await Promise.all([
+          fetch(`${base}/api/see/hud/state`, { signal: AbortSignal.timeout(5000) }),
+          fetch(`${base}/api/see/hud/overlay/status`, { signal: AbortSignal.timeout(5000) })
+        ]);
+        const st = await stRes.json().catch(() => ({}));
+        const ov = await ovRes.json().catch(() => ({}));
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              allowDesktop: readAllowDesktop(),
+              overlay: ov?.overlay ?? st?.overlay ?? null,
+              mode: st?.config?.mode ?? null,
+              ttsEnabled: st?.config?.ttsEnabled ?? null,
+              voiceReady: st?.ttsReady ?? null,
+              asrReady: st?.asrReady ?? null
+            })
+          }]
+        };
+      }
+      if (action === 'open') {
+        const data = await postHud('/api/see/hud/overlay/open', 'hud-overlay-open', {}, 12000);
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, action: 'open', overlay: data.overlay }) }] };
+      }
+      if (action === 'close') {
+        const data = await postHud('/api/see/hud/overlay/close', 'hud-overlay-close', {}, 12000);
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, action: 'close', overlay: data.overlay, recapWritten: data?.recap?.written === true }) }] };
+      }
+      if (action === 'interrupt') {
+        const data = await postHud('/api/see/hud/interrupt', 'hud-interrupt', { reason: reason || 'main_brain_interrupt' }, 8000);
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, action: 'interrupt', result: data }) }] };
+      }
+      if (action === 'say') {
+        const msg = String(text ?? '').trim();
+        if (!msg) return { content: [{ type: 'text', text: 'say 缺少 text 参数' }], isError: true };
+        if (openOverlay !== false) {
+          const ov = await fetch(`${base}/api/see/hud/overlay/status`, { signal: AbortSignal.timeout(4000) })
+            .then((r) => r.json()).catch(() => null);
+          if (!ov?.overlay?.running) {
+            await postHud('/api/see/hud/overlay/open', 'hud-overlay-open', {}, 10000).catch(() => {});
+          }
+        }
+        const data = await postHud('/api/see/hud/say', 'hud-say', {
+          text: msg,
+          speaker: speaker ? String(speaker).trim().slice(0, 32) : 'Assistant',
+          speak: speak !== false
+        }, 10000);
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, action: 'say', spoke: data.spoke === true, chunks: data.speechChunks?.length ?? 0 }) }] };
+      }
+      if (action === 'mode') {
+        const targetMode = mode === 'control' ? 'control' : (mode === 'companion' ? 'companion' : '');
+        if (!targetMode) return { content: [{ type: 'text', text: 'mode 参数必须是 companion 或 control' }], isError: true };
+        if (targetMode === 'control' && !readAllowDesktop()) {
+          return {
+            content: [{ type: 'text', text: '动作闸拦截：socialV2.actionGate.allowDesktop 当前为 false，不能主动切到鼠标操控（control）模式。可先用 say 在浮窗里征求主人同意，或在 TARS 面板开启「允许操作桌面」。' }],
+            isError: true
+          };
+        }
+        const data = await postHud('/api/see/hud/mode', 'hud-mode', { mode: targetMode }, 8000);
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, action: 'mode', mode: data.mode }) }] };
+      }
+      if (action === 'task') {
+        const instruction = String(text ?? '').trim();
+        if (!instruction) return { content: [{ type: 'text', text: 'task 缺少 text 指令参数' }], isError: true };
+        if (!readAllowDesktop()) {
+          return {
+            content: [{ type: 'text', text: '动作闸拦截：socialV2.actionGate.allowDesktop 当前为 false，不能主动接管电脑执行 task。可先用 say 在浮窗里提示主人开启「允许操作桌面」。' }],
+            isError: true
+          };
+        }
+        if (openOverlay !== false) {
+          const ov = await fetch(`${base}/api/see/hud/overlay/status`, { signal: AbortSignal.timeout(4000) })
+            .then((r) => r.json()).catch(() => null);
+          if (!ov?.overlay?.running) {
+            await postHud('/api/see/hud/overlay/open', 'hud-overlay-open', {}, 10000).catch(() => {});
+          }
+        }
+        await postHud('/api/see/hud/mode', 'hud-mode', { mode: 'control' }, 8000);
+        const data = await postHud('/api/see/hud/utterance', 'hud-utterance', {
+          text: instruction,
+          speaker: 'Assistant',
+          forwardToBrain: true,
+          fromMic: false
+        }, 90000);
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              action: 'task',
+              assistantReply: data?.assistantReply ?? null,
+              executedAction: data?.executedAction ?? null,
+              brainLane: data?.brainLane ?? null
+            })
+          }]
+        };
+      }
+      return { content: [{ type: 'text', text: `未知 action：${action}` }], isError: true };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `companion_hud 调用失败：${error?.message ?? error}` }], isError: true };
     }
   }
 );

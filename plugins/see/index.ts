@@ -1955,6 +1955,45 @@ export default {
       });
     }, { readOnly: false, timeoutMs: 4000, delegateTokenGate: true });
 
+    ctx.addRoute('POST', '/api/see/hud/say', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-say', 'say'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const text = typeof body?.text === 'string' ? body.text.trim() : '';
+          if (!text) return ctx.json(res, 400, { ok: false, error: 'text_empty' });
+          if (text.length > 400) return ctx.json(res, 400, { ok: false, error: 'text_too_long' });
+          const speaker = typeof body?.speaker === 'string' && body.speaker.trim()
+            ? body.speaker.trim().slice(0, 32)
+            : 'Assistant';
+          const speak = body?.speak !== false;
+          const cfg = hudBus.getConfig();
+          if (speak && cfg.ttsEnabled !== false) {
+            const pushed = hudBus.enqueueAssistantSpeech(text, { speaker });
+            saveHudSession();
+            return ctx.json(res, 200, {
+              ok: true,
+              spoke: true,
+              subtitle: pushed.subtitle,
+              speechChunks: pushed.chunks,
+              generation: pushed.generation,
+            });
+          }
+          const subtitle = hudBus.pushSubtitle({ role: 'assistant', speaker, text });
+          saveHudSession();
+          ctx.json(res, 200, {
+            ok: true,
+            spoke: false,
+            subtitle,
+            speechChunks: [],
+            generation: hudBus.getSnapshot().generation,
+          });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
+
     ctx.addRoute('POST', '/api/see/hud/utterance', async (req, res) => {
       await handleWrite(req, res, {
         pluginId: 'see',

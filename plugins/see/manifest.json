@@ -169,6 +169,11 @@
     },
     {
       "method": "POST",
+      "path": "/api/see/hud/say",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
       "path": "/api/see/hud/audio",
       "readOnly": false
     },
@@ -353,6 +358,17 @@
       "family": "see",
       "label": "发送伴随字幕",
       "path": "/api/see/hud/utterance",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "hud-say",
+      "family": "see",
+      "label": "主脑主动播报字幕",
+      "path": "/api/see/hud/say",
       "method": "POST",
       "style": "primary",
       "enableWhen": "always",
