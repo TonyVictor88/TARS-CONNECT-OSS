@@ -2857,7 +2857,11 @@ export default {
             // Single-model direct passthrough: lock onto the single active global brain
             // (1 fast retry on transient blip); never silently switch to another model.
             const primaryCand = cands[0];
-            const directAttempts = primaryCand ? [primaryCand, primaryCand] : [];
+            if (!primaryCand) {
+              console.log(`[see:brain] no_candidate route=${cfg.brainRouteMode} dsh=${String(dshEffective)} online=${onlineCands.length} primary=${String(chosenPrimary)}`);
+              return null;
+            }
+            const directAttempts = [primaryCand, primaryCand];
             for (let attempt = 0; attempt < directAttempts.length; attempt++) {
               const cand = directAttempts[attempt];
               if (attempt > 0) await new Promise((r) => setTimeout(r, 350));
@@ -2944,9 +2948,10 @@ export default {
                   }
                 } else if (r.ok) {
                   const j = (await r.json().catch(() => ({}))) as {
-                    choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
+                    choices?: Array<{ finish_reason?: string; message?: { content?: string; reasoning_content?: string } }>;
                   };
-                  const msgObj = j?.choices?.[0]?.message;
+                  const choice0 = j?.choices?.[0];
+                  const msgObj = choice0?.message;
                   const raw = String(msgObj?.content || '').trim();
                   const reasoning = String(msgObj?.reasoning_content || '').replace(/\s+/g, ' ').trim();
                   if (raw) {
@@ -2954,6 +2959,7 @@ export default {
                     console.log(`[see:brain] model=${cand.model} vision=${withVision} think=${cand.enableThinking} reasonLen=${reasoning.length} ms=${ms}`);
                     return { raw, reasoning, model: cand.model, ms, streamedSpoken: false };
                   }
+                  console.log(`[see:brain] empty_content model=${cand.model} attempt=${attempt + 1} finish=${String(choice0?.finish_reason || '')} reasonLen=${reasoning.length} ms=${Date.now() - t0}`);
                 } else {
                   const errBody = await r.text().catch(() => '');
                   console.log(`[see:brain] fail model=${cand.model} status=${r.status} ms=${Date.now() - t0} body=${errBody.slice(0, 140)}`);
