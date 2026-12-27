@@ -224,7 +224,7 @@ export function registerBrains(registry: { register: (factory: Record<string, un
   registry.register({
     id: 'magpie-gateway',
     label: 'Magpie 聚合网关',
-    description: '经本地 Magpie 网关（默认 127.0.0.1:3425）调用 WorkBuddy / 订阅池模型',
+    description: '经本地 Magpie 网关（默认 127.0.0.1:3425）调用任意已接入的订阅或渠道模型',
     tier: 1,
     capabilities: {
       tier: 1,
@@ -250,7 +250,7 @@ type Ctx = {
 let ownedProc: ChildProcess | null = null;
 let ownedWebUrl: string | null = null;
 
-// In-memory rate-limit state for safe credit burning (WorkBuddy / Doubao).
+// In-memory rate-limit state for safe upstream quota control.
 let rlInFlight = 0;
 let rlLastStartTs = 0;
 const rlMinuteTs: number[] = [];

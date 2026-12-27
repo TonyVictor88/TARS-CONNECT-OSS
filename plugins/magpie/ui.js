@@ -15,6 +15,9 @@ function el(tag, className, text) {
 function makeBlock(title, meta) {
   const blk = el('section', 'block');
   const hd = el('div', 'block-hd');
+  hd.style.gap = '10px';
+  hd.style.justifyContent = 'space-between';
+  hd.style.alignItems = 'center';
   hd.appendChild(el('span', 'block-title', title));
   const metaEl = el('span', 'block-meta', meta || '');
   hd.appendChild(metaEl);
@@ -73,7 +76,7 @@ function buildMagpiePage(ctx) {
 
   const modelInput = el('input', 'tars-input');
   modelInput.type = 'text';
-  modelInput.placeholder = '默认模型 ID（如 workbuddy/deepseek-v4）';
+  modelInput.placeholder = '默认模型 ID（如 provider/model）';
   modelInput.style.flex = '1 1 220px';
 
   row1.appendChild(epInput);
@@ -111,7 +114,7 @@ function buildMagpiePage(ctx) {
   cfgBlk.body.appendChild(btnRow);
   cfgBlk.body.appendChild(note);
 
-  const rlBlk = makeBlock('反代频率限制', '保护 WorkBuddy / 豆包账号与积分');
+  const rlBlk = makeBlock('反代频率限制', '控制并发、间隔与配额');
   const rlStatsLine = el('div', 'setting-hint', '当前用法：并发 0 · 近 1 分钟 0 次 · 今日 0 次');
   rlStatsLine.style.marginBottom = '10px';
 
@@ -136,7 +139,7 @@ function buildMagpiePage(ctx) {
   rlBlk.body.appendChild(rlRow);
   rlBlk.body.appendChild(rlHint);
 
-  const probeBlk = makeBlock('系统提示词纯净度探针', '检测上游是否注入 WorkBuddy / 豆包隐藏提示词');
+  const probeBlk = makeBlock('系统提示词纯净度探针', '检测上游是否注入隐藏提示词或内置工具');
   const probeRow = el('div', '');
   probeRow.style.display = 'flex';
   probeRow.style.flexWrap = 'wrap';
@@ -178,7 +181,7 @@ function buildMagpiePage(ctx) {
   function renderModels(list) {
     modelsHost.replaceChildren();
     if (!Array.isArray(list) || list.length === 0) {
-      modelsHost.appendChild(el('span', 'setting-hint', '暂未发现模型（请先点「打开 Magpie 界面」完成登录并绑定 WorkBuddy）。'));
+      modelsHost.appendChild(el('span', 'setting-hint', '暂未发现模型（请先点「打开 Magpie 界面」完成登录并添加渠道）。'));
       return;
     }
     list.forEach((m) => {
@@ -212,7 +215,7 @@ function buildMagpiePage(ctx) {
       statusLine.textContent = online
         ? 'Magpie 网关在线：' + cfg.endpoint + (svc.owned ? '（本机托管 PID ' + svc.pid + '）' : '（外部运行）')
         : (svc.owned
-            ? 'Magpie 进程运行中（PID ' + svc.pid + '），接口暂未返回模型（' + (svc.error || 'auth/timeout') + '），请先点「打开 Magpie 界面」登录并绑定 WorkBuddy。'
+            ? 'Magpie 进程运行中（PID ' + svc.pid + '），接口暂未返回模型（' + (svc.error || 'auth/timeout') + '），请先点「打开 Magpie 界面」登录并添加渠道。'
             : 'Magpie 网关未运行 · 本机二进制：' + (cfg.binaryFound ? '已就绪' : '未检测到'));
       renderModels(d.models || []);
     } catch (err) {
@@ -315,7 +318,7 @@ function buildMagpiePage(ctx) {
     }
     const d = res.data || {};
     const verdict = d.clean
-      ? '【干净透传】未检测到 WorkBuddy / 豆包等上游隐藏提示词泄漏'
+      ? '【干净透传】未检测到上游隐藏提示词或额外工具泄漏'
       : '【检测到污染/异常】命中特征：' + ((d.matchedLeaks && d.matchedLeaks.length) ? d.matchedLeaks.join(', ') : '未按探针指令应答');
     probeOut.textContent = verdict + '\n模型：' + (d.model || targetModel) + ' · 耗时：' + (d.ms || 0) + ' ms\n\n回复正文：\n' + (d.reply || '（空）');
   }
