@@ -412,7 +412,15 @@ export default {
             ownedWebUrl = null;
             return ctx.json(res, 200, { ok: true, action: 'stop', running: false });
           }
-          if (action === 'start') {
+          if (action === 'start' || action === 'restart') {
+            if (action === 'restart') {
+              if (ownedProc && !ownedProc.killed) {
+                try { ownedProc.kill(); } catch { /* already exited */ }
+              }
+              ownedProc = null;
+              ownedWebUrl = null;
+              await new Promise((r) => setTimeout(r, 350));
+            }
             const cfg = loadMagpieConfig();
             const bin = resolveBinaryPath(cfg);
             if (!bin) {
@@ -423,7 +431,7 @@ export default {
               });
             }
             if (ownedProc && !ownedProc.killed) {
-              return ctx.json(res, 200, { ok: true, action: 'start', running: true, pid: ownedProc.pid ?? null, webUrl: ownedWebUrl });
+              return ctx.json(res, 200, { ok: true, action, running: true, pid: ownedProc.pid ?? null, webUrl: ownedWebUrl });
             }
             let webKey = cfg.webKey;
             if (!webKey || webKey.length < 16) {
@@ -449,7 +457,7 @@ export default {
               }
             });
             ownedProc = child;
-            return ctx.json(res, 200, { ok: true, action: 'start', running: true, pid: child.pid ?? null, webUrl: ownedWebUrl });
+            return ctx.json(res, 200, { ok: true, action, running: true, pid: child.pid ?? null, webUrl: ownedWebUrl });
           }
           ctx.json(res, 400, { ok: false, error: 'invalid_action' });
         },

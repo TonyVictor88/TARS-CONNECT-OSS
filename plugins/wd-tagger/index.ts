@@ -334,6 +334,16 @@ export default {
       ctx.json(res, 200, { ok: true, worker: worker.snapshot() });
     }, { readOnly: false });
 
+    ctx.addRoute('POST', '/api/wd-tagger/restart', async (_req: any, res: any) => {
+      if (!isModelReady(config.modelId).ready) {
+        ctx.json(res, 400, { ok: false, error: 'model_not_downloaded' });
+        return;
+      }
+      await worker.unload('restart');
+      await worker.ensureStarted();
+      ctx.json(res, 200, { ok: true, worker: worker.snapshot() });
+    }, { readOnly: false });
+
     ctx.addRoute('POST', '/api/wd-tagger/download', async (req: any, res: any) => {
       if (downloadState.state === 'downloading') {
         ctx.json(res, 409, { ok: false, error: 'download_in_flight' });

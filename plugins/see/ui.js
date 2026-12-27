@@ -3851,10 +3851,30 @@ function buildLiveHudDock(ui, ctx, state) {
   devTitle.style.cssText = 'font-family:var(--font-mono);font-size:11.5px;color:var(--led-hi);';
   const devStatus = ui.el('span', null, '探测中…');
   devStatus.style.cssText = 'font-family:var(--font-mono);font-size:11px;color:var(--fg-2);';
+  async function runAsrService(action) {
+    const labelMap = { start: '启动', stop: '停止', restart: '重启' };
+    const lbl = labelMap[action] || action;
+    devStatus.textContent = `正在${lbl} :6006…`;
+    devStatus.style.color = 'var(--fg-2)';
+    const res = await postWithWriteGate(ctx, {
+      pluginId: 'see', family: 'see', action: 'hud-asr-service',
+      url: '/api/see/hud/asr-service', body: { action }, timeoutMs: 22_000,
+    });
+    if (!res.ok) {
+      setNote(msgEl, false, String(res.detail || res.error || `语音引擎${lbl}失败`));
+    } else {
+      const okTxt = action === 'stop' ? 'SenseVoice :6006 已停止。' : `SenseVoice :6006 已${lbl}并在线。`;
+      setNote(msgEl, true, okTxt);
+    }
+    await loadAudioDevices();
+  }
+  const asrStartBtn = pseudoButton(ui, '启动', 'see-obs-btn is-primary', () => { void runAsrService('start'); });
+  const asrStopBtn = pseudoButton(ui, '停止', 'see-obs-btn is-danger', () => { void runAsrService('stop'); });
+  const asrRestartBtn = pseudoButton(ui, '重启', 'see-obs-btn is-warn', () => { void runAsrService('restart'); });
   const devRefreshBtn = pseudoButton(ui, '刷新设备', 'see-obs-btn is-ghost', () => { void loadAudioDevices(); });
   const devRight = ui.el('span');
-  devRight.style.cssText = 'display:inline-flex;align-items:center;gap:8px;';
-  devRight.append(devStatus, devRefreshBtn);
+  devRight.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;';
+  devRight.append(devStatus, asrStartBtn, asrStopBtn, asrRestartBtn, devRefreshBtn);
   devHead.append(devTitle, devRight);
 
   const makeDevSelect = (labelTxt, onChange) => {

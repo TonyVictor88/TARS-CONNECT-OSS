@@ -70,7 +70,10 @@ import {
   type ScreenRect,
 } from '../../server/data/local/desktop-act-ops.ts';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
+import { findListenerPid } from '../../server/data/local/proc.ts';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 
 export function guardSeeControlAction(
   action: EmbodimentAction,
@@ -1755,6 +1758,140 @@ export default {
         },
       });
     }, { readOnly: false, timeoutMs: 8000, delegateTokenGate: true });
+
+    let ownedAsrProc: ChildProcess | null = null;
+
+    function resolveSenseVoiceRuntime() {
+      const repoRoot = process.cwd();
+      const parentDir = path.dirname(repoRoot);
+      const scriptPath = path.join(repoRoot, 'scripts', 'sensevoice-server.py');
+      const pyCandidates = [
+        process.env.TARS_ASR_PYTHON,
+        path.join(repoRoot, '.venv', 'Scripts', 'python.exe'),
+        path.join(parentDir, 'voice-lab', 'tools', 'asr-venv', 'Scripts', 'python.exe'),
+      ].filter((p): p is string => Boolean(p && existsSync(p)));
+      const pythonBin = pyCandidates[0] || 'python';
+      const modelCandidates = [
+        process.env.TARS_ASR_MODEL_DIR,
+        path.join(parentDir, 'voice-lab', 'models', 'sensevoice-int8', 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17'),
+        path.join(repoRoot, 'vivian', 'home', 'speech-to-text', 'sensevoice', 'models', 'sensevoice-onnx'),
+        path.join(repoRoot, 'user-data', 'models', 'sensevoice-onnx'),
+      ].filter((p): p is string => Boolean(p && existsSync(p)));
+      const vadCandidates = [
+        process.env.TARS_ASR_VAD_MODEL,
+        path.join(parentDir, 'voice-lab', 'models', 'sensevoice-int8', 'silero_vad.onnx'),
+        path.join(repoRoot, 'vivian', 'home', 'speech-to-text', 'sensevoice', 'models', 'silero', 'silero_vad.onnx'),
+        path.join(repoRoot, 'user-data', 'models', 'silero_vad.onnx'),
+      ].filter((p): p is string => Boolean(p && existsSync(p)));
+      return {
+        scriptPath: existsSync(scriptPath) ? scriptPath : null,
+        pythonBin,
+        modelDir: modelCandidates[0] || null,
+        vadModel: vadCandidates[0] || null,
+      };
+    }
+
+    async function stopAsrSidecar(endpoint: string): Promise<{ stopped: boolean }> {
+      let port = 6006;
+      try { port = Number(new URL(endpoint).port) || 6006; } catch { /* default 6006 */ }
+      if (ownedAsrProc && !ownedAsrProc.killed) {
+        try { ownedAsrProc.kill(); } catch { /* already exited */ }
+      }
+      ownedAsrProc = null;
+      const listenerPid = await findListenerPid(port).catch(() => null);
+      if (listenerPid && listenerPid > 0 && listenerPid !== process.pid) {
+        if (process.platform === 'win32') {
+          spawnSync('taskkill', ['/PID', String(listenerPid), '/T', '/F'], { windowsHide: true, timeout: 4000 });
+        } else {
+          try { process.kill(listenerPid, 'SIGTERM'); } catch { /* exited */ }
+        }
+      }
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const probe = await probeHudEndpoint(endpoint);
+        if (!probe.reachable) return { stopped: true };
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      return { stopped: !(await probeHudEndpoint(endpoint)).reachable };
+    }
+
+    async function startAsrSidecar(endpoint: string): Promise<{ ok: boolean; running: boolean; alreadyRunning?: boolean; pid?: number | null; error?: string; detail?: string }> {
+      const existing = await probeHudEndpoint(endpoint);
+      if (existing.reachable) {
+        return { ok: true, running: true, alreadyRunning: true, pid: ownedAsrProc?.pid ?? null };
+      }
+      const rt = resolveSenseVoiceRuntime();
+      if (!rt.scriptPath) {
+        return { ok: false, running: false, error: 'asr_script_missing', detail: '未找到 scripts/sensevoice-server.py' };
+      }
+      if (!rt.modelDir) {
+        return { ok: false, running: false, error: 'asr_model_missing', detail: '未找到 SenseVoice 模型目录，可配置环境变量 TARS_ASR_MODEL_DIR' };
+      }
+      let host = '127.0.0.1';
+      let port = '6006';
+      try {
+        const u = new URL(endpoint);
+        host = u.hostname || '127.0.0.1';
+        port = u.port || '6006';
+      } catch { /* defaults */ }
+      const args = [
+        rt.scriptPath,
+        '--model-dir', rt.modelDir,
+        ...(rt.vadModel ? ['--vad-model', rt.vadModel] : []),
+        '--tars-origin', 'http://127.0.0.1:3210',
+        '--host', host,
+        '--port', port,
+      ];
+      const child = spawn(rt.pythonBin, args, {
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+        stdio: 'ignore',
+        detached: true,
+        windowsHide: true,
+      });
+      child.unref();
+      child.on('exit', () => {
+        if (ownedAsrProc === child) ownedAsrProc = null;
+      });
+      ownedAsrProc = child;
+
+      const deadline = Date.now() + 14_000;
+      while (Date.now() < deadline) {
+        const probe = await probeHudEndpoint(endpoint);
+        if (probe.reachable) {
+          return { ok: true, running: true, pid: child.pid ?? null };
+        }
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      return { ok: false, running: false, error: 'asr_start_timeout', detail: 'SenseVoice 启动超时，请检查 Python 环境（sherpa-onnx / pyaudiowpatch）' };
+    }
+
+    ctx.addRoute('POST', '/api/see/hud/asr-service', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-asr-service', 'asr-service'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const action = String(body?.action || '').trim().toLowerCase();
+          const cfg = hudBus.getSnapshot().config;
+          const endpoint = cfg.asrEndpoint || 'http://127.0.0.1:6006';
+          if (action === 'stop') {
+            const r = await stopAsrSidecar(endpoint);
+            return ctx.json(res, 200, { ok: true, action: 'stop', running: !r.stopped, endpoint });
+          }
+          if (action === 'start') {
+            const r = await startAsrSidecar(endpoint);
+            return ctx.json(res, r.ok ? 200 : 500, { ...r, action: 'start', endpoint });
+          }
+          if (action === 'restart') {
+            await stopAsrSidecar(endpoint);
+            const r = await startAsrSidecar(endpoint);
+            return ctx.json(res, r.ok ? 200 : 500, { ...r, action: 'restart', endpoint });
+          }
+          return ctx.json(res, 400, { ok: false, error: 'invalid_action' });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 22_000, delegateTokenGate: true });
 
     ctx.addRoute('GET', '/api/see/hud/overlay/status', async (_req, res) => {
       const overlay = await getLiveHudOverlayStatus();

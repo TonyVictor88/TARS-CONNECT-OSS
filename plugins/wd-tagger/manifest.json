@@ -30,14 +30,16 @@
     { "method": "POST", "path": "/api/wd-tagger/download/cancel", "readOnly": false },
     { "method": "POST", "path": "/api/wd-tagger/warmup", "readOnly": false },
     { "method": "POST", "path": "/api/wd-tagger/unload", "readOnly": false },
+    { "method": "POST", "path": "/api/wd-tagger/restart", "readOnly": false },
     { "method": "POST", "path": "/api/wd-tagger/tag", "readOnly": false }
   ],
   "actions": [
     { "id": "config", "family": "wd-tagger", "label": "保存图签配置", "style": "ghost", "path": "/api/wd-tagger/config", "method": "POST", "enableWhen": "always", "multi": "single" },
     { "id": "download", "family": "wd-tagger", "label": "下载模型", "style": "primary", "path": "/api/wd-tagger/download", "method": "POST", "enableWhen": "always", "multi": "single" },
     { "id": "download-cancel", "family": "wd-tagger", "label": "取消下载", "style": "ghost", "path": "/api/wd-tagger/download/cancel", "method": "POST", "enableWhen": "always", "multi": "single" },
-    { "id": "warmup", "family": "wd-tagger", "label": "预热 Worker", "style": "ghost", "path": "/api/wd-tagger/warmup", "method": "POST", "enableWhen": "always", "multi": "single" },
-    { "id": "unload", "family": "wd-tagger", "label": "卸载 Worker", "style": "ghost", "path": "/api/wd-tagger/unload", "method": "POST", "enableWhen": "always", "multi": "single" },
+    { "id": "warmup", "family": "wd-tagger", "label": "启动 Worker", "style": "primary", "path": "/api/wd-tagger/warmup", "method": "POST", "enableWhen": "always", "multi": "single" },
+    { "id": "unload", "family": "wd-tagger", "label": "停止 Worker", "style": "danger", "path": "/api/wd-tagger/unload", "method": "POST", "enableWhen": "always", "multi": "single" },
+    { "id": "restart", "family": "wd-tagger", "label": "重启 Worker", "style": "warn", "path": "/api/wd-tagger/restart", "method": "POST", "enableWhen": "always", "multi": "single" },
     { "id": "tag", "family": "wd-tagger", "label": "图片打标", "style": "primary", "path": "/api/wd-tagger/tag", "method": "POST", "enableWhen": "always", "multi": "single" }
   ],
   "ui": {

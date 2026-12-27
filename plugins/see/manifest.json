@@ -216,6 +216,11 @@
       "method": "POST",
       "path": "/api/see/hud/audio-devices",
       "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/hud/asr-service",
+      "readOnly": false
     }
   ],
   "actions": [
@@ -413,6 +418,17 @@
       "family": "see",
       "label": "音频设备设置",
       "path": "/api/see/hud/audio-devices",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "hud-asr-service",
+      "family": "see",
+      "label": "语音识别启停重启",
+      "path": "/api/see/hud/asr-service",
       "method": "POST",
       "style": "primary",
       "enableWhen": "always",

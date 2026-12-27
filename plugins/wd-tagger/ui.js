@@ -41,10 +41,12 @@ function buildPage(ctx, ui) {
 
   // 1. 总控与 Worker 状态块（使用标准 .readout 读数板）
   const toggleBtn = optBtn(ui, '', '启用中');
-  const workerBtn = optBtn(ui, 'is-ghost', '预热加载');
+  const startBtn = optBtn(ui, 'is-primary', '启动');
+  const stopBtn = optBtn(ui, 'is-danger', '停止');
+  const restartBtn = optBtn(ui, 'is-warn', '重启');
   const { block: statusBlock, body: statusBody } = makeBlock(ui, 'WD 图签器', {
     sub: '本地 ONNX 二次元/梗图角色识别 · 按需热驻与空闲卸载',
-    actions: [toggleBtn, workerBtn],
+    actions: [toggleBtn, startBtn, stopBtn, restartBtn],
   });
 
   const readoutWrap = ui.el('div', 'readout-wrap');
@@ -197,13 +199,18 @@ function buildPage(ctx, ui) {
     await refresh(ctx, root, true);
   });
 
-  workerBtn.addEventListener('click', async () => {
-    const isReady = st.data?.worker?.state === 'ready';
-    if (isReady) {
-      await postAction('/api/wd-tagger/unload', 'unload', {}, workerBtn);
-    } else {
-      await postAction('/api/wd-tagger/warmup', 'warmup', {}, workerBtn);
-    }
+  startBtn.addEventListener('click', async () => {
+    await postAction('/api/wd-tagger/warmup', 'warmup', {}, startBtn);
+    await refresh(ctx, root, true);
+  });
+
+  stopBtn.addEventListener('click', async () => {
+    await postAction('/api/wd-tagger/unload', 'unload', {}, stopBtn);
+    await refresh(ctx, root, true);
+  });
+
+  restartBtn.addEventListener('click', async () => {
+    await postAction('/api/wd-tagger/restart', 'restart', {}, restartBtn);
     await refresh(ctx, root, true);
   });
 
@@ -297,7 +304,9 @@ function buildPage(ctx, ui) {
 
   st.refs = {
     toggleBtn,
-    workerBtn,
+    startBtn,
+    stopBtn,
+    restartBtn,
     downloadBtn,
     cancelBtn,
     modelBtns,
@@ -364,8 +373,9 @@ async function refresh(ctx, host, force = false) {
   r.cacheRowRo.children[3].textContent = `${c.entries || 0} 条`;
 
   const workerReady = w.state === 'ready';
-  r.workerBtn.textContent = workerReady ? '卸载释放内存' : '预热加载';
-  setBtnDisabled(r.workerBtn, !workerReady && !data.ready);
+  setBtnDisabled(r.startBtn, workerReady || !data.ready);
+  setBtnDisabled(r.stopBtn, !workerReady);
+  setBtnDisabled(r.restartBtn, !data.ready);
 
   const modelsReady = data.modelsReady || {};
   const modelBaseNames = {

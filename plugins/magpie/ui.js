@@ -92,6 +92,7 @@ function buildMagpiePage(ctx) {
   const refreshBtn = makeBtn('刷新状态与模型', '', () => { void refresh(); });
   const startBtn = makeBtn('启动本机网关', '', () => { void doService('start', startBtn); });
   const stopBtn = makeBtn('停止本机网关', '', () => { void doService('stop', stopBtn); });
+  const restartBtn = makeBtn('重启本机网关', '', () => { void doService('restart', restartBtn); });
   const activateBrainBtn = makeBtn('设为当前 TARS 大脑', '', () => { void activateAsBrain(); });
   const openUiLink = el('a', 'tool-btn', '打开 Magpie 界面');
   openUiLink.target = '_blank';
@@ -102,6 +103,7 @@ function buildMagpiePage(ctx) {
   btnRow.appendChild(refreshBtn);
   btnRow.appendChild(startBtn);
   btnRow.appendChild(stopBtn);
+  btnRow.appendChild(restartBtn);
   btnRow.appendChild(openUiLink);
   btnRow.appendChild(activateBrainBtn);
 
