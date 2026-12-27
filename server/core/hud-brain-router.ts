@@ -55,7 +55,7 @@ export function buildHudBrainPlan(input: HudBrainPlanInput): HudBrainCandidate[]
       model: input.primaryModel,
       isCloud: false,
       enableThinking: input.thinkMode,
-      maxTokens: input.thinkMode ? 1024 : (input.withVision ? 260 : 220),
+      maxTokens: input.thinkMode ? 4096 : (input.withVision ? 512 : 384),
       label: `本地 ${input.primaryModel}`,
     });
   }
@@ -70,7 +70,7 @@ export function buildHudBrainPlan(input: HudBrainPlanInput): HudBrainCandidate[]
       ...(oc.apiKey ? { apiKey: oc.apiKey } : {}),
       isCloud: true,
       enableThinking: false,
-      maxTokens: input.thinkMode ? 1024 : (input.withVision ? 360 : 300),
+      maxTokens: input.thinkMode ? 4096 : (input.withVision ? 1536 : 1024),
       label: oc.label || `云端 ${oc.model}`,
     });
   }
