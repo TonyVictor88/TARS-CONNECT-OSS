@@ -201,10 +201,12 @@ $captionXaml = @"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="TARS CAPTION"
         Width="440"
+        Height="64"
         MinWidth="440"
         MaxWidth="440"
+        MinHeight="44"
         MaxHeight="280"
-        SizeToContent="Height"
+        SizeToContent="Manual"
         WindowStyle="None"
         WindowStartupLocation="Manual"
         AllowsTransparency="True"
@@ -213,13 +215,15 @@ $captionXaml = @"
         ShowInTaskbar="False"
         ResizeMode="NoResize"
         IsHitTestVisible="False">
-  <Border Width="436"
+  <Border x:Name="CapBorder"
+          Width="436"
           CornerRadius="3"
           BorderBrush="#6658c4dc"
           BorderThickness="1"
           Background="#EC0B1118"
           Padding="10,7,10,7"
           Margin="2"
+          VerticalAlignment="Top"
           IsHitTestVisible="False">
     <StackPanel IsHitTestVisible="False">
       <StackPanel x:Name="SubBox" IsHitTestVisible="False"/>
@@ -315,8 +319,18 @@ $btnLock = $orbWin.FindName('BtnLock')
 $btnClose = $orbWin.FindName('BtnClose')
 
 $captionWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$captionXaml)))
+$capBorder = $captionWin.FindName('CapBorder')
 $subBox = $captionWin.FindName('SubBox')
 $capStatus = $captionWin.FindName('CapStatus')
+
+function Resize-CaptionBubble {
+  if (-not $capBorder) { return }
+  $capBorder.Measure((New-Object System.Windows.Size(436, 272)))
+  $dh = [double]$capBorder.DesiredSize.Height
+  $wantH = [Math]::Min(280.0, [Math]::Max(44.0, [Math]::Ceiling($dh) + 6.0))
+  $captionWin.Width = 440.0
+  if ([Math]::Abs($captionWin.Height - $wantH) -gt 1.0) { $captionWin.Height = $wantH }
+}
 
 $inputWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$inputXaml)))
 $inputBox = $inputWin.FindName('InputBox')
@@ -1030,6 +1044,7 @@ $uiTimer.Add_Tick({
         [void]$tb.Inlines.Add($rTxt)
         [void]$subBox.Children.Add($tb)
       }
+      Resize-CaptionBubble
       $captionWin.UpdateLayout()
       if ($script:capHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:capHwndRef) }
     }
@@ -1066,9 +1081,11 @@ $uiTimer.Add_Tick({
   $script:capCurOpacity = if ($showCap) { 1.0 } else { 0.0 }
   $captionWin.Opacity = $script:capCurOpacity
   $wantCapVis = if ($showCap) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+  if ($showCap) { Resize-CaptionBubble }
   if ($captionWin.Visibility -ne $wantCapVis) {
     $captionWin.Visibility = $wantCapVis
     if ($showCap) {
+      Resize-CaptionBubble
       $captionWin.UpdateLayout()
       if ($script:capHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:capHwndRef) }
     }
