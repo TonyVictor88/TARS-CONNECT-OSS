@@ -3094,20 +3094,19 @@ export default {
             probeDshEffectiveRoute(),
           ]);
 
-          // DSH-First Mature Harness Passthrough: when Vivian's DSH (:3220) is online, delegate the ENTIRE
-          // multi-step reasoning + native MCP tool-calling loop (hud_observe / hud_act / hud_say / hud_caption_pos)
-          // to DSH instead of running the simplified built-in [[ACTION:...]] regex loop!
+          // DSH-First Mature Harness Passthrough: send DIRECTLY to DSH :3220's dedicated visible session
+          // (`hud-companion-live` / "桌面自主陪伴 (HUD)") — zero qq-bridge hop!
           if (dshEffective !== null && process.env.TARS_HUD_FORCE_BUILTIN_LOOP !== '1') {
             activeTurnInflight = true;
             dshHudSpokeThisTurn = false;
             syncDshHudPriority(true);
-            hudBus.setStatus('thinking', 'DSH 主脑思考中…');
-            hudBus.pushTrace({ step: 1, kind: 'loop', summary: '直连 DSH 成熟 Harness（原生 MCP 工具链）', ok: true });
+            hudBus.setStatus('thinking', 'DSH 专属会话思考中…');
+            hudBus.pushTrace({ step: 1, kind: 'loop', summary: '直连 DSH 专属会话「桌面自主陪伴 (HUD)」（绕过 QQ 桥）', ok: true });
             const modeDesc = cfg.mode === 'control'
               ? '键鼠操控模式（已授权调用 hud_act 执行点击/双击/圆弧转轮/拖动/键盘输入）'
               : '伴随只读模式（仅看屏与语音交流，勿调用 hud_act）';
             const dshPrompt =
-              `[桌面自主陪伴专属会话 · ${modeDesc}]\n` +
+              `[桌面自主陪伴 · ${modeDesc}]\n` +
               `用户通过桌面悬浮窗语音对你说：「${text}」\n` +
               `请直接使用你的原生 MCP 工具完成任务：\n` +
               `1) 调 hud_observe 看干净高清窗口截图（浮窗已自动隐身；需要看清小机关/小按钮时可传 region:{x,y,w,h} 原生1:1局部放大），找窗口可调 hud_windows；\n` +
@@ -3115,65 +3114,48 @@ export default {
               `3) 键鼠操控模式下调 hud_act(actions) 执行精准 click/dclick/rclick/move/arc/drag/key/hold_key/hotkey/type/scroll/wait（单次支持1-6步连贯动作），每次操作后调 hud_observe 自检直到目标真正完成；只读模式下可调 hud_annotate 画圈/箭头指引；\n` +
               `4) 如需把字幕框挪到最空旷角落可调 hud_caption_pos。\n` +
               `（注意：回复不要发到 QQ，所有对用户的口语播报请通过 hud_say 或最终简短回复输出。）`;
-            const fetchChatMessages = async (): Promise<Array<{ id?: string; role?: string; text?: string; at?: number | string }>> => {
+            const fetchHudSession = async (): Promise<{ busy?: boolean; latestAssistantText?: string; latestAssistantSeq?: number } | null> => {
               const ctl = new AbortController();
-              const timer = setTimeout(() => ctl.abort(), 3500);
+              const timer = setTimeout(() => ctl.abort(), 3000);
               try {
-                const r = await fetch(`${selfOrigin}/api/chat/state?key=console:watch`, { method: 'GET', signal: ctl.signal });
-                if (!r.ok) return [];
-                const j = (await r.json().catch(() => ({}))) as { messages?: Array<{ id?: string; role?: string; text?: string; at?: number | string }> };
-                return Array.isArray(j.messages) ? j.messages : [];
+                const r = await fetch('http://127.0.0.1:3220/api/vivian/hud-session', { method: 'GET', signal: ctl.signal });
+                if (!r.ok) return null;
+                return (await r.json().catch(() => null)) as { busy?: boolean; latestAssistantText?: string; latestAssistantSeq?: number } | null;
               } catch {
-                return [];
+                return null;
               } finally {
                 clearTimeout(timer);
               }
             };
             try {
-              const beforeMsgs = await fetchChatMessages();
-              const beforeIds = new Set(beforeMsgs.filter((m) => m && m.role === 'assistant').map((m) => String(m.id || m.at || '')));
-              const beforeCount = beforeMsgs.length;
-              const tokResp = await fetch(`${selfOrigin}/api/tokens`, {
+              const beforeSnap = await fetchHudSession();
+              const beforeSeq = Number(beforeSnap?.latestAssistantSeq ?? 0);
+              const reqId = `hud-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+              const sendResp = await fetch('http://127.0.0.1:3220/api/vivian/hud-prompt', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ pluginId: 'chat', family: 'chat', action: 'chat-reset' }),
+                body: JSON.stringify({ requestId: reqId, text: dshPrompt, mode: 'queue' }),
+                signal: AbortSignal.timeout(12_000),
               });
-              const tokData = (await tokResp.json().catch(() => ({}))) as { token?: string; error?: string };
-              if (tokResp.ok && tokData.token) {
-                const chatResp = await fetch(`${selfOrigin}/api/chat/send`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json', 'X-Tars-Token': tokData.token },
-                  body: JSON.stringify({ key: 'console:watch', text: dshPrompt, source: 'see-hud-dsh' }),
-                });
-                const chatJson = (await chatResp.json().catch(() => ({}))) as {
-                  ok?: boolean; reply?: string; text?: string; queued?: boolean; assistant?: { text?: string }; error?: string;
-                };
-                if (chatResp.ok && chatJson.ok !== false) {
-                  replyText = String(chatJson.reply || chatJson.assistant?.text || chatJson.text || '').trim();
-                  if (!replyText && chatJson.queued === true) {
-                    const deadline = Date.now() + 180_000;
-                    while (Date.now() < deadline) {
-                      if (hudBus.getSnapshot().generation !== genBefore) break;
-                      await new Promise((r) => setTimeout(r, 200));
-                      const nowMsgs = await fetchChatMessages();
-                      for (let i = nowMsgs.length - 1; i >= 0; i--) {
-                        const m = nowMsgs[i];
-                        if (!m || m.role !== 'assistant') continue;
-                        const k = String(m.id || m.at || '');
-                        if (((k && !beforeIds.has(k)) || i >= beforeCount) && typeof m.text === 'string' && m.text.trim()) {
-                          replyText = m.text.trim();
-                          break;
-                        }
-                      }
-                      if (replyText) break;
-                    }
+              const sendJson = (await sendResp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+              if (!sendResp.ok || sendJson.ok === false) {
+                brainError = String(sendJson.error || `dsh_hud_http_${sendResp.status}`);
+              } else {
+                const deadline = Date.now() + 180_000;
+                while (Date.now() < deadline) {
+                  if (hudBus.getSnapshot().generation !== genBefore) break;
+                  await new Promise((r) => setTimeout(r, 350));
+                  const nowSnap = await fetchHudSession();
+                  if (!nowSnap) continue;
+                  const nowSeq = Number(nowSnap.latestAssistantSeq ?? 0);
+                  if (nowSeq > beforeSeq && !nowSnap.busy && typeof nowSnap.latestAssistantText === 'string' && nowSnap.latestAssistantText.trim()) {
+                    replyText = nowSnap.latestAssistantText.trim();
+                    break;
                   }
-                } else {
-                  brainError = String(chatJson.error || `dsh_chat_http_${chatResp.status}`);
                 }
               }
             } catch (err) {
-              brainError = String((err as Error)?.message || 'dsh_bridge_err');
+              brainError = String((err as Error)?.message || 'dsh_hud_unreachable');
             } finally {
               activeTurnInflight = false;
               hudBus.setStatus('idle', '');
