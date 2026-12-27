@@ -1,0 +1,87 @@
+{
+  "contract": "v1",
+  "id": "magpie",
+  "name": "Magpie 网关",
+  "version": "1.0.0",
+  "kind": "local",
+  "origin": "new",
+  "stage": "P1",
+  "order": 36,
+  "icon": "layers",
+  "navCategory": "adapters",
+  "topologyRole": "brain",
+  "description": "接入本地 Magpie 聚合网关（默认 127.0.0.1:3425），支持模型发现、大脑注册与系统提示词纯净度探针。",
+  "upstream": {
+    "name": "yetone/magpie",
+    "repo": "https://github.com/yetone/magpie",
+    "license": "MIT"
+  },
+  "updatePolicy": "external_managed",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/magpie/status",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/magpie/config",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/magpie/service",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/magpie/probe",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "config",
+      "family": "magpie",
+      "label": "保存 Magpie 配置",
+      "path": "/api/magpie/config",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "service",
+      "family": "magpie",
+      "label": "启停本机 Magpie 网关",
+      "path": "/api/magpie/service",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "probe",
+      "family": "magpie",
+      "label": "系统提示词纯净度探针",
+      "path": "/api/magpie/probe",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

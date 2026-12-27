@@ -63,7 +63,7 @@ const corePlugins = new Set([
 ]);
 const bundledPlugins = isCore ? corePlugins : new Set([
   '_shared', '_template', 'anywhere', 'archive', 'bridge', 'chat', 'console', 'contract', 'entity', 'gate',
-  'guardian', 'handoff', 'knowledge', 'low-power', 'marketplace', 'monitor', 'mood', 'overview',
+  'guardian', 'handoff', 'knowledge', 'low-power', 'magpie', 'marketplace', 'monitor', 'mood', 'overview',
   'plugins', 'see', 'settings', 'snowluma', 'timeline', 'tts',
   'vivian', 'wd-tagger',
 ]);
