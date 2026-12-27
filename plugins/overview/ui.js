@@ -995,12 +995,12 @@ function resolveOption3Topology(services, hubStatus, brains, installMode, sysSer
     ];
     let step = 1;
     const nodes = [
-      { key: 'tars', step: String(step++).padStart(2, '0'), label: '控制台宿主', role: 'Web / Lite 入口', svc: tarsSvc, state: tarsSvc.state || 'ok', pos: { x: 16, y: 50 }, navHash: '#chat', navLabel: '打开直聊', svcId: null },
-      { ...hubBase, step: String(step++).padStart(2, '0'), pos: { x: 50, y: 50 }, navHash: '#entity', navLabel: '进入实体', svcId: null },
+      { key: 'tars', step: String(step++).padStart(2, '0'), label: '控制台宿主', role: 'Web / Lite 入口', svc: tarsSvc, state: tarsSvc.state || 'ok', pos: { x: 14, y: 50 }, navHash: '#chat', navLabel: '打开直聊', svcId: null },
+      { ...hubBase, step: String(step++).padStart(2, '0'), pos: { x: 47, y: 50 }, navHash: '#entity', navLabel: '进入实体', svcId: null },
       ...rightCol.map((n, idx) => ({
         ...n,
         step: String(step++).padStart(2, '0'),
-        pos: { x: 84, y: distributeColumnY(rightCol.length, idx) },
+        pos: { x: 86, y: distributeColumnY(rightCol.length, idx) },
       })),
     ];
     const edges = [
@@ -1010,9 +1010,9 @@ function resolveOption3Topology(services, hubStatus, brains, installMode, sysSer
     return { mode: 'lite', nodes, edges };
   }
 
-  // Full / 动态多通道模式：按列自动分配 X/Y 坐标与序号，彻底零硬编码坐标
+  // Full / 动态多通道模式：按列自动分配 X/Y 坐标与序号，为中枢→执行器预留充足的收束总线间距
   const fourCol = runtimes.length > 0 && adapters.length > 0;
-  const colX = fourCol ? { rt: 12, ad: 36, hub: 61, tgt: 87 } : { rt: 16, ad: 16, hub: 50, tgt: 84 };
+  const colX = fourCol ? { rt: 10, ad: 31, hub: 53.5, tgt: 87.5 } : { rt: 14, ad: 14, hub: 47, tgt: 86 };
   let step = 1;
   const nodes = [];
   const placedRt = runtimes.map((n, idx) => {
@@ -1119,8 +1119,9 @@ function renderChainTopology(ui, state, services, ctx) {
   net.style.minHeight = netHeightPx + 'px';
   const svg = buildSvgEl('svg', { class: 'ov-wires', viewBox: '0 0 100 100', preserveAspectRatio: 'none' });
   const byKey = new Map(nodes.map((n) => [n.key, n]));
-  // 按起点节点分组计算扇出端口偏移，并按节点实测高度安全限幅，确保所有出线严格落在节点右侧边内
-  const safePortSpan = Math.max(6, Math.min(13, (64 / netHeightPx) * 100));
+  const junctions = [];
+  const wireClsOf = (st) => (st === 'down' ? 'ov-wire is-down' : (st === 'degraded' ? 'ov-wire is-warn' : (st === 'ok' ? 'ov-wire' : 'ov-wire is-idle')));
+  // 按起点节点分组：单路直连；多路扇出走「单干线 → 收束节点（连接模块）→ 垂直母线 → 分支」避免中枢右侧排线拥堵与实虚重叠
   const outByFrom = new Map();
   edges.forEach((e) => {
     const a = byKey.get(e.from);
@@ -1131,22 +1132,74 @@ function renderChainTopology(ui, state, services, ctx) {
     outByFrom.set(e.from, list);
   });
   outByFrom.forEach((group) => {
-    if (group.length > 1) {
-      group.sort((x, y) => x.b.pos.y - y.b.pos.y);
+    if (group.length === 1) {
+      const { e, a, b } = group[0];
+      const midX = ((a.pos.x + b.pos.x) / 2).toFixed(2);
+      const d = Math.abs(a.pos.y - b.pos.y) < 0.1
+        ? 'M ' + a.pos.x + ' ' + a.pos.y + ' L ' + b.pos.x + ' ' + b.pos.y
+        : 'M ' + a.pos.x + ' ' + a.pos.y + ' L ' + midX + ' ' + a.pos.y + ' L ' + midX + ' ' + b.pos.y + ' L ' + b.pos.x + ' ' + b.pos.y;
+      svg.appendChild(buildSvgEl('path', { d, class: wireClsOf(e.state) }));
+      return;
     }
-    const step = group.length > 1 ? safePortSpan / (group.length - 1) : 0;
-    group.forEach(({ e, a, b }, idx) => {
-      const offsetY = group.length > 1 ? (idx - (group.length - 1) / 2) * step : 0;
-      const startY = Number((a.pos.y + offsetY).toFixed(2));
-      const midX = ((a.pos.x + b.pos.x) / 2).toFixed(1);
-      const d = Math.abs(startY - b.pos.y) < 0.1
-        ? 'M ' + a.pos.x + ' ' + startY + ' L ' + b.pos.x + ' ' + b.pos.y
-        : 'M ' + a.pos.x + ' ' + startY + ' L ' + midX + ' ' + startY + ' L ' + midX + ' ' + b.pos.y + ' L ' + b.pos.x + ' ' + b.pos.y;
-      const cls = e.state === 'down' ? 'ov-wire is-down' : (e.state === 'degraded' ? 'ov-wire is-warn' : (e.state === 'ok' ? 'ov-wire' : 'ov-wire is-idle'));
-      svg.appendChild(buildSvgEl('path', { d, class: cls }));
+    group.sort((x, y) => x.b.pos.y - y.b.pos.y);
+    const a = group[0].a;
+    const minTargetX = Math.min(...group.map((g) => g.b.pos.x));
+    const junctionX = Number(((a.pos.x + minTargetX) / 2).toFixed(2));
+    const okCount = group.filter((g) => g.e.state === 'ok').length;
+    const warnCount = group.filter((g) => g.e.state === 'degraded').length;
+    const downCount = group.filter((g) => g.e.state === 'down').length;
+    const trunkState = okCount > 0 ? 'ok' : (downCount > 0 ? 'down' : (warnCount > 0 ? 'degraded' : 'unknown'));
+    const spineCls = okCount > 0 ? 'ov-wire is-bus' : (downCount > 0 ? 'ov-wire is-bus-down' : 'ov-wire is-bus-idle');
+    const ys = group.map((g) => g.b.pos.y);
+    const spineMinY = Math.min(a.pos.y, ...ys);
+    const spineMaxY = Math.max(a.pos.y, ...ys);
+    // 1) 单干线：起点中点 → 收束节点
+    svg.appendChild(buildSvgEl('path', {
+      d: 'M ' + a.pos.x + ' ' + a.pos.y + ' L ' + junctionX + ' ' + a.pos.y,
+      class: wireClsOf(trunkState),
+    }));
+    // 2) 垂直母线：单色实线承载，杜绝实虚重叠
+    svg.appendChild(buildSvgEl('path', {
+      d: 'M ' + junctionX + ' ' + spineMinY + ' L ' + junctionX + ' ' + spineMaxY,
+      class: spineCls,
+    }));
+    // 3) 分支水平线：从母线独立连向每张目标卡片（仅各支路表达自身通断虚实）
+    group.forEach(({ e, b }) => {
+      svg.appendChild(buildSvgEl('path', {
+        d: 'M ' + junctionX + ' ' + b.pos.y + ' L ' + b.pos.x + ' ' + b.pos.y,
+        class: wireClsOf(e.state),
+      }));
+    });
+    junctions.push({
+      x: junctionX,
+      y: a.pos.y,
+      count: group.length,
+      okCount,
+      warnCount,
+      downCount,
+      state: downCount > 0 ? 'down' : (warnCount > 0 ? 'degraded' : (okCount > 0 ? 'ok' : 'unknown')),
     });
   });
   net.appendChild(svg);
+
+  junctions.forEach((j) => {
+    const mod = ui.el('div', 'ov-junction');
+    mod.style.left = j.x + '%';
+    mod.style.top = j.y + '%';
+    if (j.state === 'down') mod.classList.add('is-warn');
+    else if (j.state === 'degraded') mod.classList.add('is-warn');
+    else if (j.state === 'unknown') mod.classList.add('is-idle');
+    const tipParts = ['收束总线 · ' + j.count + ' 路分发'];
+    if (j.okCount) tipParts.push(j.okCount + ' 正常');
+    if (j.downCount) tipParts.push(j.downCount + ' 不可达');
+    if (j.warnCount) tipParts.push(j.warnCount + ' 降级');
+    mod.title = tipParts.join(' · ');
+    mod.setAttribute('aria-label', mod.title);
+    const led = ui.el('span', 'led ' + (j.okCount > 0 ? 'state-ok' : (j.downCount > 0 ? 'state-down' : 'state-unknown')));
+    mod.appendChild(led);
+    mod.appendChild(ui.el('span', 'ov-junction-count', '×' + j.count));
+    net.appendChild(mod);
+  });
 
   nodes.forEach((n) => {
     const btn = ui.el('button', 'ov-node');

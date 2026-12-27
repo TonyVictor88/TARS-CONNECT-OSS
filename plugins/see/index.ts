@@ -4032,79 +4032,52 @@ export default {
           }
 
           if ((!replyText || delegateRequest) && hudBus.getSnapshot().generation === genBefore) {
-            hudBus.setStatus('thinking', delegateRequest ? '主脑深度处理中…' : '主脑响应中…');
+            hudBus.setStatus('thinking', delegateRequest ? 'DSH 专属会话深度处理中…' : 'DSH 专属会话响应中…');
             const delegateText = delegateRequest
               ? (lastObs?.window?.title ? `[桌面当前窗口：${lastObs.window.title}] ${delegateRequest.task}` : delegateRequest.task)
               : text;
-            const fetchChatMessages = async (): Promise<Array<{ id?: string; role?: string; text?: string; at?: number | string }>> => {
+            const fetchHudSessionFallback = async (): Promise<{ busy?: boolean; latestAssistantText?: string; latestAssistantSeq?: number } | null> => {
               const ctl = new AbortController();
               const timer = setTimeout(() => ctl.abort(), 3000);
               try {
-                const r = await fetch(`${selfOrigin}/api/chat/state?key=console:owner`, { method: 'GET', signal: ctl.signal });
-                if (!r.ok) return [];
-                const j = (await r.json().catch(() => ({}))) as { messages?: Array<{ id?: string; role?: string; text?: string; at?: number | string }> };
-                return Array.isArray(j.messages) ? j.messages : [];
+                const r = await fetch('http://127.0.0.1:3220/api/vivian/hud-session', { method: 'GET', signal: ctl.signal });
+                if (!r.ok) return null;
+                return (await r.json().catch(() => null)) as { busy?: boolean; latestAssistantText?: string; latestAssistantSeq?: number } | null;
               } catch {
-                return [];
+                return null;
               } finally {
                 clearTimeout(timer);
               }
             };
-            const beforeMsgs = await fetchChatMessages();
-            const beforeIds = new Set(
-              beforeMsgs
-                .filter((m) => m && m.role === 'assistant')
-                .map((m) => String(m.id || m.at || '')),
-            );
-            const beforeCount = beforeMsgs.length;
             try {
-              const tokResp = await fetch(`${selfOrigin}/api/tokens`, {
+              const beforeSnap = await fetchHudSessionFallback();
+              const beforeSeq = Number(beforeSnap?.latestAssistantSeq ?? 0);
+              const reqId = `hud-fb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+              const sendResp = await fetch('http://127.0.0.1:3220/api/vivian/hud-prompt', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ pluginId: 'chat', family: 'chat', action: 'chat-reset' }),
+                body: JSON.stringify({ requestId: reqId, text: delegateText, mode: 'queue' }),
+                signal: AbortSignal.timeout(12_000),
               });
-              const tokData = (await tokResp.json().catch(() => ({}))) as { token?: string; error?: string };
-              if (!tokResp.ok || !tokData.token) {
-                brainError = String(tokData.error || `token_mint_http_${tokResp.status}`);
+              const sendJson = (await sendResp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+              if (!sendResp.ok || sendJson.ok === false) {
+                brainError = String(sendJson.error || `dsh_hud_http_${sendResp.status}`);
               } else {
-                const chatResp = await fetch(`${selfOrigin}/api/chat/send`, {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'X-Tars-Token': tokData.token,
-                  },
-                  body: JSON.stringify({ text: delegateText, source: delegateRequest ? 'see-hud-delegate' : 'see-hud' }),
-                });
-                const chatJson = (await chatResp.json().catch(() => ({}))) as {
-                  ok?: boolean; reply?: string; text?: string; queued?: boolean; assistant?: { text?: string }; error?: string;
-                };
-                if (chatResp.ok && chatJson.ok !== false) {
-                  replyText = String(chatJson.reply || chatJson.assistant?.text || chatJson.text || '').trim();
-                  if (!replyText && chatJson.queued === true) {
-                    const deadline = Date.now() + 45_000;
-                    while (Date.now() < deadline) {
-                      if (hudBus.getSnapshot().generation !== genBefore) break;
-                      await new Promise((r) => setTimeout(r, 150));
-                      const nowMsgs = await fetchChatMessages();
-                      for (let i = nowMsgs.length - 1; i >= 0; i--) {
-                        const m = nowMsgs[i];
-                        if (!m || m.role !== 'assistant') continue;
-                        const key = String(m.id || m.at || '');
-                        const isNew = (key && !beforeIds.has(key)) || i >= beforeCount;
-                        if (isNew && typeof m.text === 'string' && m.text.trim()) {
-                          replyText = m.text.trim();
-                          break;
-                        }
-                      }
-                      if (replyText) break;
-                    }
+                const deadline = Date.now() + 90_000;
+                while (Date.now() < deadline) {
+                  if (hudBus.getSnapshot().generation !== genBefore) break;
+                  await new Promise((r) => setTimeout(r, 350));
+                  const nowSnap = await fetchHudSessionFallback();
+                  if (!nowSnap) continue;
+                  const nowSeq = Number(nowSnap.latestAssistantSeq ?? 0);
+                  if (nowSeq > beforeSeq && !nowSnap.busy && typeof nowSnap.latestAssistantText === 'string' && nowSnap.latestAssistantText.trim()) {
+                    replyText = nowSnap.latestAssistantText.trim();
+                    break;
                   }
-                } else {
-                  brainError = String(chatJson.error || `chat_http_${chatResp.status}`);
                 }
               }
             } catch (err) {
-              brainError = String((err as Error)?.message || 'chat_unreachable');
+              brainError = String((err as Error)?.message || 'dsh_hud_unreachable');
             } finally {
               hudBus.setStatus('idle', '');
             }

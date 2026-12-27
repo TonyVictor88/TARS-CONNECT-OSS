@@ -5840,9 +5840,35 @@ a.plugin-chrome-ref-name:hover { color: var(--led-hi); text-decoration: underlin
   pointer-events: none;
 }
 .ov-wire { fill: none; stroke: var(--led); stroke-width: 1.5; stroke-linecap: butt; stroke-linejoin: miter; vector-effect: non-scaling-stroke; }
+.ov-wire.is-bus { stroke: rgba(var(--led-rgb), .52); stroke-width: 1.5; }
+.ov-wire.is-bus-down { stroke: rgba(var(--bad-rgb), .52); stroke-width: 1.5; }
+.ov-wire.is-bus-idle { stroke: var(--line-strong); stroke-width: 1.5; }
 .ov-wire.is-warn { stroke: var(--warn); stroke-dasharray: 6 5; }
 .ov-wire.is-down { stroke: var(--err); stroke-dasharray: 6 5; }
 .ov-wire.is-idle { stroke: var(--line-strong); stroke-dasharray: 4 5; }
+.ov-junction {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  border: 1px solid rgba(var(--led-rgb), .48);
+  background: var(--bg);
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  z-index: 2;
+  cursor: default;
+}
+.ov-junction.is-warn { border-color: rgba(var(--warn-rgb), .55); }
+.ov-junction.is-idle { border-color: var(--line-strong); color: var(--fg-3); }
+html[data-wireframe-glow='on'] .ov-junction {
+  box-shadow: 0 0 8px rgba(var(--led-rgb), .18);
+}
+.ov-junction-count { color: inherit; letter-spacing: 0.02em; }
 .ov-node {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -5850,8 +5876,8 @@ a.plugin-chrome-ref-name:hover { color: var(--led-hi); text-decoration: underlin
   flex-direction: column;
   align-items: flex-start;
   gap: 5px;
-  width: 20%;
-  min-width: 112px;
+  width: 18%;
+  min-width: 104px;
   padding: 10px 12px;
   border: 1px solid rgba(var(--led-rgb), .26);
   background: var(--bg);
