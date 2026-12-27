@@ -43,6 +43,10 @@ import {
   type SubtitleItem,
 } from '../../server/core/live-hud-bus.ts';
 import {
+  buildHudBrainPlan,
+  shouldAutoEscalateToSystem2,
+} from '../../server/core/hud-brain-router.ts';
+import {
   CUA_BACKENDS,
   mergeExternalMarks,
   parseUiTarsPoint,
@@ -1642,6 +1646,24 @@ export default {
       ctx.json(res, 200, { ok: true, active: cfg.cuaBackend, endpoint: cfg.cuaEndpoint, items: probed });
     }, { readOnly: true, timeoutMs: 5000 });
 
+    let dshRouteCache: { effective: 'cloud' | 'local' | null; ts: number } = { effective: null, ts: 0 };
+    async function probeDshEffectiveRoute(): Promise<'cloud' | 'local' | null> {
+      if (Date.now() - dshRouteCache.ts < 4000) return dshRouteCache.effective;
+      try {
+        const r = await fetch('http://127.0.0.1:3220/api/vivian/brain-route', { signal: AbortSignal.timeout(800) });
+        if (r.ok) {
+          const j = (await r.json().catch(() => ({}))) as { effective?: string };
+          const eff = j.effective === 'cloud' ? 'cloud' : (j.effective === 'local' ? 'local' : null);
+          dshRouteCache = { effective: eff, ts: Date.now() };
+          return eff;
+        }
+      } catch {
+        /* DSH offline */
+      }
+      dshRouteCache = { effective: null, ts: Date.now() };
+      return null;
+    }
+
     ctx.addRoute('GET', '/api/see/hud/state', async (_req, res) => {
       let snap = hudBus.getSnapshot();
       if (snap.config.mode === 'control' && !isDesktopGateAllowed()) {
@@ -1652,7 +1674,8 @@ export default {
         }
       }
       const effectiveTts = resolveEffectiveTts(snap.config);
-      const [asrProbe, ttsProbe, overlay] = await Promise.all([
+      const primaryBase = (snap.config.fastBrainEndpoint || 'http://127.0.0.1:8080/v1').replace(/\/+$/, '');
+      const [asrProbe, ttsProbe, overlay, dshEffective, primaryModels] = await Promise.all([
         snap.config.asrBackend === 'browser-webspeech'
           ? Promise.resolve({ reachable: true, status: 200, detail: 'browser_native' })
           : probeHudEndpoint(snap.config.asrEndpoint),
@@ -1660,11 +1683,34 @@ export default {
           ? Promise.resolve({ reachable: true, status: 200, detail: 'browser_native' })
           : probeHudEndpoint(effectiveTts.endpoint),
         getLiveHudOverlayStatus(),
+        probeDshEffectiveRoute(),
+        discoverFastModels(primaryBase),
       ]);
+      const onlineCands = discoverOnlineMultimodalCandidates();
+      const planned = buildHudBrainPlan({
+        routeMode: snap.config.brainRouteMode || 'auto',
+        hudMode: snap.config.mode,
+        withVision: true,
+        thinkMode: snap.config.mode === 'control',
+        dshEffective,
+        primaryBase,
+        primaryModel: primaryModels.visionModel || primaryModels.fastChatModel,
+        tinyBase: 'http://127.0.0.1:8085/v1',
+        tinyModel: null,
+        onlineCandidates: onlineCands,
+      });
+      const topCand = planned[0] || null;
       const activePersonaInfo = loadActivePersona();
       ctx.json(res, 200, {
         ok: true,
         ...snap,
+        activeBrain: {
+          routeMode: snap.config.brainRouteMode || 'auto',
+          dshEffective,
+          lane: topCand?.lane || 'bridge',
+          model: topCand?.model || 'DSH 主脑',
+          label: topCand?.label || 'DSH 主脑',
+        },
         activePersona: {
           slotId: activePersonaInfo.slotId || null,
           name: activePersonaInfo.name,
@@ -2450,10 +2496,15 @@ export default {
 
           const primaryBase = (cfg.fastBrainEndpoint || 'http://127.0.0.1:8080/v1').replace(/\/+$/, '');
           const fallbackBase = 'http://127.0.0.1:8085/v1';
-          const [primaryModels, fallbackModels] = await Promise.all([
+          const [primaryModels, fallbackModels, dshEffective] = await Promise.all([
             discoverFastModels(primaryBase),
             discoverFastModels(fallbackBase),
+            probeDshEffectiveRoute(),
           ]);
+          const autoEsc = shouldAutoEscalateToSystem2(text);
+          let delegateRequest: { task: string; reason?: string } | null = autoEsc.escalate
+            ? { task: text, reason: autoEsc.reason }
+            : null;
 
           const rawMonitorIntent = resolveMonitorIntent(text);
           // Sticky window lock: follow-up commands ("继续放就行了" / "重新定位") inherit the previous target window for 5 min
@@ -2477,62 +2528,27 @@ export default {
             thinkMode: boolean,
             onSentence?: (sentence: string) => void,
           ): Promise<{ raw: string; reasoning: string; model: string; ms: number; streamedSpoken: boolean } | null> => {
-            const cands: Array<{ base: string; model: string; apiKey?: string; isCloud?: boolean; enableThinking: boolean; maxTokens: number }> = [];
-            const allowTinyFallback = cfg.mode !== 'control' && !thinkMode;
             const onlineCands = discoverOnlineMultimodalCandidates();
-            if (withVision) {
-              if (primaryModels.visionModel) {
-                cands.push({
-                  base: primaryBase,
-                  model: primaryModels.visionModel,
-                  enableThinking: thinkMode,
-                  maxTokens: thinkMode ? 1024 : 240,
-                });
-              }
-              for (const oc of onlineCands) {
-                cands.push({
-                  base: oc.base,
-                  model: oc.model,
-                  apiKey: oc.apiKey,
-                  isCloud: true,
-                  enableThinking: false,
-                  maxTokens: thinkMode ? 1024 : 320,
-                });
-              }
-              if (allowTinyFallback && fallbackModels.visionModel) {
-                cands.push({
-                  base: fallbackBase,
-                  model: fallbackModels.visionModel,
-                  enableThinking: false,
-                  maxTokens: 240,
-                });
-              }
-            } else {
-              const pModel = thinkMode
-                ? (primaryModels.thinkChatModel || primaryModels.visionModel || cfg.fastBrainModel)
-                : (primaryModels.fastChatModel || primaryModels.visionModel || cfg.fastBrainModel);
-              if (pModel) {
-                cands.push({ base: primaryBase, model: pModel, enableThinking: thinkMode, maxTokens: thinkMode ? 1024 : 220 });
-              }
-              for (const oc of onlineCands) {
-                cands.push({
-                  base: oc.base,
-                  model: oc.model,
-                  apiKey: oc.apiKey,
-                  isCloud: true,
-                  enableThinking: false,
-                  maxTokens: thinkMode ? 1024 : 300,
-                });
-              }
-              if (allowTinyFallback && (fallbackModels.fastChatModel || fallbackModels.visionModel)) {
-                cands.push({
-                  base: fallbackBase,
-                  model: fallbackModels.fastChatModel || fallbackModels.visionModel || '',
-                  enableThinking: false,
-                  maxTokens: 220,
-                });
-              }
-            }
+            const chosenPrimary = withVision
+              ? primaryModels.visionModel
+              : (thinkMode
+                  ? (primaryModels.thinkChatModel || primaryModels.visionModel || cfg.fastBrainModel)
+                  : (primaryModels.fastChatModel || primaryModels.visionModel || cfg.fastBrainModel));
+            const chosenTiny = withVision
+              ? fallbackModels.visionModel
+              : (fallbackModels.fastChatModel || fallbackModels.visionModel);
+            const cands = buildHudBrainPlan({
+              routeMode: cfg.brainRouteMode || 'auto',
+              hudMode: cfg.mode,
+              withVision,
+              thinkMode,
+              dshEffective,
+              primaryBase,
+              primaryModel: chosenPrimary || null,
+              tinyBase: fallbackBase,
+              tinyModel: chosenTiny || null,
+              onlineCandidates: onlineCands,
+            });
             for (const cand of cands) {
               if (!cand.model || hudBus.getSnapshot().generation !== genBefore) break;
               const ctl = new AbortController();
@@ -2677,10 +2693,11 @@ export default {
                 ? '动作标签（放句尾，必须精准）：\n' +
                   '1) 媒体播/停/静音/快进/翻页优先快捷键：[[ACTION:{"kind":"key","key":"space","label":"播放/暂停"}]]（支持 space/enter/esc/tab/backspace/left/right/up/down/pageup/pagedown/m/f/k/j/l）或组合键 {"kind":"hotkey","combo":"ctrl+l","label":"地址栏"}。\n' +
                   '2) 若目标在下方编号列表里，必须优先用编号点击（最精准）：[[ACTION:{"kind":"mark","id":12,"label":"目标名"}]]。\n' +
-                  '3) 无编号区域（如视频播放器画面/游戏按钮）用标尺比例点击：[[ACTION:{"kind":"click","x":0.42,"y":0.68,"label":"按钮名"}]]（也支持 dclick/rclick）。\n' +
+                  '3) 无编号区域（如桌面图标/视频画面/游戏按钮）用标尺比例点击：打开桌面图标或文件必须用双击 [[ACTION:{"kind":"dclick","x":0.42,"y":0.68,"label":"图标名"}]]，普通按钮用 click；若下方无编号列表严禁编造 mark #N。\n' +
                   '4) 拖动旋转机关/滑块/进度条/窗口用：[[ACTION:{"kind":"drag","x":0.3,"y":0.5,"toX":0.7,"toY":0.5,"label":"拖动"}]]。\n' +
                   '5) 微调上次点击用 {"kind":"nudge","dx":0.04,"dy":0,"label":"向右微调"}；滚动 {"kind":"scroll","delta":-480,"label":"向下滚动"}；输入 {"kind":"type","text":"关键词","submit":true,"label":"输入"}。\n' +
-                  '6) 若仍需下一步操作，在 JSON 中加 "continue":true。'
+                  '6) 语音识别若有同音错字（如把屏幕上的“纪念碑谷”听成“纪念碑组”），直接结合画面纠错执行；若用户要求发 QQ 消息、查深度记忆/知识库/余额、改代码或调用主脑工具，先简短口语回应再附 [[DELEGATE:{"task":"具体任务"}]] 转交主脑。\n' +
+                  '7) 若仍需下一步操作，在 JSON 中加 "continue":true。'
                 : '指向/圈选控件时可在句尾附加 [[ACTION:{"kind":"circle","x":0.42,"y":0.68,"label":"目标"}]]（或 box/arrow/highlight）。',
               recentActionHint,
               obs?.window?.title ? `目标窗口：${obs.window.title}` : '',
@@ -2698,8 +2715,20 @@ export default {
           const streamedSpeechChunks: unknown[] = [];
           let streamedSubtitle: SubtitleItem | null = null;
           try {
+          if (autoEsc.escalate) {
+            hudBus.pushTrace({ step: 1, kind: 'loop', summary: `命中主脑任务(${autoEsc.reason})，先口语响应并转交 DSH 主脑`, ok: true });
+            const bridgeAck = '好，我切主脑帮你处理一下，稍等。';
+            if (cfg.autoSpeakReplies !== false) {
+              const q = hudBus.enqueueAssistantSpeech(bridgeAck, { speaker: asstSpeaker });
+              streamedSpeechUsed = true;
+              streamedSubtitle = q.subtitle;
+              if (Array.isArray(q.chunks)) streamedSpeechChunks.push(...q.chunks);
+            } else {
+              hudBus.pushSubtitle({ role: 'assistant', speaker: asstSpeaker, text: bridgeAck });
+            }
+          }
           let didForceActionRetry = false;
-          for (let step = 1; step <= maxSteps; step++) {
+          for (let step = 1; step <= maxSteps && !autoEsc.escalate; step++) {
             if (hudBus.getSnapshot().generation !== genBefore) break;
             let obs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
             let watchContext = '';
@@ -2868,6 +2897,22 @@ export default {
             });
             if (parsed.cleanText) replyText = parsed.cleanText;
             loopMessages.push({ role: 'assistant', content: brainRes.raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim() });
+            if (parsed.delegate) {
+              delegateRequest = parsed.delegate;
+              hudBus.pushTrace({ step, kind: 'loop', summary: `System 1 主动转交主脑：${parsed.delegate.task.slice(0, 40)}`, ok: true });
+              if (parsed.cleanText && !streamedSpeechUsed) {
+                if (cfg.autoSpeakReplies !== false) {
+                  const q = hudBus.enqueueAssistantSpeech(parsed.cleanText, { speaker: asstSpeaker });
+                  streamedSpeechUsed = true;
+                  streamedSubtitle = q.subtitle;
+                  if (Array.isArray(q.chunks)) streamedSpeechChunks.push(...q.chunks);
+                } else {
+                  hudBus.pushSubtitle({ role: 'assistant', speaker: asstSpeaker, text: parsed.cleanText });
+                }
+              }
+              replyText = '';
+              break;
+            }
 
             if (parsed.actions.length === 0) {
               // Guard against VLM imitating prior spoken replies ("好，点...") without emitting [[ACTION:...]]
@@ -3166,7 +3211,11 @@ export default {
             hudBus.setStatus('idle', '');
           }
 
-          if (!replyText && hudBus.getSnapshot().generation === genBefore) {
+          if ((!replyText || delegateRequest) && hudBus.getSnapshot().generation === genBefore) {
+            hudBus.setStatus('thinking', delegateRequest ? '主脑深度处理中…' : '主脑响应中…');
+            const delegateText = delegateRequest
+              ? (lastObs?.window?.title ? `[桌面当前窗口：${lastObs.window.title}] ${delegateRequest.task}` : delegateRequest.task)
+              : text;
             const fetchChatMessages = async (): Promise<Array<{ id?: string; role?: string; text?: string; at?: number | string }>> => {
               const ctl = new AbortController();
               const timer = setTimeout(() => ctl.abort(), 3000);
@@ -3204,7 +3253,7 @@ export default {
                     'Content-Type': 'application/json',
                     'X-Tars-Token': tokData.token,
                   },
-                  body: JSON.stringify({ text, source: 'see-hud' }),
+                  body: JSON.stringify({ text: delegateText, source: delegateRequest ? 'see-hud-delegate' : 'see-hud' }),
                 });
                 const chatJson = (await chatResp.json().catch(() => ({}))) as {
                   ok?: boolean; reply?: string; text?: string; queued?: boolean; assistant?: { text?: string }; error?: string;
@@ -3236,6 +3285,11 @@ export default {
               }
             } catch (err) {
               brainError = String((err as Error)?.message || 'chat_unreachable');
+            } finally {
+              hudBus.setStatus('idle', '');
+            }
+            if (replyText && delegateRequest) {
+              streamedSpeechUsed = false;
             }
           }
           const brainMs = Date.now() - brainStartedAt;

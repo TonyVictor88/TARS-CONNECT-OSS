@@ -3309,7 +3309,8 @@ function buildLiveHudDock(ui, ctx, state) {
   const overlayBadge = ui.el('span', null, '浮窗 关');
   const asrBadge = ui.el('span', null, 'ASR —');
   const ttsBadge = ui.el('span', null, 'TTS —');
-  badgeRow.append(modeBadge, overlayBadge, asrBadge, ttsBadge);
+  const brainBadge = ui.el('span', null, '大脑 —');
+  badgeRow.append(modeBadge, overlayBadge, brainBadge, asrBadge, ttsBadge);
   head.append(titleWrap, badgeRow);
 
   const msgEl = ui.el('div', 'see-obs-note', '');
@@ -3515,6 +3516,16 @@ function buildLiveHudDock(ui, ctx, state) {
     overlayBtn.textContent = ov.running ? '关闭浮窗' : '桌面浮窗';
     overlayBtn.className = ov.running ? 'see-obs-btn is-warn' : 'see-obs-btn is-ghost';
 
+    const ab = hudState.activeBrain;
+    if (ab && ab.model) {
+      const tag = ab.lane === 'online-multimodal' ? '云端' : (ab.lane === 'local-primary' ? '本地' : '主脑');
+      brainBadge.textContent = `大脑 ${ab.model}`;
+      brainBadge.style.color = ab.lane === 'online-multimodal' ? 'var(--led-hi)' : 'var(--ok)';
+      brainBadge.setAttribute('data-tars-tip', `当前陪伴大脑：${ab.label || ab.model}（${tag}）\n路由模式：${ab.routeMode || 'auto'} · DSH：${ab.dshEffective || '离线'}`);
+    }
+    if (c && c.brainRouteMode && brainRouteSelect && brainRouteSelect.value !== c.brainRouteMode) {
+      brainRouteSelect.value = c.brainRouteMode;
+    }
     const asrOk = Boolean(hudState.probes.asr && hudState.probes.asr.reachable);
     asrBadge.textContent = asrOk ? 'ASR 就绪' : 'ASR 离线';
     asrBadge.style.color = asrOk ? 'var(--ok)' : 'var(--fg-3)';
@@ -3848,7 +3859,25 @@ function buildLiveHudDock(ui, ctx, state) {
     if (res.ok) setNote(msgEl, true, '浮窗位置已重置为默认右下角。');
     else setNote(msgEl, false, String(res.error || '重置浮窗位置失败'));
   });
-  optsRow.append(voiceWrap, followWrap, resetPosBtn, cuaWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
+  const brainRouteWrap = ui.el('label');
+  brainRouteWrap.style.cssText = 'display:inline-flex;align-items:center;gap:5px;font-family:var(--font-mono);font-size:11px;color:var(--fg-2);';
+  const brainRouteSelect = ui.el('select');
+  brainRouteSelect.className = 'nav-grp-select';
+  brainRouteSelect.style.cssText = 'height:24px;padding:0 20px 0 6px;border:1px solid var(--line-strong);background:var(--surface);color:var(--fg);font-family:var(--font-mono);font-size:11px;';
+  [
+    ['auto', '自动跟随 DSH (推荐)'],
+    ['local', '本地优先 (:8080)'],
+    ['cloud', '强制在线多模态'],
+  ].forEach(([v, lbl]) => {
+    const o = ui.el('option', null, lbl);
+    o.value = v;
+    brainRouteSelect.appendChild(o);
+  });
+  brainRouteSelect.addEventListener('change', () => {
+    void updateHudConfig({ brainRouteMode: brainRouteSelect.value }, '已切换自主陪伴大脑路由策略。');
+  });
+  brainRouteWrap.append(ui.el('span', null, '大脑路由'), brainRouteSelect);
+  optsRow.append(voiceWrap, brainRouteWrap, followWrap, resetPosBtn, cuaWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
 
   /* --- 音频设备选择（收纳进设置抽屉） --- */
   const devPanel = ui.el('div');
@@ -4071,6 +4100,7 @@ function buildLiveHudDock(ui, ctx, state) {
     hudState.subtitles = Array.isArray(res.subtitles) ? res.subtitles : [];
     hudState.traces = Array.isArray(res.traces) ? res.traces : [];
     hudState.probes = res.probes || {};
+    hudState.activeBrain = res.activeBrain || null;
     hudState.effectiveTts = res.effectiveTts || null;
     hudState.overlay = res.overlay || hudState.overlay;
     hudState.generation = Number(res.generation || 0);

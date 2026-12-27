@@ -15,6 +15,10 @@ import {
   pickDynamicModels,
   resolveMonitorIntent,
 } from './core/live-hud-bus.ts';
+import {
+  buildHudBrainPlan,
+  shouldAutoEscalateToSystem2,
+} from './core/hud-brain-router.ts';
 import { mergeExternalMarks, parseUiTarsPoint } from './core/cua-backend.ts';
 import { mapLocalToVirtualScreen } from './data/local/desktop-act-ops.ts';
 
@@ -208,4 +212,62 @@ test('extractCompletedSentences splits spoken sentences for streaming TTS while 
   const r5 = extractCompletedSentences('画面刚切换过去。[[ACT');
   assert.deepEqual(r5.sentences, ['画面刚切换过去。']);
   assert.equal(r5.rest, '[[ACT');
+
+  // [[DELEGATE:...]] is stripped cleanly and partial prefix is held back
+  const r6 = extractCompletedSentences('好，我切主脑帮你查一下。[[DELEGATE:{"task":"查余额"}]]');
+  assert.deepEqual(r6.sentences, ['好，我切主脑帮你查一下。']);
+  assert.equal(r6.rest, '');
+});
+
+test('System 1/2 fusion: buildHudBrainPlan follows DSH route and blocks 4B tiny brain in control/think turns', () => {
+  const online = [{ base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'k', label: 'dsh-deepseek' }];
+
+  // auto + DSH cloud -> online multimodal FIRST, tiny 4B blocked in control mode
+  const pCloud = buildHudBrainPlan({
+    routeMode: 'auto',
+    hudMode: 'control',
+    withVision: true,
+    thinkMode: true,
+    dshEffective: 'cloud',
+    primaryBase: 'http://127.0.0.1:8080/v1',
+    primaryModel: 'qwen-vlm',
+    tinyBase: 'http://127.0.0.1:8085/v1',
+    tinyModel: 'gemma-4-e4b',
+    onlineCandidates: online,
+  });
+  assert.equal(pCloud.length, 2);
+  assert.equal(pCloud[0].lane, 'online-multimodal');
+  assert.equal(pCloud[1].lane, 'local-primary');
+  assert.ok(pCloud.every((c) => c.lane !== 'local-tiny'));
+
+  // local mode -> :8080 FIRST, then online multimodal
+  const pLocal = buildHudBrainPlan({
+    routeMode: 'local',
+    hudMode: 'companion',
+    withVision: false,
+    thinkMode: false,
+    dshEffective: 'cloud',
+    primaryBase: 'http://127.0.0.1:8080/v1',
+    primaryModel: 'qwen-vlm',
+    tinyBase: 'http://127.0.0.1:8085/v1',
+    tinyModel: 'gemma-4-e4b',
+    onlineCandidates: online,
+  });
+  assert.equal(pLocal[0].lane, 'local-primary');
+  assert.equal(pLocal[1].lane, 'online-multimodal');
+  assert.equal(pLocal[2].lane, 'local-tiny');
+});
+
+test('System 1/2 fusion: DELEGATE tag parsing, auto-escalation, and desktop screen scope', () => {
+  const d = parseHudReplyAndActions('好，我切主脑查一下！[[DELEGATE:{"task":"查一下DeepSeek余额","reason":"balance"}]]');
+  assert.equal(d.cleanText, '好，我切主脑查一下！');
+  assert.deepEqual(d.delegate, { task: '查一下DeepSeek余额', reason: 'balance' });
+
+  assert.equal(shouldAutoEscalateToSystem2('帮我在QQ群里回一下消息').escalate, true);
+  assert.equal(shouldAutoEscalateToSystem2('帮我查一下DeepSeek余额').escalate, true);
+  assert.equal(shouldAutoEscalateToSystem2('把桌面的纪念碑谷打开').escalate, false);
+
+  const desk = resolveMonitorIntent('桌面有个纪念碑谷，你把它打开');
+  assert.equal(desk.scope, 'screen');
+  assert.equal(desk.screenHint, 'primary');
 });

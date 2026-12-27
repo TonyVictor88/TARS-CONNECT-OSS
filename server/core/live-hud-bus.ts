@@ -53,6 +53,7 @@ export interface LiveHudConfig {
   readonly loopbackListening: boolean;
   readonly fastBrainEndpoint: string;
   readonly fastBrainModel: string;
+  readonly brainRouteMode: 'auto' | 'local' | 'cloud';
   readonly cuaBackend: CuaBackendId;
   readonly cuaEndpoint: string;
   readonly attachWatchContext: boolean;
@@ -374,6 +375,7 @@ export const DEFAULT_LIVE_HUD_CONFIG: LiveHudConfig = {
   loopbackListening: false,
   fastBrainEndpoint: 'http://127.0.0.1:8080/v1',
   fastBrainModel: 'LMC CHAT LITE',
+  brainRouteMode: 'auto',
   cuaBackend: 'builtin-som',
   cuaEndpoint: '',
   attachWatchContext: true,
@@ -521,6 +523,11 @@ export function sanitizeLiveHudConfig(
     'fastBrainModel' in input && input.fastBrainModel !== undefined
       ? String(input.fastBrainModel || '').trim().slice(0, 80)
       : base.fastBrainModel;
+  let brainRouteMode: 'auto' | 'local' | 'cloud' = base.brainRouteMode || 'auto';
+  if ('brainRouteMode' in input && input.brainRouteMode !== undefined) {
+    const bm = String(input.brainRouteMode || '').trim().toLowerCase();
+    if (bm === 'auto' || bm === 'local' || bm === 'cloud') brainRouteMode = bm;
+  }
   let cuaBackend: CuaBackendId = base.cuaBackend;
   if ('cuaBackend' in input && input.cuaBackend !== undefined) {
     const cb = String(input.cuaBackend).trim() as CuaBackendId;
@@ -583,6 +590,7 @@ export function sanitizeLiveHudConfig(
       loopbackListening,
       fastBrainEndpoint,
       fastBrainModel,
+      brainRouteMode,
       cuaBackend,
       cuaEndpoint,
       attachWatchContext,
@@ -723,6 +731,7 @@ export function resolveMonitorIntent(rawText: string): MonitorIntent {
   else if (/(下屏|下面.*屏|底部.*屏|底下.*屏|bottom\s*screen)/.test(t)) screenHint = 'bottom';
   else if (/(主屏|中间.*屏|primary\s*screen|main\s*screen)/.test(t)) screenHint = 'primary';
 
+  if (/(桌面|桌面图标|桌面上)/.test(t)) return { scope: 'screen', screenHint: screenHint || 'primary' };
   const hints: Array<{ re: RegExp; hint: string }> = [
     { re: /(b站|哔哩哔哩|bilibili|视频|番剧|播放|暂停|弹幕)/i, hint: 'bilibili|哔哩哔哩|chrome|edge|firefox|potplayer|vlc' },
     { re: /(youtube|油管)/i, hint: 'youtube|chrome|edge|firefox' },
@@ -764,14 +773,20 @@ export interface ParsedHudAction {
   readonly continue?: boolean;
 }
 
+export interface ParsedHudDelegate {
+  readonly task: string;
+  readonly reason?: string;
+}
+
 /**
- * Pure parser stripping `<think>...</think>`, extracting `[[ACTION:{...}]]` tags,
- * and removing unnatural CJK<->ASCII Pangu spaces so TTS speaks fluently.
+ * Pure parser stripping `<think>...</think>`, extracting `[[ACTION:{...}]]` and
+ * `[[DELEGATE:{...}]]` tags, and removing unnatural CJK<->ASCII Pangu spaces so TTS speaks fluently.
  */
 export function parseHudReplyAndActions(rawText: string): {
   cleanText: string;
   thinking: string;
   actions: ParsedHudAction[];
+  delegate: ParsedHudDelegate | null;
 } {
   const thinkChunks: string[] = [];
   let working = String(rawText ?? '')
@@ -783,6 +798,23 @@ export function parseHudReplyAndActions(rawText: string): {
     .trim();
   const thinking = thinkChunks.join(' ').slice(0, 400);
   const actions: ParsedHudAction[] = [];
+  let delegate: ParsedHudDelegate | null = null;
+  const delRe = /\[\[?\s*DELEGATE\s*\]?\s*:\s*(\{[\s\S]*?\})\s*\]\]?/gi;
+  working = working.replace(delRe, (_full, jsonStr: string) => {
+    try {
+      const obj = JSON.parse(jsonStr) as Record<string, unknown>;
+      const task = typeof obj?.task === 'string' ? obj.task.trim() : '';
+      if (task && !delegate) {
+        delegate = {
+          task: task.slice(0, 300),
+          ...(typeof obj.reason === 'string' && obj.reason.trim() ? { reason: obj.reason.trim().slice(0, 80) } : {}),
+        };
+      }
+    } catch {
+      /* ignore malformed delegate tag */
+    }
+    return '';
+  });
   // Tolerate minor bracket typos emitted by VLMs (e.g. `[[ACTION]:{...}]]` or `[ACTION:{...}]`)
   const re = /\[\[?\s*ACTION\s*\]?\s*:\s*(\{[\s\S]*?\})\s*\]\]?/gi;
   working = working.replace(re, (_full, jsonStr: string) => {
@@ -815,20 +847,20 @@ export function parseHudReplyAndActions(rawText: string): {
     return '';
   });
   const cleanText = working
-    .replace(/\[\[?\s*ACTION\s*\]?\s*:[^\]]*\]\]?/gi, '')
+    .replace(/\[\[?\s*(?:ACTION|DELEGATE)\s*\]?\s*:[^\]]*\]\]?/gi, '')
     .replace(/([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])\s+([A-Za-z0-9])/g, '$1$2')
     .replace(/([A-Za-z0-9])\s+([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])/g, '$1$2')
     .replace(/([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])\s+([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])/g, '$1$2')
     .replace(/\s+([，。！？；：、,.!?;:])/g, '$1')
     .replace(/([，。！？；：、])\s+/g, '$1')
     .trim();
-  return { cleanText, thinking, actions };
+  return { cleanText, thinking, actions, delegate };
 }
 
 /**
  * Sentence-pipelined streaming splitter for low-latency TTS:
  * extracts completed spoken sentences while buffering incomplete tail text,
- * cleanly ignoring `<think>...</think>` blocks and `[[ACTION:...]]` tags.
+ * cleanly ignoring `<think>...</think>`, `[[ACTION:...]]`, and `[[DELEGATE:...]]` tags.
  */
 export function extractCompletedSentences(
   buffer: string,
@@ -842,8 +874,8 @@ export function extractCompletedSentences(
   }
   const stripped = s
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/\[\[?\s*ACTION\s*\]?\s*:[\s\S]*?\]\]?/gi, '');
-  if (/\[\[?\s*ACTION/i.test(stripped)) {
+    .replace(/\[\[?\s*(?:ACTION|DELEGATE)\s*\]?\s*:[\s\S]*?\]\]?/gi, '');
+  if (/\[\[?\s*(?:ACTION|DELEGATE)/i.test(stripped)) {
     return { sentences: [], rest: stripped };
   }
   const sentences: string[] = [];
