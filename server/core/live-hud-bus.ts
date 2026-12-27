@@ -825,6 +825,50 @@ export function parseHudReplyAndActions(rawText: string): {
   return { cleanText, thinking, actions };
 }
 
+/**
+ * Sentence-pipelined streaming splitter for low-latency TTS:
+ * extracts completed spoken sentences while buffering incomplete tail text,
+ * cleanly ignoring `<think>...</think>` blocks and `[[ACTION:...]]` tags.
+ */
+export function extractCompletedSentences(
+  buffer: string,
+  minSentenceChars = 6,
+): { sentences: string[]; rest: string } {
+  const s = String(buffer || '');
+  const openThink = s.lastIndexOf('<think>');
+  const closeThink = s.lastIndexOf('</think>');
+  if (openThink > closeThink) {
+    return { sentences: [], rest: s };
+  }
+  const stripped = s
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/\[\[?\s*ACTION\s*\]?\s*:[\s\S]*?\]\]?/gi, '');
+  if (/\[\[?\s*ACTION/i.test(stripped)) {
+    return { sentences: [], rest: stripped };
+  }
+  const sentences: string[] = [];
+  let rest = stripped;
+  const re = /([。！？!?…\n]+)/;
+  while (true) {
+    const m = re.exec(rest);
+    if (!m || m.index === undefined) break;
+    const endIdx = m.index + m[0].length;
+    const candidate = rest.slice(0, endIdx).replace(/\s+/g, ' ').trim();
+    if (candidate.length >= minSentenceChars) {
+      sentences.push(candidate);
+      rest = rest.slice(endIdx);
+    } else {
+      const nextM = re.exec(rest.slice(endIdx));
+      if (!nextM || nextM.index === undefined) break;
+      const mergedEnd = endIdx + nextM.index + nextM[0].length;
+      const merged = rest.slice(0, mergedEnd).replace(/\s+/g, ' ').trim();
+      sentences.push(merged);
+      rest = rest.slice(mergedEnd);
+    }
+  }
+  return { sentences, rest };
+}
+
 function clipQuote(raw: string, maxChars: number): string {
   const clean = String(raw || '').replace(/\s+/g, ' ').trim();
   if (clean.length <= maxChars) return clean;

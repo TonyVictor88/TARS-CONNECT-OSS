@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   createLiveHudBus,
+  extractCompletedSentences,
   isLikelySelfEcho,
   parseHudReplyAndActions,
   pickDynamicModels,
@@ -180,4 +181,31 @@ test('HUD-07: pending speech queue is bounded for slow/headless consumers', () =
     bus.enqueueAssistantSpeech(`第${i}句回复。`);
   }
   assert.ok(bus.getSnapshot().pendingSpeechChunks <= 40, `expected <= 40 pending chunks, got ${bus.getSnapshot().pendingSpeechChunks}`);
+});
+
+test('extractCompletedSentences splits spoken sentences for streaming TTS while holding back think and action blocks', () => {
+  // Normal multi-sentence split
+  const r1 = extractCompletedSentences('这局节奏真快！你看左下角有个敌人，赶紧架住。还没说完');
+  assert.deepEqual(r1.sentences, ['这局节奏真快！', '你看左下角有个敌人，赶紧架住。']);
+  assert.equal(r1.rest, '还没说完');
+
+  // Short sentence merges with next instead of firing tiny 2-char TTS bursts
+  const r2 = extractCompletedSentences('好！我这就帮你盯着屏幕。尾巴');
+  assert.deepEqual(r2.sentences, ['好！我这就帮你盯着屏幕。']);
+  assert.equal(r2.rest, '尾巴');
+
+  // Unclosed <think> block holds everything back
+  const r3 = extractCompletedSentences('<think>先分析一下画面，右边有个按钮。');
+  assert.deepEqual(r3.sentences, []);
+  assert.equal(r3.rest, '<think>先分析一下画面，右边有个按钮。');
+
+  // Closed <think> and [[ACTION:...]] are stripped cleanly before sentence extraction
+  const r4 = extractCompletedSentences('<think>内部推理。</think>我看到你切到视频了！[[ACTION:{"kind":"key","key":"space"}]]继续播着呢');
+  assert.deepEqual(r4.sentences, ['我看到你切到视频了！']);
+  assert.equal(r4.rest, '继续播着呢');
+
+  // Partial [[ACTION prefix is held back cleanly
+  const r5 = extractCompletedSentences('画面刚切换过去。[[ACT');
+  assert.deepEqual(r5.sentences, ['画面刚切换过去。']);
+  assert.equal(r5.rest, '[[ACT');
 });

@@ -29,6 +29,7 @@ import { normalizePerceptEvent, validateActionIntent, type EmbodimentAction } fr
 import {
   createLiveHudBus,
   DEFAULT_LIVE_HUD_CONFIG,
+  extractCompletedSentences,
   isLikelySelfEcho,
   parseHudReplyAndActions,
   pickDynamicModels,
@@ -1378,27 +1379,34 @@ export default {
     let lastObservedScreens: ScreenInfo[] = [];
     let lastWindowHint: { hint: string; screenIdx?: number; ts: number } | null = null;
     const modelCache = new Map<string, { choice: DynamicModelChoice; expiresAt: number }>();
-    // Lightweight 3-frame temporal ring buffer for video/game continuity (only runs when HUD is actively connected)
+    // Lightweight 3-frame temporal ring buffer + warm observation cache (0ms hit on fresh companion turns)
     const recentFrames: Array<{ b64: string; ts: number; hint: string }> = [];
+    let warmObsCache: { obs: Awaited<ReturnType<typeof observeDesktop>>; scope: string; windowHint: string; ts: number } | null = null;
     let frameBusy = false;
     const recordFrame = (b64: string, hint = ''): void => {
       if (!b64) return;
       recentFrames.push({ b64, ts: Date.now(), hint });
       while (recentFrames.length > 3) recentFrames.shift();
     };
-    const frameTimer = setInterval(() => {
+    const triggerAsyncPreCapture = (hint = ''): void => {
       if (frameBusy) return;
       const snap = hudBus.getSnapshot();
-      if (snap.subscribers === 0 || snap.agentStatus !== 'idle') return;
-      if (!snap.config.loopbackListening && snap.config.mode !== 'control') return;
+      if (snap.subscribers === 0) return;
       frameBusy = true;
-      const hint = lastWindowHint && Date.now() - lastWindowHint.ts < 5 * 60 * 1000 ? lastWindowHint.hint : '';
       void captureScreenJpeg(640, 50, hint ? 'window' : 'active', hint)
         .then((cap) => {
           if (cap && cap.ok && cap.imageBase64) recordFrame(cap.imageBase64, hint);
         })
-        .catch(() => { /* ignore transient capture skip */ })
+        .catch(() => { /* ignore transient pre-capture error */ })
         .finally(() => { frameBusy = false; });
+    };
+    const frameTimer = setInterval(() => {
+      if (frameBusy) return;
+      const snap = hudBus.getSnapshot();
+      if (snap.subscribers === 0 || snap.agentStatus !== 'idle') return;
+      if (!snap.config.loopbackListening && !snap.config.micListening && snap.config.mode !== 'control') return;
+      const hint = lastWindowHint && Date.now() - lastWindowHint.ts < 5 * 60 * 1000 ? lastWindowHint.hint : '';
+      triggerAsyncPreCapture(hint);
     }, 3000);
     if (typeof frameTimer.unref === 'function') frameTimer.unref();
     let personaCache: { slotId: string; name: string; personaText: string; recentMemories: string; memoryCount: number; expiresAt: number } | null = null;
@@ -2175,7 +2183,8 @@ export default {
             messages: Array<{ role: string; content: unknown }>,
             withVision: boolean,
             thinkMode: boolean,
-          ): Promise<{ raw: string; reasoning: string; model: string; ms: number } | null> => {
+            onSentence?: (sentence: string) => void,
+          ): Promise<{ raw: string; reasoning: string; model: string; ms: number; streamedSpoken: boolean } | null> => {
             const cands: Array<{ base: string; model: string; enableThinking: boolean; maxTokens: number }> = [];
             if (withVision) {
               if (primaryModels.visionModel) {
@@ -2215,6 +2224,7 @@ export default {
               const ctl = new AbortController();
               const timer = setTimeout(() => ctl.abort(), cand.enableThinking ? 24_000 : (withVision ? 16_000 : 10_000));
               const t0 = Date.now();
+              const wantStream = typeof onSentence === 'function';
               try {
                 const r = await fetch(`${cand.base}/chat/completions`, {
                   method: 'POST',
@@ -2224,11 +2234,69 @@ export default {
                     messages,
                     max_tokens: cand.maxTokens,
                     temperature: thinkMode ? 0.5 : 0.65,
+                    stream: wantStream,
                     chat_template_kwargs: { enable_thinking: cand.enableThinking },
                   }),
                   signal: ctl.signal,
                 });
-                if (r.ok) {
+                if (r.ok && wantStream && r.body && (r.headers.get('content-type') || '').includes('text/event-stream')) {
+                  const decoder = new TextDecoder();
+                  const reader = r.body.getReader();
+                  let sseBuf = '';
+                  let fullRaw = '';
+                  let fullReason = '';
+                  let pendingSpeech = '';
+                  let spokenAny = false;
+                  while (true) {
+                    if (hudBus.getSnapshot().generation !== genBefore) {
+                      ctl.abort();
+                      break;
+                    }
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    sseBuf += decoder.decode(value, { stream: true });
+                    const lines = sseBuf.split(/\r?\n/);
+                    sseBuf = lines.pop() ?? '';
+                    for (const line of lines) {
+                      const trimmed = line.trim();
+                      if (!trimmed.startsWith('data:')) continue;
+                      const payload = trimmed.slice(5).trim();
+                      if (!payload || payload === '[DONE]') continue;
+                      try {
+                        const chunk = JSON.parse(payload) as {
+                          choices?: Array<{ delta?: { content?: string; reasoning_content?: string } }>;
+                        };
+                        const delta = chunk?.choices?.[0]?.delta;
+                        if (typeof delta?.reasoning_content === 'string') fullReason += delta.reasoning_content;
+                        if (typeof delta?.content === 'string' && delta.content) {
+                          fullRaw += delta.content;
+                          pendingSpeech += delta.content;
+                          const split = extractCompletedSentences(pendingSpeech, 6);
+                          pendingSpeech = split.rest;
+                          for (const sent of split.sentences) {
+                            if (hudBus.getSnapshot().generation === genBefore) {
+                              onSentence(sent);
+                              spokenAny = true;
+                            }
+                          }
+                        }
+                      } catch {
+                        /* ignore partial SSE JSON line */
+                      }
+                    }
+                  }
+                  const tailClean = parseHudReplyAndActions(pendingSpeech).cleanText;
+                  if (spokenAny && tailClean && hudBus.getSnapshot().generation === genBefore) {
+                    onSentence(tailClean);
+                  }
+                  const raw = fullRaw.trim();
+                  const reasoning = fullReason.replace(/\s+/g, ' ').trim();
+                  if (raw) {
+                    const ms = Date.now() - t0;
+                    console.log(`[see:brain] model=${cand.model} vision=${withVision} think=${cand.enableThinking} stream=true spoken=${spokenAny} ms=${ms}`);
+                    return { raw, reasoning, model: cand.model, ms, streamedSpoken: spokenAny };
+                  }
+                } else if (r.ok) {
                   const j = (await r.json().catch(() => ({}))) as {
                     choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
                   };
@@ -2238,7 +2306,7 @@ export default {
                   if (raw) {
                     const ms = Date.now() - t0;
                     console.log(`[see:brain] model=${cand.model} vision=${withVision} think=${cand.enableThinking} reasonLen=${reasoning.length} ms=${ms}`);
-                    return { raw, reasoning, model: cand.model, ms };
+                    return { raw, reasoning, model: cand.model, ms, streamedSpoken: false };
                   }
                 }
               } catch {
@@ -2307,6 +2375,9 @@ export default {
           let stepFeedback: string | null = null;
           let lastObs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
           let loopMessages: Array<{ role: string; content: unknown }> = [];
+          let streamedSpeechUsed = false;
+          const streamedSpeechChunks: unknown[] = [];
+          let streamedSubtitle: SubtitleItem | null = null;
           try {
           let didForceActionRetry = false;
           for (let step = 1; step <= maxSteps; step++) {
@@ -2316,22 +2387,39 @@ export default {
 
             if (cfg.attachWatchContext !== false) {
               if (wantsVisualOrAct) {
-                hudBus.setStatus(step === 1 ? 'observing' : 'retrying', step === 1 ? '看屏中…' : `重看第${step}步…`);
                 const screenIdx = pickScreenIndexByHint(monitorIntent.screenHint);
-                const showLastClick = (isCorrection || step > 1) && lastPointerAct
-                  ? { x: lastPointerAct.localX, y: lastPointerAct.localY }
-                  : null;
-                obs = await observeDesktop({
-                  maxWidth: 1280,
-                  quality: 74,
-                  scope: screenIdx !== undefined ? 'screen' : monitorIntent.scope,
-                  windowHint: monitorIntent.windowHint,
-                  screenIndex: screenIdx,
-                  maxMarks: 42,
-                  lastClick: showLastClick,
-                }).catch(() => null);
+                const effScope = screenIdx !== undefined ? 'screen' : monitorIntent.scope;
+                const effHint = monitorIntent.windowHint || '';
+                const canReuseWarm =
+                  step === 1 &&
+                  cfg.mode !== 'control' &&
+                  !isCorrection &&
+                  screenIdx === undefined &&
+                  warmObsCache !== null &&
+                  Date.now() - warmObsCache.ts <= 2200 &&
+                  warmObsCache.scope === effScope &&
+                  warmObsCache.windowHint === effHint;
+                if (canReuseWarm && warmObsCache) {
+                  obs = warmObsCache.obs;
+                } else {
+                  hudBus.setStatus(step === 1 ? 'observing' : 'retrying', step === 1 ? '看屏中…' : `重看第${step}步…`);
+                  const showLastClick = (isCorrection || step > 1) && lastPointerAct
+                    ? { x: lastPointerAct.localX, y: lastPointerAct.localY }
+                    : null;
+                  obs = await observeDesktop({
+                    maxWidth: 1280,
+                    quality: 74,
+                    scope: effScope,
+                    windowHint: monitorIntent.windowHint,
+                    screenIndex: screenIdx,
+                    maxMarks: 42,
+                    lastClick: showLastClick,
+                  }).catch(() => null);
+                }
                 if (obs && obs.ok) {
                   lastObs = obs;
+                  warmObsCache = { obs, scope: effScope, windowHint: effHint, ts: Date.now() };
+                  if (obs.imageBase64) recordFrame(obs.imageBase64, effHint);
                   if (Array.isArray(obs.screens) && obs.screens.length > 0) {
                     lastObservedScreens = [...obs.screens];
                   }
@@ -2426,7 +2514,20 @@ export default {
             }
 
             hudBus.setStatus('thinking', `思考中(${step})…`);
-            const brainRes = await callVisionBrain(loopMessages, Boolean(obs?.imageBase64), needsThinking || step > 1);
+            const enableStreamTts = step === 1 && cfg.mode !== 'control' && cfg.autoSpeakReplies !== false;
+            const brainRes = await callVisionBrain(
+              loopMessages,
+              Boolean(obs?.imageBase64),
+              needsThinking || step > 1,
+              enableStreamTts
+                ? (sent) => {
+                    const q = hudBus.enqueueAssistantSpeech(sent, { speaker: asstSpeaker });
+                    streamedSpeechUsed = true;
+                    streamedSubtitle = q.subtitle;
+                    if (Array.isArray(q.chunks)) streamedSpeechChunks.push(...q.chunks);
+                  }
+                : undefined,
+            );
             if (!brainRes) {
               console.log(`[see:brain] step=${step} returned null (interrupted=${hudBus.getSnapshot().generation !== genBefore})`);
               hudBus.pushTrace({ step, kind: 'brain', summary: '模型无返回（可能超时或被打断）', ok: false });
@@ -2851,10 +2952,29 @@ export default {
               speechChunks: [],
             });
           }
+          if (streamedSpeechUsed) {
+            saveHudSession();
+            triggerAsyncPreCapture(monitorIntent.windowHint || '');
+            return ctx.json(res, 200, {
+              ok: true,
+              brainLane,
+              brainMs,
+              hasScreenFrame,
+              executedAction,
+              executedActions: executedActionsLog,
+              streamedTts: true,
+              userSubtitle,
+              assistantSubtitle: streamedSubtitle,
+              assistantReply: replyText,
+              generation: hudBus.getSnapshot().generation,
+              speechChunks: streamedSpeechChunks,
+            });
+          }
           const enqueued = hudBus.enqueueAssistantSpeech(replyText, {
             speaker: asstSpeaker,
           });
           saveHudSession();
+          triggerAsyncPreCapture(monitorIntent.windowHint || '');
           ctx.json(res, 200, {
             ok: true,
             brainLane,
