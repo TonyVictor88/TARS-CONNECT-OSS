@@ -3149,7 +3149,10 @@ export default {
             }
 
             const sysPrompt = buildSystemPrompt(obs, watchContext, step);
-            const userPrompt = step === 1 ? text : (stepFeedback || '请检查当前画面并继续下一步，已完成则简短说明不再输出 ACTION。');
+            const liveSuppNow = pendingSupplements.length > 0
+              ? `\n【用户刚刚补充的实时提示（务必优先采纳）】：${pendingSupplements.splice(0, pendingSupplements.length).join('；')}`
+              : '';
+            const userPrompt = (step === 1 ? text : (stepFeedback || '请检查当前画面并继续下一步，已完成则简短说明不再输出 ACTION。')) + liveSuppNow;
             const wantsTemporal = step === 1 && /(刚才|刚刚|前面|镜头|发生了|剧情|怎么了|转场|动作|电影|视频|游戏|这关|变化)/.test(text);
             const priorFrames = wantsTemporal
               ? recentFrames.filter((f) => Date.now() - f.ts >= 1500 && Date.now() - f.ts <= 30_000).slice(-2)

@@ -120,7 +120,15 @@ public static class TarsActWin {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+
+  public static bool GetVisibleWindowRect(IntPtr hwnd, out RECT rect) {
+    if (DwmGetWindowAttribute(hwnd, 9, out rect, Marshal.SizeOf(typeof(RECT))) == 0 && (rect.Right - rect.Left) > 0 && (rect.Bottom - rect.Top) > 0) {
+      return true;
+    }
+    return GetWindowRect(hwnd, out rect);
+  }
   [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
   public static void EnablePerMonitorDpi() {
@@ -194,16 +202,15 @@ public static class TarsActWin {
   }
 
   public static void SendMouseAbs(int px, int py, int vsLeft, int vsTop, int vsWidth, int vsHeight, uint extraFlags, int wheelDelta) {
-    int dx = (int)Math.Round(((double)(px - vsLeft) * 65535.0) / Math.Max(1, vsWidth - 1));
-    int dy = (int)Math.Round(((double)(py - vsTop) * 65535.0) / Math.Max(1, vsHeight - 1));
-    dx = Math.Max(0, Math.Min(65535, dx));
-    dy = Math.Max(0, Math.Min(65535, dy));
+    // Use SetCursorPos for pixel-exact Per-Monitor DPI placement (avoids MOUSEEVENTF_VIRTUALDESK mixed-DPI drift),
+    // then fire SendInput at that exact cursor position.
+    SetCursorPos(px, py);
     var inp = new INPUT();
     inp.type = INPUT_MOUSE;
-    inp.u.mi.dx = dx;
-    inp.u.mi.dy = dy;
+    inp.u.mi.dx = 0;
+    inp.u.mi.dy = 0;
     inp.u.mi.mouseData = wheelDelta;
-    inp.u.mi.dwFlags = MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_ABSOLUTE | extraFlags;
+    inp.u.mi.dwFlags = extraFlags;
     SendInput(1, new INPUT[] { inp }, Marshal.SizeOf(typeof(INPUT)));
   }
 
@@ -324,7 +331,7 @@ public static class TarsActWin {
         $cls = $csb.ToString()
         if ($cls -notin @('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd')) {
           $wr = New-Object TarsActWin+RECT
-          if ([TarsActWin]::GetWindowRect($targetHwnd, [ref]$wr)) {
+          if ([TarsActWin]::GetVisibleWindowRect($targetHwnd, [ref]$wr)) {
             $cl = [Math]::Max($monBounds.Left, $wr.Left)
             $ct = [Math]::Max($monBounds.Top, $wr.Top)
             $cr = [Math]::Min($monBounds.Left + $monBounds.Width, $wr.Right)

@@ -351,50 +351,51 @@ def _is_noise_hallucination(text: str) -> bool:
 
 
 class TarsNotifier:
-    """Thin loopback client pushing VAD barge-ins and transcripts into TARS :3210."""
+    """Thread-safe loopback client pushing VAD transcripts into TARS :3210 (zero shared-session contention)."""
 
     def __init__(self, origin: str) -> None:
         self.origin = origin.rstrip("/")
-        self.session = requests.Session()
 
     def _get_token(self, action: str) -> Optional[str]:
         try:
-            r = self.session.post(
+            r = requests.post(
                 f"{self.origin}/api/tokens",
                 json={"pluginId": "see", "family": "see", "action": action},
                 timeout=3,
             )
             if r.ok:
                 return str(r.json().get("token") or "") or None
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[sensevoice:notify] token err ({action}): {exc}")
         return None
 
     def interrupt(self, reason: str = "vad_barge_in") -> None:
         tok = self._get_token("hud-interrupt")
         headers = {"X-Tars-Token": tok} if tok else {}
         try:
-            self.session.post(
+            requests.post(
                 f"{self.origin}/api/see/hud/interrupt",
                 json={"reason": reason},
                 headers=headers,
                 timeout=3,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[sensevoice:notify] interrupt err: {exc}")
 
     def push_utterance(self, text: str, speaker: str, forward_to_brain: bool, from_mic: bool = False) -> None:
         tok = self._get_token("hud-utterance")
         headers = {"X-Tars-Token": tok} if tok else {}
         try:
-            self.session.post(
+            r = requests.post(
                 f"{self.origin}/api/see/hud/utterance",
                 json={"text": text, "speaker": speaker, "forwardToBrain": forward_to_brain, "fromMic": from_mic},
                 headers=headers,
                 timeout=120 if forward_to_brain else 5,
             )
-        except Exception:
-            pass
+            if not r.ok:
+                print(f"[sensevoice:notify] utterance HTTP {r.status_code}: {r.text[:120]}")
+        except Exception as exc:
+            print(f"[sensevoice:notify] utterance err: {exc}")
 
 
 class AudioCaptureWorker:
