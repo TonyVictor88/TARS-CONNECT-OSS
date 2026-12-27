@@ -2873,7 +2873,7 @@ export default {
               if (attempt > 0) await new Promise((r) => setTimeout(r, 350));
               if (!cand.model || hudBus.getSnapshot().generation !== genBefore) break;
               const ctl = new AbortController();
-              const timer = setTimeout(() => ctl.abort(), cand.isCloud ? (thinkMode ? 45_000 : 28_000) : (cand.enableThinking ? 28_000 : (withVision ? 16_000 : 10_000)));
+              const timer = setTimeout(() => ctl.abort(), cand.isCloud ? (thinkMode ? 60_000 : 28_000) : (cand.enableThinking ? 32_000 : (withVision ? 16_000 : 10_000)));
               const t0 = Date.now();
               const wantStream = typeof onSentence === 'function';
               const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -2881,7 +2881,7 @@ export default {
               const reqBody: Record<string, unknown> = {
                 model: cand.model,
                 messages,
-                max_tokens: cand.isCloud && thinkMode ? Math.max(cand.maxTokens, 6144) : cand.maxTokens,
+                max_tokens: cand.isCloud && thinkMode ? Math.max(cand.maxTokens, 10240) : cand.maxTokens,
                 temperature: thinkMode ? 0.5 : 0.65,
                 stream: wantStream,
               };
