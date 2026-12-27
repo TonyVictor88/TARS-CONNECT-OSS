@@ -2043,6 +2043,15 @@ export default {
       });
     }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
 
+    const syncDshHudPriority = (active: boolean): void => {
+      void fetch('http://127.0.0.1:3220/api/vivian/hud-priority', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active }),
+        signal: AbortSignal.timeout(1200),
+      }).catch(() => { /* DSH offline or cloud-only mode */ });
+    };
+
     ctx.addRoute('POST', '/api/see/hud/overlay/open', async (req, res) => {
       await handleWrite(req, res, {
         pluginId: 'see',
@@ -2059,11 +2068,13 @@ export default {
             voice: cfg.ttsVoice,
             onExit: () => {
               hudBus.notifyOverlay({ running: false, pid: null });
+              syncDshHudPriority(false);
               void persistCompanionRecap(selfOrigin, 'overlay_close');
             },
           });
           const overlay = await getLiveHudOverlayStatus();
           hudBus.notifyOverlay({ running: overlay.running, pid: overlay.pid });
+          syncDshHudPriority(Boolean(overlay.running));
           ctx.json(res, result.ok ? 200 : 500, { ...result, overlay });
         },
       });
@@ -2201,6 +2212,7 @@ export default {
         actionFrom: 'pathTail',
         handler: async () => {
           const result = await stopLiveHudOverlay();
+          syncDshHudPriority(false);
           const recap = await persistCompanionRecap(resolveHudSelfOrigin(req), 'overlay_close');
           const overlay = await getLiveHudOverlayStatus();
           hudBus.notifyOverlay({ running: overlay.running, pid: overlay.pid });
@@ -3088,6 +3100,7 @@ export default {
           if (dshEffective !== null && process.env.TARS_HUD_FORCE_BUILTIN_LOOP !== '1') {
             activeTurnInflight = true;
             dshHudSpokeThisTurn = false;
+            syncDshHudPriority(true);
             hudBus.setStatus('thinking', 'DSH 主脑思考中…');
             hudBus.pushTrace({ step: 1, kind: 'loop', summary: '直连 DSH 成熟 Harness（原生 MCP 工具链）', ok: true });
             const modeDesc = cfg.mode === 'control'
