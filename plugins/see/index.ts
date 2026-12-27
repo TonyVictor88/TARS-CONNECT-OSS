@@ -2228,17 +2228,19 @@ export default {
       return out;
     }
 
-    function readGlobalBrainSelection(): { provider: string; model: string } | null {
+    function readGlobalBrainSelection(): { provider: string; model: string; reasoningEffort: string; privateReasoningEffort: string } | null {
       try {
         const cfgPath = path.join(process.cwd(), 'qq-bridge', 'config.json');
         if (!existsSync(cfgPath)) return null;
         const parsed = JSON.parse(readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, '')) as {
-          dsh?: { provider?: unknown; model?: unknown };
+          dsh?: { provider?: unknown; model?: unknown; reasoningEffort?: unknown; privateReasoningEffort?: unknown };
         };
         const provider = String(parsed?.dsh?.provider || '').trim();
         const model = String(parsed?.dsh?.model || '').trim();
+        const reasoningEffort = String(parsed?.dsh?.reasoningEffort || 'medium').trim().toLowerCase();
+        const privateReasoningEffort = String(parsed?.dsh?.privateReasoningEffort || 'high').trim().toLowerCase();
         if (!provider && !model) return null;
-        return { provider, model };
+        return { provider, model, reasoningEffort, privateReasoningEffort };
       } catch {
         return null;
       }
@@ -2862,12 +2864,16 @@ export default {
               return null;
             }
             const directAttempts = [primaryCand, primaryCand];
+            const globalSel = readGlobalBrainSelection();
+            const effReasoning = thinkMode
+              ? (globalSel?.privateReasoningEffort || 'high')
+              : (globalSel?.reasoningEffort || 'medium');
             for (let attempt = 0; attempt < directAttempts.length; attempt++) {
               const cand = directAttempts[attempt];
               if (attempt > 0) await new Promise((r) => setTimeout(r, 350));
               if (!cand.model || hudBus.getSnapshot().generation !== genBefore) break;
               const ctl = new AbortController();
-              const timer = setTimeout(() => ctl.abort(), cand.isCloud ? 28_000 : (cand.enableThinking ? 24_000 : (withVision ? 16_000 : 10_000)));
+              const timer = setTimeout(() => ctl.abort(), cand.isCloud ? (thinkMode ? 45_000 : 28_000) : (cand.enableThinking ? 28_000 : (withVision ? 16_000 : 10_000)));
               const t0 = Date.now();
               const wantStream = typeof onSentence === 'function';
               const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -2875,11 +2881,15 @@ export default {
               const reqBody: Record<string, unknown> = {
                 model: cand.model,
                 messages,
-                max_tokens: cand.maxTokens,
+                max_tokens: cand.isCloud && thinkMode ? Math.max(cand.maxTokens, 6144) : cand.maxTokens,
                 temperature: thinkMode ? 0.5 : 0.65,
                 stream: wantStream,
               };
-              if (!cand.isCloud) {
+              if (cand.isCloud) {
+                if (effReasoning && effReasoning !== 'none' && effReasoning !== 'off') {
+                  reqBody.reasoning_effort = effReasoning;
+                }
+              } else {
                 reqBody.chat_template_kwargs = { enable_thinking: cand.enableThinking };
               }
               try {
