@@ -239,8 +239,17 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
           }
         });
 
-        socket.addEventListener('message', (ev: MessageEvent) => {
-          const raw = typeof ev.data === 'string' ? ev.data : '';
+        socket.addEventListener('message', async (ev: MessageEvent) => {
+          let raw = '';
+          if (typeof ev.data === 'string') {
+            raw = ev.data;
+          } else if (typeof Blob !== 'undefined' && ev.data instanceof Blob) {
+            raw = await ev.data.text().catch(() => '');
+          } else if (ev.data instanceof ArrayBuffer) {
+            raw = Buffer.from(ev.data).toString('utf8');
+          } else if (ArrayBuffer.isView(ev.data)) {
+            raw = Buffer.from(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength).toString('utf8');
+          }
           if (!raw) return;
           let msg: Record<string, unknown>;
           try {
