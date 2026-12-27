@@ -2854,7 +2854,13 @@ export default {
               tinyModel: chosenTiny || null,
               onlineCandidates: onlineCands,
             });
-            for (const cand of cands) {
+            // Single-model direct passthrough: lock onto the single active global brain
+            // (1 fast retry on transient blip); never silently switch to another model.
+            const primaryCand = cands[0];
+            const directAttempts = primaryCand ? [primaryCand, primaryCand] : [];
+            for (let attempt = 0; attempt < directAttempts.length; attempt++) {
+              const cand = directAttempts[attempt];
+              if (attempt > 0) await new Promise((r) => setTimeout(r, 350));
               if (!cand.model || hudBus.getSnapshot().generation !== genBefore) break;
               const ctl = new AbortController();
               const timer = setTimeout(() => ctl.abort(), cand.isCloud ? 28_000 : (cand.enableThinking ? 24_000 : (withVision ? 16_000 : 10_000)));
