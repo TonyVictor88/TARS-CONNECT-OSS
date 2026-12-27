@@ -3027,11 +3027,13 @@ export default {
             return parts.join('\n');
           };
 
-          const maxSteps = cfg.mode === 'control' && wantsVisualOrAct ? 4 : 1;
+          const maxSteps = cfg.mode === 'control' && wantsVisualOrAct ? 6 : 1;
           let stepFeedback: string | null = null;
           let lastObs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
           let loopMessages: Array<{ role: string; content: unknown }> = [];
           let streamedSpeechUsed = false;
+          let lastSpokenReply = '';
+          let consecutiveNoChange = 0;
           const streamedSpeechChunks: unknown[] = [];
           let streamedSubtitle: SubtitleItem | null = null;
           activeTurnInflight = true;
@@ -3218,8 +3220,9 @@ export default {
             });
             if (parsed.cleanText) {
               replyText = parsed.cleanText;
-              // Speak & show step-1 reply immediately in control mode so user hears voice in ~3s instead of waiting 20s
-              if (step === 1 && cfg.mode === 'control' && !streamedSpeechUsed && !parsed.delegate) {
+              // Speak & show each step's narration immediately in control mode (including step 2+ self-checks)
+              if (cfg.mode === 'control' && !parsed.delegate && parsed.cleanText !== lastSpokenReply) {
+                lastSpokenReply = parsed.cleanText;
                 if (cfg.autoSpeakReplies !== false) {
                   const q = hudBus.enqueueAssistantSpeech(parsed.cleanText, { speaker: asstSpeaker });
                   streamedSpeechUsed = true;
@@ -3250,10 +3253,10 @@ export default {
             }
 
             if (parsed.actions.length === 0) {
-              // Guard against VLM imitating prior spoken replies ("好，点...") without emitting [[ACTION:...]]
+              // Guard against VLM imitating prior spoken replies ("好，点...") without emitting [[ACTION:...]] on step 1
               const promisedAction = /(好[，,！!]|我来|帮你|这就|马上).{0,8}(点|按|播|暂停|滚|输|切|双击|右键)/.test(parsed.cleanText);
               const userWantsAct = isCorrection || /(点一下|点过去|直接点|点播放|播放|暂停|继续放|继续播|双击|右键|滚)/.test(text);
-              if (cfg.mode === 'control' && wantsVisualOrAct && !didForceActionRetry && step < maxSteps && (promisedAction || userWantsAct)) {
+              if (step === 1 && cfg.mode === 'control' && wantsVisualOrAct && !didForceActionRetry && step < maxSteps && (promisedAction || userWantsAct)) {
                 didForceActionRetry = true;
                 console.log(`[see:loop] step=${step}->${step + 1} reason=missing_action_tag`);
                 hudBus.pushTrace({
@@ -3278,12 +3281,13 @@ export default {
             let stepError = '';
             let requestedContinue = false;
             let requestedReobserve = false;
+            let explicitDone = false;
 
             for (let ai = 0; ai < batchActions.length; ai++) {
             const act = batchActions[ai];
             const isLastInBatch = ai === batchActions.length - 1;
             const doVerify = isLastInBatch;
-            if (act.kind === 'done') { requestedContinue = false; break; }
+            if (act.kind === 'done') { requestedContinue = false; explicitDone = true; break; }
             if (act.continue === true) requestedContinue = true;
             // HUD-01: Re-check live generation and control mode BEFORE EVERY micro-action in the batch.
             const liveGen = hudBus.getSnapshot().generation;
@@ -3575,32 +3579,39 @@ export default {
               hudBus.getSnapshot().generation === genBefore &&
               hudBus.getConfig().mode === 'control' &&
               isDesktopGateAllowed();
-            const wantsMore = requestedContinue || lastActInBatch?.continue === true;
-            // HUD-02: Never auto-replay an already-succeeded action solely because visual diff was small;
-            // only retry when the action explicitly failed (and not an unknown-outcome daemon timeout).
-            const shouldRetryVerify =
-              canContinueNow &&
-              !stepOk &&
-              stepError !== 'daemon_timeout_unknown' &&
-              step < maxSteps &&
-              !isCorrection;
-            const shouldContinueMulti = canContinueNow && wantsMore && step < maxSteps;
-            if (!shouldRetryVerify && !shouldContinueMulti) break;
+            const failedOrUnchanged = !stepOk || stepChanged === false;
+            if (failedOrUnchanged) consecutiveNoChange += 1;
+            else consecutiveNoChange = 0;
 
-            console.log(`[see:loop] step=${step}->${step + 1} reason=${shouldContinueMulti ? 'continue' : 'verify_retry'} changed=${String(stepChanged)} diff=${stepDiff}`);
+            // Mandatory Post-Action Visual Self-Check & Autonomous Continuation in control mode:
+            // After executing any action batch, ALWAYS re-observe the fresh screen so the VLM can
+            // verify whether the goal succeeded, self-correct if unchanged, or continue the next step.
+            const shouldSelfCheckOrContinue =
+              canContinueNow &&
+              executedActionsLog.length > 0 &&
+              !explicitDone &&
+              step < maxSteps &&
+              stepError !== 'daemon_timeout_unknown' &&
+              consecutiveNoChange < 3;
+            if (!shouldSelfCheckOrContinue) break;
+
+            const loopReason = failedOrUnchanged ? 'self_check_retry' : (requestedContinue || lastActInBatch?.continue === true ? 'continue' : 'post_action_self_check');
+            console.log(`[see:loop] step=${step}->${step + 1} reason=${loopReason} changed=${String(stepChanged)} diff=${stepDiff} noChangeStreak=${consecutiveNoChange}`);
             hudBus.pushTrace({
               step: step + 1,
               kind: 'loop',
-              summary: shouldContinueMulti ? `继续第 ${step + 1} 步` : `未生效，自动重看第 ${step + 1} 步纠偏`,
+              summary: failedOrUnchanged
+                ? `画面未动/失败，进入第 ${step + 1} 步自检纠偏`
+                : `动作已发，进入第 ${step + 1} 步看屏自检与续推`,
               ok: true,
             });
             const extraSupp = pendingSupplements.length > 0
               ? `\n用户刚补充的实时提示：${pendingSupplements.splice(0, pendingSupplements.length).join('；')}`
               : '';
-            stepFeedback = (shouldContinueMulti
-              ? `第 ${step} 步已完成：${stepSummary}（画面变化=${String(stepChanged)}, diff=${stepDiff}）。请基于新截图执行下一步，完成则只简短回复不再输出 ACTION。`
-              : `第 ${step} 步执行：${stepSummary}，但画面几乎没变化（diff=${stepDiff}），可能点偏或未聚焦。请看新截图上的红叉「上次」，改用更准确的编号 #id、调整坐标或改用快捷键（例如播放/暂停用 space）重试一次。`) + extraSupp;
-            await new Promise((r) => setTimeout(r, 120));
+            stepFeedback = (failedOrUnchanged
+              ? `第 ${step} 步执行了「${stepSummary}」，但画面几乎没变化（diff=${stepDiff}，连续未动 ${consecutiveNoChange} 次）！说明没点中握把/目标、坐标偏了、或旋转起点/半径/方向不对。请看最新截图与红叉「上次」立刻自检并换一组更准确的坐标/半径/方向或改用快捷键纠偏重试（严禁重复完全相同的参数）；若发现其实已完成则只简短汇报不再输出 ACTION。`
+              : `第 ${step} 步已执行「${stepSummary}」（画面已变化 diff=${stepDiff}）。请仔细查看最新截图自检当前总目标是否已彻底完成：如果还没完成（例如机关还没转到位、路还没接上、人物还没走到终点），请直接输出下一批 [[ACTION:...]] 继续推进；如果已经彻底完成，只用一句简短口语汇报结果，不要输出任何 ACTION。`) + extraSupp;
+            await new Promise((r) => setTimeout(r, 240));
           }
           } finally {
             activeTurnInflight = false;
