@@ -939,6 +939,15 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       return;
     }
 
+    if (pathname === '/api/plugins/install-github') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
+        return;
+      }
+      await pluginUpdater.handleInstallFromGithub(req, res, features);
+      return;
+    }
+
     if (pathname.startsWith('/api/doctor/')) {
       if (await handleDoctorApi(req, res, pathname)) return;
     }

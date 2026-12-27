@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { IMPORT_ADMIN_PLUGIN_ID, ZIP_IMPORT_MAX_BYTES } from '../config.ts';
 import { loadPlugins, type PluginRecord, type PluginUpdatePolicy } from './loader.ts';
+import { loadRegistry } from './registry.ts';
 import { importPluginZip, isProtectedPlugin, type FeatureGetter } from './runtime.ts';
 import { handleWrite } from './write-gate.ts';
 
@@ -68,6 +69,68 @@ export function comparePluginSemver(a: string, b: string): number {
     if (da > db) return 1;
   }
   return 0;
+}
+
+const GITHUB_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+export type ParsedGithubPluginSource =
+  | { kind: 'repo'; repo: string; tag?: string; assetName?: string }
+  | { kind: 'zip_url'; url: string; repo?: string; assetName?: string };
+
+/**
+ * Pure parser for community GitHub plugin sources.
+ * Accepts:
+ *   - `owner/repo`
+ *   - `https://github.com/owner/repo` (with optional `.git`, `/releases`, `/releases/tag/<tag>`)
+ *   - Direct HTTPS GitHub Release `.zip` URLs (allowlisted GitHub hosts only, no credentials)
+ */
+export function parseGithubPluginSource(raw: string): ParsedGithubPluginSource | null {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 512) return null;
+
+  if (GITHUB_SLUG_RE.test(s) && !s.includes('..')) {
+    return { kind: 'repo', repo: s };
+  }
+
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' || u.username || u.password) return null;
+  const host = u.hostname.toLowerCase();
+  if (!ALLOWED_DOWNLOAD_HOSTS.has(host)) return null;
+
+  const segments = u.pathname.split('/').filter(Boolean);
+  if (host === 'release-assets.githubusercontent.com' || host === 'objects.githubusercontent.com') {
+    if (!u.pathname.toLowerCase().endsWith('.zip')) return null;
+    const assetName = segments[segments.length - 1];
+    return { kind: 'zip_url', url: u.toString(), assetName };
+  }
+
+  if (host === 'github.com' && segments.length >= 2) {
+    const owner = segments[0];
+    const repoName = segments[1].replace(/\.git$/i, '');
+    const slug = `${owner}/${repoName}`;
+    if (!GITHUB_SLUG_RE.test(slug) || slug.includes('..')) return null;
+
+    // Direct release download ZIP: /owner/repo/releases/download/<tag>/<file>.zip
+    // or /owner/repo/releases/latest/download/<file>.zip
+    if (segments[2] === 'releases' && u.pathname.toLowerCase().endsWith('.zip')) {
+      const assetName = decodeURIComponent(segments[segments.length - 1] || '');
+      return { kind: 'zip_url', url: u.toString(), repo: slug, assetName };
+    }
+
+    // Specific release tag page: /owner/repo/releases/tag/<tag>
+    if (segments[2] === 'releases' && segments[3] === 'tag' && segments[4]) {
+      return { kind: 'repo', repo: slug, tag: decodeURIComponent(segments[4]) };
+    }
+
+    return { kind: 'repo', repo: slug };
+  }
+
+  return null;
 }
 
 export function validateReleaseDownloadUrl(raw: string, allowedHosts: ReadonlySet<string> = ALLOWED_DOWNLOAD_HOSTS): string | null {
@@ -348,5 +411,195 @@ export function createPluginUpdaterHandlers(deps: PluginUpdaterDeps = {}) {
     });
   }
 
-  return { handleCheck, handleApply };
+  async function handleInstallFromGithub(req: IncomingMessage, res: ServerResponse, features: FeatureGetter): Promise<void> {
+    await handleWrite(req, res, {
+      pluginId: IMPORT_ADMIN_PLUGIN_ID,
+      tokenFamily: 'import',
+      actionFrom: 'pathTail',
+      allowedActions: ['install-github', 'import'],
+      handler: async ({ body }) => {
+        let sourceRaw = typeof body.source === 'string' ? body.source.trim() : '';
+        let expectedSha = typeof body.sha256 === 'string' ? body.sha256.trim().toLowerCase() : '';
+        let wantedAsset = typeof body.assetName === 'string' ? body.assetName.trim() : '';
+        const wantedPluginId = typeof body.pluginId === 'string' ? body.pluginId.trim() : '';
+        const force = body.force === true;
+
+        // If a registry pluginId is supplied without an explicit source, resolve from registry/index.json.
+        if (!sourceRaw && wantedPluginId) {
+          try {
+            const reg = loadRegistry();
+            const entry = reg.plugins.find((p) => p.id === wantedPluginId);
+            if (!entry) {
+              sendJson(res, 404, { ok: false, error: 'registry_plugin_not_found', pluginId: wantedPluginId });
+              return;
+            }
+            sourceRaw = entry.downloadUrl || entry.repo || '';
+            if (!expectedSha && entry.sha256) expectedSha = entry.sha256.trim().toLowerCase();
+            if (!wantedAsset && entry.assetName) wantedAsset = entry.assetName.trim();
+          } catch (err) {
+            sendJson(res, 500, { ok: false, error: 'registry_load_failed', detail: String((err as Error)?.message ?? err) });
+            return;
+          }
+        }
+
+        if (expectedSha && !/^[0-9a-f]{64}$/.test(expectedSha)) {
+          sendJson(res, 400, { ok: false, error: 'invalid_sha256' });
+          return;
+        }
+
+        const parsed = parseGithubPluginSource(sourceRaw);
+        if (!parsed) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'invalid_github_source',
+            detail: '仅支持 owner/repo、https://github.com/owner/repo 或 GitHub Release .zip 链接',
+          });
+          return;
+        }
+
+        try {
+          let zipUrl: string | null = null;
+          let releaseTag: string | null = null;
+          let resolvedRepo: string | null = parsed.repo ?? null;
+          let resolvedAssetName: string | null = parsed.assetName ?? null;
+          let manifestExpectedSize: number | null = null;
+
+          if (parsed.kind === 'zip_url') {
+            zipUrl = validateReleaseDownloadUrl(parsed.url);
+          } else {
+            const apiUrl = parsed.tag
+              ? `https://api.github.com/repos/${parsed.repo}/releases/tags/${encodeURIComponent(parsed.tag)}`
+              : `https://api.github.com/repos/${parsed.repo}/releases/latest`;
+            const rResp = await fetchImpl(apiUrl, {
+              headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'tars-connect-plugin-installer' },
+              signal: AbortSignal.timeout(10_000),
+            });
+            if (!rResp.ok) {
+              sendJson(res, 502, {
+                ok: false,
+                error: `github_release_http_${rResp.status}`,
+                repo: parsed.repo,
+              });
+              return;
+            }
+            const release = (await rResp.json()) as ReleasePayload;
+            releaseTag = release.tag_name ?? null;
+            const assets = Array.isArray(release.assets) ? release.assets : [];
+
+            // Prefer official/community plugins-manifest.json if attached to the release for exact SHA-256 verification.
+            const manifestAsset = assets.find((a) => a.name === 'plugins-manifest.json');
+            if (manifestAsset?.browser_download_url) {
+              const mUrl = validateReleaseDownloadUrl(manifestAsset.browser_download_url);
+              if (mUrl) {
+                const mResp = await fetchImpl(mUrl, { signal: AbortSignal.timeout(10_000) });
+                if (mResp.ok) {
+                  try {
+                    const manifest = parseOfficialPluginsManifest(await mResp.json());
+                    const pkg = wantedPluginId
+                      ? manifest.packages.find((p) => p.id === wantedPluginId)
+                      : (wantedAsset
+                          ? manifest.packages.find((p) => p.file === wantedAsset)
+                          : (manifest.packages.length === 1 ? manifest.packages[0] : undefined));
+                    if (pkg) {
+                      const a = assets.find((x) => x.name === pkg.file);
+                      zipUrl = a?.browser_download_url ? validateReleaseDownloadUrl(a.browser_download_url) : null;
+                      resolvedAssetName = pkg.file;
+                      if (!expectedSha) expectedSha = pkg.sha256;
+                      manifestExpectedSize = pkg.sizeBytes;
+                    }
+                  } catch {
+                    /* ignore non-matching manifest and fall back to release zip asset discovery */
+                  }
+                }
+              }
+            }
+
+            if (!zipUrl) {
+              const zipAssets = assets.filter((a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.zip'));
+              let chosen: ReleaseAsset | undefined;
+              if (wantedAsset) {
+                chosen = zipAssets.find((a) => a.name === wantedAsset);
+              } else if (zipAssets.length === 1) {
+                chosen = zipAssets[0];
+              } else if (wantedPluginId) {
+                const low = wantedPluginId.toLowerCase();
+                chosen = zipAssets.find((a) => String(a.name || '').toLowerCase().includes(low));
+              } else {
+                const repoLeaf = parsed.repo.split('/')[1]?.toLowerCase() || '';
+                chosen = zipAssets.find((a) => String(a.name || '').toLowerCase().includes(repoLeaf)) ?? zipAssets[0];
+              }
+              if (!chosen?.browser_download_url) {
+                sendJson(res, 404, {
+                  ok: false,
+                  error: 'release_zip_not_found',
+                  repo: parsed.repo,
+                  releaseTag,
+                  availableAssets: zipAssets.map((a) => a.name),
+                });
+                return;
+              }
+              zipUrl = validateReleaseDownloadUrl(chosen.browser_download_url);
+              resolvedAssetName = chosen.name ?? null;
+            }
+          }
+
+          if (!zipUrl) {
+            sendJson(res, 400, { ok: false, error: 'download_url_not_allowed' });
+            return;
+          }
+
+          const zResp = await fetchImpl(zipUrl, {
+            redirect: 'follow',
+            headers: { 'User-Agent': 'tars-connect-plugin-installer' },
+            signal: AbortSignal.timeout(30_000),
+          });
+          if (!zResp.ok) {
+            sendJson(res, 502, { ok: false, error: `download_http_${zResp.status}` });
+            return;
+          }
+          const bytes = Buffer.from(await zResp.arrayBuffer());
+          if (bytes.length === 0 || bytes.length > ZIP_IMPORT_MAX_BYTES) {
+            sendJson(res, 422, { ok: false, error: bytes.length === 0 ? 'empty_zip' : 'too_large', sizeBytes: bytes.length });
+            return;
+          }
+
+          const actualSha256 = createHash('sha256').update(bytes).digest('hex');
+          if (manifestExpectedSize !== null && bytes.length !== manifestExpectedSize) {
+            sendJson(res, 422, { ok: false, error: 'size_mismatch', actualSize: bytes.length, expectedSize: manifestExpectedSize });
+            return;
+          }
+          if (expectedSha && actualSha256 !== expectedSha) {
+            sendJson(res, 422, { ok: false, error: 'sha256_mismatch', expectedSha256: expectedSha, actualSha256 });
+            return;
+          }
+
+          const outcome = await importZip(bytes, features, { force });
+          if (!outcome.ok) {
+            sendJson(res, outcome.status, { ok: false, error: outcome.error, ...(outcome.detail ?? {}) });
+            return;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            id: outcome.id,
+            source: sourceRaw,
+            repo: resolvedRepo,
+            releaseTag,
+            assetName: resolvedAssetName,
+            sha256: actualSha256,
+            verifiedSha256: Boolean(expectedSha),
+            registered: outcome.registered,
+            warnings: outcome.warnings,
+          });
+        } catch (err) {
+          sendJson(res, 502, {
+            ok: false,
+            error: 'github_install_failed',
+            detail: String((err as Error)?.message ?? err),
+          });
+        }
+      },
+    });
+  }
+
+  return { handleCheck, handleApply, handleInstallFromGithub };
 }

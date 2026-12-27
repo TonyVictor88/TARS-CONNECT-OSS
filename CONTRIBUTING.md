@@ -29,6 +29,32 @@ node .\server\index.ts --port 3210
 2. 如需接入独立大模型/外部 CLI 大脑，请查阅 [docs/brain-plugin-contract.md](./docs/brain-plugin-contract.md) 并导出 `registerBrains(registry)`。
 3. 所有界面变更必须严格遵守 [docs/ui-style-guide.md](./docs/ui-style-guide.md)（纯黑冷青色板、直角 ≤2px、零裸 `#hex`、零 `innerHTML`、零空 `catch {}`）。
 
+### 发布社区插件（无需把代码合入主仓）
+
+社区作者可以把插件代码保留在**自己的 GitHub 仓库**中，按以下两步即可上架或分享安装：
+
+1. **在自己的 GitHub 仓库发布 Release `.zip`**（目录顶层或子目录包含 `manifest.json` + `index.ts` / `ui.js`，可附带 `plugins-manifest.json`）：
+   - 用户可直接打开 TARS 控制台 → **插件市场** → **从 GitHub 安装**，粘贴 `owner/repo` 或 Release `.zip` 链接一键校验安装。
+2. **上架到官方插件市场目录**：向本仓的 `registry/index.json` 提交一个仅含几行元数据的 PR（无需提交插件源码）：
+   ```json
+   {
+     "id": "my-plugin",
+     "name": "我的社区插件",
+     "category": "actuators",
+     "version": "1.0.0",
+     "tier": 2,
+     "core": false,
+     "repo": "your-name/tars-plugin-my-plugin",
+     "downloadUrl": "https://github.com/your-name/tars-plugin-my-plugin/releases/download/v1.0.0/my-plugin-1.0.0.zip",
+     "sha256": "<64位小写SHA-256>",
+     "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+     "permissions": ["api:register:get", "ui:render"],
+     "installMode": "direct",
+     "riskTier": "low",
+     "description": "一句话说明插件用途"
+   }
+   ```
+
 ---
 
 ## 3. 提交 PR 前必跑门禁

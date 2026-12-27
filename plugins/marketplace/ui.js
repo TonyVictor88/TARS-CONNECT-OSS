@@ -146,7 +146,7 @@ function buildMarketplace(ctx) {
   guideTable.style.marginTop = '12px';
   [
     ['启用 / 停用', '已安装插件直接点卡片底部「启用」或「停用」按钮，经写门校验后立即生效。'],
-    ['安装 / 升级', '点上方「安装插件 ZIP」或未安装卡片上的「导入 ZIP 安装」，自动校验 SHA-256 与权限后装入。'],
+    ['安装 / 升级', '点上方「安装插件 ZIP」或「从 GitHub 安装」（填 owner/repo 或 Release ZIP 链接），自动校验 SHA-256 与权限后装入。'],
     ['第三方上游', '标注上游仓库与许可的插件遵循分层更新策略（手动核对 / 受控 ZIP / 外部托管），禁止盲跑 git pull 或 pip 升级。'],
     ['卸载移除', '停用后移出 plugins/<id>/ 目录并在左侧「插件」页点重扫即可卸载；核心组件受保护不可停用。'],
   ].forEach(([k, v]) => {
@@ -188,6 +188,48 @@ function buildMarketplace(ctx) {
   installInput.style.display = 'none';
 
   const installBtn = makeActionBtn('安装插件 ZIP', 'is-active', () => { installInput.click(); });
+  let ghRowOpen = false;
+  const ghRow = el('div', '');
+  ghRow.style.display = 'none';
+  ghRow.style.flexWrap = 'wrap';
+  ghRow.style.alignItems = 'center';
+  ghRow.style.gap = '8px';
+  ghRow.style.marginTop = '10px';
+  ghRow.style.padding = '10px';
+  ghRow.style.border = '1px solid var(--line)';
+  ghRow.style.background = 'var(--bg-2)';
+
+  const ghSourceInput = el('input', 'tars-input');
+  ghSourceInput.type = 'text';
+  ghSourceInput.placeholder = 'GitHub 仓库（owner/repo）或 Release .zip 链接…';
+  ghSourceInput.style.flex = '2 1 280px';
+  ghSourceInput.style.minWidth = '220px';
+
+  const ghShaInput = el('input', 'tars-input');
+  ghShaInput.type = 'text';
+  ghShaInput.placeholder = '可选：64位 SHA-256 校验值';
+  ghShaInput.style.flex = '1 1 200px';
+  ghShaInput.style.minWidth = '180px';
+
+  const ghGoBtn = makeActionBtn('拉取并安装', 'is-active', () => {
+    void installFromGithub(ctx, {
+      source: ghSourceInput.value.trim(),
+      sha256: ghShaInput.value.trim(),
+      buttonEl: ghGoBtn,
+    });
+  });
+
+  ghRow.appendChild(ghSourceInput);
+  ghRow.appendChild(ghShaInput);
+  ghRow.appendChild(ghGoBtn);
+
+  const ghToggleBtn = makeActionBtn('从 GitHub 安装', '', () => {
+    ghRowOpen = !ghRowOpen;
+    ghRow.style.display = ghRowOpen ? 'flex' : 'none';
+    ghToggleBtn.classList.toggle('is-active', ghRowOpen);
+    if (ghRowOpen) ghSourceInput.focus();
+  });
+
   const checkUpdatesBtn = makeActionBtn('检查官方更新', '', () => { void checkOfficialUpdates(ctx, checkUpdatesBtn); });
   const rescanBtn = makeActionBtn('重新扫描', '', () => { void rescanPlugins(ctx, rescanBtn); });
   const refreshBtn = makeActionBtn('刷新列表', '', () => { void load(ctx); });
@@ -195,6 +237,7 @@ function buildMarketplace(ctx) {
 
   topRow.appendChild(search);
   topRow.appendChild(installBtn);
+  topRow.appendChild(ghToggleBtn);
   topRow.appendChild(checkUpdatesBtn);
   topRow.appendChild(rescanBtn);
   topRow.appendChild(refreshBtn);
@@ -217,6 +260,7 @@ function buildMarketplace(ctx) {
   note.style.marginTop = '10px';
 
   toolBlk.body.appendChild(topRow);
+  toolBlk.body.appendChild(ghRow);
   toolBlk.body.appendChild(stateTabRow);
   toolBlk.body.appendChild(tabRow);
   toolBlk.body.appendChild(note);
@@ -333,6 +377,44 @@ function buildMarketplace(ctx) {
       note.textContent = '操作失败：' + (res.error || (item.id + ' 切换失败'));
     }
   };
+
+  async function installFromGithub(c, opts) {
+    const src = String(opts.source || '').trim();
+    const pid = String(opts.pluginId || '').trim();
+    const sha = String(opts.sha256 || '').trim();
+    if (!src && !pid) {
+      note.textContent = '请先输入 GitHub 仓库（owner/repo）或 Release .zip 链接。';
+      return;
+    }
+    note.textContent = '正在从 GitHub 拉取并校验插件包：' + (src || pid) + '…';
+    const res = await postWithWriteGate(c, {
+      pluginId: 'plugins',
+      family: 'import',
+      action: 'install-github',
+      url: '/api/plugins/install-github',
+      body: {
+        ...(src ? { source: src } : {}),
+        ...(pid ? { pluginId: pid } : {}),
+        ...(sha ? { sha256: sha } : {}),
+      },
+      buttonEl: opts.buttonEl || ghGoBtn,
+      lockKey: 'market-install-github-' + (pid || 'custom'),
+      busyText: '拉取安装中…',
+      timeoutMs: 45_000,
+    });
+    if (res.ok) {
+      const d = res.data || {};
+      const installedId = d.id || pid || src;
+      const shaTag = d.sha256 ? ' · sha256:' + String(d.sha256).slice(0, 12) + (d.verifiedSha256 ? ' (已核验)' : '') : '';
+      note.textContent = 'GitHub 插件安装成功：' + installedId + (d.releaseTag ? ' (' + d.releaseTag + ')' : '') + shaTag + '。可在下方点击「启用」。';
+      ghSourceInput.value = '';
+      ghShaInput.value = '';
+      await load(c);
+    } else {
+      const detail = res.data && res.data.detail ? '（' + res.data.detail + '）' : '';
+      note.textContent = 'GitHub 安装失败：' + (res.error || 'unknown') + detail;
+    }
+  }
 
   installInput.addEventListener('change', async () => {
     const file = installInput.files && installInput.files[0];
@@ -600,7 +682,13 @@ function buildMarketplace(ctx) {
         foot.appendChild(repoLink);
       }
     } else {
-      foot.appendChild(makeActionBtn('导入 ZIP 安装', 'is-active', () => { installInput.click(); }));
+      if (item.repo || item.downloadUrl) {
+        const ghCardBtn = makeActionBtn('从 GitHub 安装', 'is-active', () => {
+          void installFromGithub(ctx, { pluginId: item.id, buttonEl: ghCardBtn });
+        });
+        foot.appendChild(ghCardBtn);
+      }
+      foot.appendChild(makeActionBtn('导入 ZIP 安装', item.repo || item.downloadUrl ? '' : 'is-active', () => { installInput.click(); }));
       if (safeRepo) {
         const repoLink = el('a', 'tool-btn', '上游项目');
         repoLink.href = safeRepo;

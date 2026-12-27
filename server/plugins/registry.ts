@@ -34,6 +34,14 @@ export interface RegistryPluginEntry {
   installMode?: PluginInstallMode;
   riskTier?: PluginRiskTier;
   sha256?: string;
+  /** Community / external GitHub repository (`owner/repo`) hosting the plugin Release ZIP. */
+  repo?: string;
+  /** Optional direct HTTPS GitHub Release `.zip` URL (allowlisted GitHub hosts only). */
+  downloadUrl?: string;
+  /** Optional Release asset filename when a repo publishes multiple ZIPs. */
+  assetName?: string;
+  author?: string;
+  license?: string;
 }
 
 const PROTECTED_REGISTRY_IDS = new Set(['plugins', 'contract']);
