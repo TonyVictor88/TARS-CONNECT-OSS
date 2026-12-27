@@ -201,6 +201,9 @@ $captionXaml = @"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="TARS CAPTION"
         Width="440"
+        MinWidth="440"
+        MaxWidth="440"
+        MaxHeight="280"
         SizeToContent="Height"
         WindowStyle="None"
         WindowStartupLocation="Manual"
@@ -209,10 +212,10 @@ $captionXaml = @"
         Topmost="True"
         ShowInTaskbar="False"
         ResizeMode="NoResize"
-        IsHitTestVisible="False"
-        Visibility="Collapsed">
-  <Border CornerRadius="3"
-          BorderBrush="#5558c4dc"
+        IsHitTestVisible="False">
+  <Border Width="436"
+          CornerRadius="3"
+          BorderBrush="#6658c4dc"
           BorderThickness="1"
           Background="#EC0B1118"
           Padding="10,7,10,7"
@@ -1203,7 +1206,8 @@ $uiTimer.Add_Tick({
   # Dynamic Subtitle Bubble Tracking (DEFAULT: follows the draggable Orb!)
   if ($capCurOpacity -gt 0.01) {
     $cw = 440.0
-    $ch = if ($captionWin.ActualHeight -gt 24) { $captionWin.ActualHeight } else { 72.0 }
+    if ([Math]::Abs($captionWin.Width - $cw) -gt 2.0) { $captionWin.Width = $cw }
+    $ch = if ($captionWin.ActualHeight -gt 24 -and $captionWin.ActualHeight -le 300) { $captionWin.ActualHeight } else { 88.0 }
     $vsL = [System.Windows.SystemParameters]::VirtualScreenLeft
     $vsT = [System.Windows.SystemParameters]::VirtualScreenTop
     $vsR = $vsL + [System.Windows.SystemParameters]::VirtualScreenWidth

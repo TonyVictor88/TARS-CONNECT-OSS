@@ -118,3 +118,26 @@ export function shouldAutoEscalateToSystem2(text: string): { escalate: boolean; 
   }
   return { escalate: false, reason: '' };
 }
+
+export type UserInterruptIntent = 'stop' | 'supplement' | 'command';
+
+/**
+ * Pure intent classifier distinguishing explicit user stop/interrupt commands
+ * from supplemental guidance or encouragement spoken while the agent is acting/speaking.
+ */
+export function classifyUserInterruptIntent(text: string): UserInterruptIntent {
+  const s = String(text || '').trim();
+  if (!s) return 'supplement';
+  if (
+    /^(停|停下|停止|住手|别动|别点了|别点|别说了|闭嘴|打断|取消|算了|先停|等等|stop|cancel|halt)[。！!.,，\s]*$/i.test(s) ||
+    /(住手|别动|别点了|停下来|先停一下|打断一下|立刻停|马上停|停止操作)/i.test(s)
+  ) {
+    return 'stop';
+  }
+  if (
+    /(对对|是的|没错|太棒了|不错|继续|再往|往左|往右|往上|往下|转\s*\d+\s*度|顺时针|逆时针|左上|右上|左下|右下|第[一二三四五1-5]排|第[一二三四五1-5]个|多转|少转|慢点|差不多|好了|可以了|就是那个|对啊|嗯嗯)/i.test(s)
+  ) {
+    return 'supplement';
+  }
+  return 'command';
+}

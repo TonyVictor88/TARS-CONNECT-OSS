@@ -44,6 +44,7 @@ import {
 } from '../../server/core/live-hud-bus.ts';
 import {
   buildHudBrainPlan,
+  classifyUserInterruptIntent,
   shouldAutoEscalateToSystem2,
 } from '../../server/core/hud-brain-router.ts';
 import {
@@ -2694,6 +2695,9 @@ export default {
       });
     }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
 
+    let activeTurnInflight = false;
+    const pendingSupplements: string[] = [];
+
     ctx.addRoute('POST', '/api/see/hud/utterance', async (req, res) => {
       await handleWrite(req, res, {
         pluginId: 'see',
@@ -2728,6 +2732,38 @@ export default {
           saveHudSession();
           if (!forwardToBrain) {
             return ctx.json(res, 200, { ok: true, userSubtitle, assistantReply: null, speechChunks: [] });
+          }
+
+          // Smart Barge-In: when a turn is already active (or AI is speaking), distinguish
+          // explicit STOP commands from supplemental guidance/encouragement.
+          const intentKind = classifyUserInterruptIntent(text);
+          if (intentKind === 'stop') {
+            hudBus.interrupt('user_stop_intent');
+            pendingSupplements.length = 0;
+            const stopSub = hudBus.pushSubtitle({ role: 'assistant', speaker: loadActivePersona().name, text: '好，先停下。' });
+            saveHudSession();
+            return ctx.json(res, 200, {
+              ok: true,
+              interrupted: true,
+              intentKind,
+              userSubtitle,
+              assistantSubtitle: stopSub,
+              assistantReply: '好，先停下。',
+              speechChunks: [],
+            });
+          }
+          if (activeTurnInflight && intentKind === 'supplement') {
+            pendingSupplements.push(text);
+            if (pendingSupplements.length > 6) pendingSupplements.shift();
+            hudBus.pushTrace({ step: 1, kind: 'loop', summary: `收到补充提示（不打断）：${text.slice(0, 36)}`, ok: true });
+            return ctx.json(res, 200, {
+              ok: true,
+              queuedSupplement: true,
+              intentKind,
+              userSubtitle,
+              assistantReply: null,
+              speechChunks: [],
+            });
           }
           const selfOrigin = resolveHudSelfOrigin(req);
           const genBefore = hudBus.getSnapshot().generation;
@@ -2988,6 +3024,7 @@ export default {
           let streamedSpeechUsed = false;
           const streamedSpeechChunks: unknown[] = [];
           let streamedSubtitle: SubtitleItem | null = null;
+          activeTurnInflight = true;
           try {
           if (autoEsc.escalate) {
             hudBus.pushTrace({ step: 1, kind: 'loop', summary: `命中主脑任务(${autoEsc.reason})，先口语响应并转交 DSH 主脑`, ok: true });
@@ -3541,12 +3578,16 @@ export default {
               summary: shouldContinueMulti ? `继续第 ${step + 1} 步` : `未生效，自动重看第 ${step + 1} 步纠偏`,
               ok: true,
             });
-            stepFeedback = shouldContinueMulti
+            const extraSupp = pendingSupplements.length > 0
+              ? `\n用户刚补充的实时提示：${pendingSupplements.splice(0, pendingSupplements.length).join('；')}`
+              : '';
+            stepFeedback = (shouldContinueMulti
               ? `第 ${step} 步已完成：${stepSummary}（画面变化=${String(stepChanged)}, diff=${stepDiff}）。请基于新截图执行下一步，完成则只简短回复不再输出 ACTION。`
-              : `第 ${step} 步执行：${stepSummary}，但画面几乎没变化（diff=${stepDiff}），可能点偏或未聚焦。请看新截图上的红叉「上次」，改用更准确的编号 #id、调整坐标或改用快捷键（例如播放/暂停用 space）重试一次。`;
+              : `第 ${step} 步执行：${stepSummary}，但画面几乎没变化（diff=${stepDiff}），可能点偏或未聚焦。请看新截图上的红叉「上次」，改用更准确的编号 #id、调整坐标或改用快捷键（例如播放/暂停用 space）重试一次。`) + extraSupp;
             await new Promise((r) => setTimeout(r, 120));
           }
           } finally {
+            activeTurnInflight = false;
             hudBus.setStatus('idle', '');
           }
 

@@ -483,15 +483,11 @@ class AudioCaptureWorker:
 
                 vad.accept_waveform(mono16.tolist())
                 rms = float(np.sqrt(np.mean(mono16 * mono16))) if mono16.size > 0 else 0.0
-                if self.auto_barge_in and vad.is_speech_detected() and not speech_active and rms >= 0.025:
+                # Smart barge-in: wait ~70ms for SenseVoice transcript so TARS can distinguish
+                # explicit stop commands ("停/别动/住手") from supplemental guidance ("再转90度/对对对")
+                # instead of blindly killing active actions on every sound.
+                if vad.is_speech_detected() and not speech_active and rms >= 0.025:
                     speech_active = True
-                    if now - last_barge_ts > 1.2:
-                        last_barge_ts = now
-                        threading.Thread(
-                            target=self.notifier.interrupt,
-                            args=("vad_barge_in",),
-                            daemon=True,
-                        ).start()
                 elif not vad.is_speech_detected():
                     speech_active = False
 

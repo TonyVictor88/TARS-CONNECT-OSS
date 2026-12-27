@@ -21,6 +21,7 @@ import {
 } from './core/gemini-live-session.ts';
 import {
   buildHudBrainPlan,
+  classifyUserInterruptIntent,
   shouldAutoEscalateToSystem2,
 } from './core/hud-brain-router.ts';
 import { mergeExternalMarks, parseUiTarsPoint } from './core/cua-backend.ts';
@@ -274,6 +275,12 @@ test('System 1/2 fusion: DELEGATE tag parsing, auto-escalation, and desktop scre
   const desk = resolveMonitorIntent('桌面有个纪念碑谷，你把它打开');
   assert.equal(desk.scope, 'screen');
   assert.equal(desk.screenHint, 'primary');
+
+  assert.equal(classifyUserInterruptIntent('停下'), 'stop');
+  assert.equal(classifyUserInterruptIntent('别点了，先停一下'), 'stop');
+  assert.equal(classifyUserInterruptIntent('你转90度应该就行了'), 'supplement');
+  assert.equal(classifyUserInterruptIntent('对对对，就是第二排第三个'), 'supplement');
+  assert.equal(classifyUserInterruptIntent('帮我打开浏览器看下B站'), 'command');
 });
 
 test('Gemini Live v1beta session streams 1fps video frames, immediate text turns, transcripts, and tool calls', async () => {
