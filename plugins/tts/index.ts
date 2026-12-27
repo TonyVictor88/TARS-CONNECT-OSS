@@ -104,7 +104,7 @@ export const service = {
   cmdlineKeywords: DECLARED_TTS_SERVICE.cmdlineKeywords,
   mode: 'ondemand',
   includeInBatch: false,
-  tokenAction: 'tts',
+  tokenAction: 'service',
   customLifecycle: true,
   route: { start: '/api/tts/start', stop: '/api/tts/stop', restart: '/api/tts/restart', bodyShape: 'empty' },
   actionTimeouts: { start: 210_000, stop: 35_000, restart: 210_000 },
