@@ -874,9 +874,15 @@ function parseEndpointObj(endpoint, fallbackPort) {
   return { host: '127.0.0.1', port: fallbackPort || null };
 }
 
-function resolveOption3Topology(services, hubStatus, brains, installMode) {
+function resolveOption3Topology(services, hubStatus, brains, installMode, sysServices) {
   const list = Array.isArray(services) ? services : [];
   const svcById = new Map(list.filter((s) => s && s.id).map((s) => [String(s.id), s]));
+  const sysList = Array.isArray(sysServices) ? sysServices : [];
+  const sysById = new Map();
+  sysList.filter(Boolean).forEach((r) => {
+    if (r.id) sysById.set(String(r.id), r);
+    if (r.ownerPlugin && !sysById.has(String(r.ownerPlugin))) sysById.set(String(r.ownerPlugin), r);
+  });
   const baseNodes = resolveChainNodes(list, hubStatus);
   const hubBase = baseNodes.find((n) => n.key === 'entity-hub') || {
     key: 'entity-hub',
@@ -896,27 +902,32 @@ function resolveOption3Topology(services, hubStatus, brains, installMode) {
     const key = String(a.id);
     const meta = canonicalMetaForNode(key, a.pluginId);
     const liveSvc = svcById.get(key) || (key === 'qq-bridge' ? svcById.get('bridge') : null) || null;
+    const sysRow = sysById.get(key) || (a.pluginId ? sysById.get(String(a.pluginId)) : null) || null;
     const ep = parseEndpointObj(a.endpoint, liveSvc && liveSvc.port);
-    const state = liveSvc ? (liveSvc.state || a.state || 'unknown') : (a.state || 'unknown');
+    const liveState = liveSvc && liveSvc.state && liveSvc.state !== 'unknown' ? liveSvc.state : null;
+    const sysState = sysRow ? (sysRow.up ? 'ok' : 'down') : null;
+    const state = liveState || sysState || (a.state || 'unknown');
     return {
       key,
-      label: String(a.label || (liveSvc && liveSvc.label) || key),
+      label: String(a.label || (liveSvc && liveSvc.label) || (sysRow && sysRow.label) || key),
       role: a.role === 'runtime' ? '协议运行时'
         : (a.role === 'adapter' ? '协议适配器'
           : (a.role === 'brain' ? '主脑运行面' : meta.role)),
       svc: liveSvc || {
         id: key,
-        label: String(a.label || key),
+        label: String(a.label || (sysRow && sysRow.label) || key),
         state,
-        host: ep.host,
-        port: ep.port,
-        latencyMs: null,
-        detail: (a.label || key) + '（动态接入节点）',
+        host: ep.host || (sysRow && sysRow.ports && sysRow.ports.length ? '127.0.0.1' : ''),
+        port: ep.port || (sysRow && sysRow.ports && sysRow.ports[0]) || null,
+        latencyMs: sysRow && Number.isFinite(Number(sysRow.latencyMs)) ? Number(sysRow.latencyMs) : null,
+        detail: sysRow
+          ? (sysRow.up ? '服务在线（动态探活）' : '服务未启动，可点击下方按钮拉起。')
+          : ((a.label || key) + '（动态接入节点）'),
       },
       state,
       navHash: a.navHash || meta.navHash,
       navLabel: meta.navLabel,
-      svcId: a.pluginId || meta.svcId,
+      svcId: (sysRow && sysRow.id) || a.pluginId || meta.svcId,
     };
   };
 
@@ -1073,7 +1084,7 @@ function makeFoldSection(ui, num, title, contentNode) {
 function renderChainTopology(ui, state, services, ctx) {
   const host = state.chainBox;
   if (!host) return;
-  const topo = resolveOption3Topology(services, state.hubStatus, state.brainsInfo, state.installMode);
+  const topo = resolveOption3Topology(services, state.hubStatus, state.brainsInfo, state.installMode, state.sysServices);
   const { nodes, edges } = topo;
   if (!state.selectedChainKey || !nodes.some((n) => n.key === state.selectedChainKey)) {
     const broken = nodes.find((n) => n.state === 'down' || n.state === 'degraded');
@@ -1204,13 +1215,30 @@ function renderChainTopology(ui, state, services, ctx) {
   insp.appendChild(ui.el('div', 'ov-insp-detail', detailText));
 
   const actRow = ui.el('div', 'ov-insp-actions');
-  if (sel.svcId && sel.state === 'down' && ctx && ctx.api) {
-    const startBtn = ui.el('button', 'tool-btn is-active', '启动 ' + sel.label);
-    startBtn.type = 'button';
-    startBtn.addEventListener('click', () => {
-      void triggerQuickServiceStart(ctx, state, sel.svcId, startBtn);
-    });
-    actRow.appendChild(startBtn);
+  const inspNote = ui.el('div', 'ov-insp-detail', '');
+  inspNote.style.display = 'none';
+  if (sel.svcId && ctx && ctx.api) {
+    if (sel.state === 'down' || sel.state === 'unknown') {
+      const startBtn = ui.el('button', 'tool-btn is-active', '启动 ' + sel.label);
+      startBtn.type = 'button';
+      startBtn.addEventListener('click', () => {
+        void triggerQuickServiceAction(ctx, state, sel.svcId, 'start', startBtn, inspNote);
+      });
+      actRow.appendChild(startBtn);
+    } else if (sel.state === 'ok') {
+      const restartBtn = ui.el('button', 'tool-btn', '重启');
+      restartBtn.type = 'button';
+      restartBtn.addEventListener('click', () => {
+        void triggerQuickServiceAction(ctx, state, sel.svcId, 'restart', restartBtn, inspNote);
+      });
+      const stopBtn = ui.el('button', 'tool-btn', '停止');
+      stopBtn.type = 'button';
+      stopBtn.addEventListener('click', () => {
+        void triggerQuickServiceAction(ctx, state, sel.svcId, 'stop', stopBtn, inspNote);
+      });
+      actRow.appendChild(restartBtn);
+      actRow.appendChild(stopBtn);
+    }
   }
   if (sel.svc && sel.svc.openUrl) {
     const ext = ui.el('a', 'tool-btn', '打开 DSH ↗');
@@ -1228,37 +1256,57 @@ function renderChainTopology(ui, state, services, ctx) {
     actRow.appendChild(goBtn);
   }
   insp.appendChild(actRow);
+  insp.appendChild(inspNote);
 
   area.appendChild(left);
   area.appendChild(insp);
   host.replaceChildren(area);
 }
 
-async function triggerQuickServiceStart(ctx, state, svcId, triggerBtn) {
+async function triggerQuickServiceAction(ctx, state, svcId, actionId, triggerBtn, noteEl) {
+  const showNote = (ok, msg) => {
+    if (!noteEl) return;
+    noteEl.textContent = msg;
+    noteEl.style.display = '';
+    noteEl.style.color = ok ? 'var(--ok)' : 'var(--warn)';
+  };
   try {
     const res = await ctx.api.get('/api/system/services', { timeoutMs: 4000 });
     const rows = res && Array.isArray(res.services) ? res.services : [];
+    if (state) state.sysServices = rows;
     const target = rows.find((r) => r && (r.id === svcId || r.ownerPlugin === svcId));
-    if (!target || !target.route || !target.ownerPlugin || !target.tokenFamily) {
-      if (typeof location !== 'undefined') location.hash = '#settings';
+    const act = target && Array.isArray(target.actions)
+      ? target.actions.find((a) => a && a.id === actionId)
+      : null;
+    if (!target || !act || !act.path || !target.ownerPlugin || !target.tokenFamily) {
+      showNote(false, '该节点未声明受控 ' + actionId + ' 动作，请在下方「服务控制」或插件页操作。');
       return;
     }
+    const labelMap = { start: '启动', stop: '停止', restart: '重启' };
+    const lbl = labelMap[actionId] || actionId;
+    showNote(true, '正在' + lbl + ' ' + (target.label || target.id) + '…');
     const wr = await postWithWriteGate(ctx, {
       pluginId: target.ownerPlugin,
       family: target.tokenFamily,
-      action: 'start',
-      url: target.route,
-      body: { action: 'start' },
+      action: target.tokenFamily,
+      url: act.path,
+      body: act.body && typeof act.body === 'object' ? act.body : {},
       buttonEl: triggerBtn,
-      lockKey: 'ov:quick-start:' + target.id,
-      timeoutMs: 30_000,
-      busyText: '启动中…',
+      lockKey: 'ov:quick:' + target.id + ':' + actionId,
+      timeoutMs: Math.max(45_000, Number(act.timeoutMs) || 45_000),
+      busyText: (act.busyLabel || (lbl + '中')) + '…',
     });
-    if (wr.ok && state && state.pulser) {
-      state.pulser.trigger();
+    if (wr.ok) {
+      showNote(true, (target.label || target.id) + ' 已' + lbl + '。');
+      const fresh = await ctx.api.get('/api/system/services', { timeoutMs: 4000 }).catch(() => null);
+      if (fresh && Array.isArray(fresh.services) && state) state.sysServices = fresh.services;
+      if (state && state.pulser) state.pulser.trigger();
+    } else {
+      showNote(false, lbl + '失败：' + String((wr.data && (wr.data.detail || wr.data.error)) || wr.error || 'unknown'));
     }
   } catch (err) {
-    noteDegrade(state, 'quick-start', err);
+    noteDegrade(state, 'quick-' + actionId, err);
+    showNote(false, '执行异常：' + String((err && err.message) || err || 'unknown'));
   }
 }
 
@@ -1689,19 +1737,21 @@ export default {
     chainBlock.body.appendChild(state.chainBox);
     renderChainTopology(ui, state, services, ctx);
 
-    /* 并行加载轻量辅助上下文（/api/hub/status、/api/brains、/api/entity、/api/inbox/pending、/api/chat/state），不阻塞首屏 */
+    /* 并行加载轻量辅助上下文（/api/hub/status、/api/brains、/api/entity、/api/inbox/pending、/api/chat/state、/api/system/services），不阻塞首屏 */
     void (async () => {
-      const [hs, br, ent, inb, cs] = await Promise.all([
+      const [hs, br, ent, inb, cs, sys] = await Promise.all([
         ctx.api.get('/api/hub/status').catch((err) => { noteDegrade(state, 'hub-status', err); return null; }),
         ctx.api.get('/api/brains').catch((err) => { noteDegrade(state, 'brains', err); return null; }),
         ctx.api.get('/api/entity').catch((err) => { noteDegrade(state, 'entity', err); return null; }),
         ctx.api.get('/api/inbox/pending').catch((err) => { noteDegrade(state, 'inbox', err); return null; }),
         ctx.api.get('/api/chat/state').catch((err) => { noteDegrade(state, 'chat-state', err); return null; }),
+        ctx.api.get('/api/system/services').catch((err) => { noteDegrade(state, 'sys-services', err); return null; }),
       ]);
       if (hs && hs.ok !== false) state.hubStatus = hs;
       if (br && br.ok !== false) state.brainsInfo = br;
       if (ent && ent.ok !== false) state.entityInfo = ent;
       if (cs && cs.ok !== false) state.chatState = cs;
+      if (sys && Array.isArray(sys.services)) state.sysServices = sys.services;
       if (inb && inb.ok !== false && Number.isFinite(Number(inb.totalPending))) state.inboxPending = Number(inb.totalPending);
       if (state.heroBox && state.heroBox.isConnected) {
         renderHeroBar(ui, state, ctx, summary, state.lastServices || services, plSum);
