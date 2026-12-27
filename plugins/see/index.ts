@@ -2968,9 +2968,10 @@ export default {
                   '2) 若目标在下方编号列表里，必须优先用编号点击（最精准）：[[ACTION:{"kind":"mark","id":12,"label":"目标名"}]]。\n' +
                   '3) 无编号区域（如桌面图标/视频画面/游戏按钮）用标尺比例点击：打开桌面图标或文件必须用双击 [[ACTION:{"kind":"dclick","x":0.42,"y":0.68,"label":"图标名"}]]，普通按钮用 click；若下方无编号列表严禁编造 mark #N。\n' +
                   '4) 直线拖动用 {"kind":"drag","x":0.3,"y":0.5,"toX":0.7,"toY":0.5,"label":"拖动"}；旋转机关/轮盘（如纪念碑谷转轮）必须用圆弧拖动：[[ACTION:{"kind":"arc","cx":0.42,"cy":0.55,"radius":0.08,"startDeg":0,"sweepDeg":90,"label":"顺时针转90度"}]]（sweepDeg 正数顺时针、负数逆时针）。\n' +
-                  '5) 微调上次点击用 {"kind":"nudge","dx":0.04,"dy":0,"label":"向右微调"}；滚动 {"kind":"scroll","delta":-480,"label":"向下滚动"}；输入 {"kind":"type","text":"关键词","submit":true,"label":"输入"}。\n' +
-                  '6) 语音识别若有同音错字（如把屏幕上的“纪念碑谷”听成“纪念碑组”），直接结合画面纠错执行；若用户要求发 QQ 消息、查深度记忆/知识库/余额、改代码或调用主脑工具，先简短口语回应再附 [[DELEGATE:{"task":"具体任务"}]] 转交主脑。\n' +
-                  '7) 若仍需下一步操作，在 JSON 中加 "continue":true。'
+                  '5) 微调上次点击用 {"kind":"nudge","dx":0.04,"dy":0,"label":"向右微调"}；滚动 {"kind":"scroll","delta":-480,"label":"向下滚动"}；输入 {"kind":"type","text":"关键词","submit":true,"label":"输入"}；等待动画完成用 {"kind":"wait","ms":450,"label":"等人物走完"}。\n' +
+                  '6) 连续精细操作（Action Chunking）：如果一眼能看出连续几步（例如：先圆弧转90°→等400ms→点平台→点楼梯），**直接在同一条回复里按顺序输出多条 [[ACTION:...]]（最多 6 条）**，系统会毫秒级连贯执行，不必每点一下都停下来重问。\n' +
+                  '7) 语音识别若有同音错字（如把屏幕上的“纪念碑谷”听成“纪念碑组”），直接结合画面纠错执行；若用户要求发 QQ 消息、查深度记忆/知识库/余额、改代码或调用主脑工具，先简短口语回应再附 [[DELEGATE:{"task":"具体任务"}]] 转交主脑。\n' +
+                  '8) 若执行完本批动作后仍需看新画面继续下一步，在最后一条 JSON 中加 "continue":true。'
                 : '指向/圈选控件时可在句尾附加 [[ACTION:{"kind":"circle","x":0.42,"y":0.68,"label":"目标"}]]（或 box/arrow/highlight）。',
               recentActionHint,
               obs?.window?.title ? `目标窗口：${obs.window.title}` : '',
@@ -3220,13 +3221,28 @@ export default {
               }
               break;
             }
-            const act = parsed.actions[0];
-            if (act.kind === 'done') break;
-            // HUD-01: Re-check live generation and control mode AFTER model wait and BEFORE any desktop dispatch.
+            const batchActions = parsed.actions.slice(0, 6);
+            let lastActInBatch = batchActions[batchActions.length - 1];
+            let stepChanged: boolean | undefined;
+            let stepDiff = 0;
+            let stepSummary = '';
+            let spokenSummary = '';
+            let stepOk = false;
+            let stepError = '';
+            let requestedContinue = false;
+            let requestedReobserve = false;
+
+            for (let ai = 0; ai < batchActions.length; ai++) {
+            const act = batchActions[ai];
+            const isLastInBatch = ai === batchActions.length - 1;
+            const doVerify = isLastInBatch;
+            if (act.kind === 'done') { requestedContinue = false; break; }
+            if (act.continue === true) requestedContinue = true;
+            // HUD-01: Re-check live generation and control mode BEFORE EVERY micro-action in the batch.
             const liveGen = hudBus.getSnapshot().generation;
             const liveMode = hudBus.getConfig().mode;
             if (liveGen !== genBefore) {
-              console.log(`[see:action] step=${step} aborted_interrupted gen=${liveGen}!=${genBefore}`);
+              console.log(`[see:action] step=${step}.${ai + 1} aborted_interrupted gen=${liveGen}!=${genBefore}`);
               break;
             }
             const canControlNow = () =>
@@ -3238,16 +3254,18 @@ export default {
               act.kind === 'scroll' || act.kind === 'drag' || act.kind === 'arc' || act.kind === 'click' ||
               act.kind === 'dclick' || act.kind === 'rclick' || act.kind === 'mark' || act.kind === 'nudge';
             if (isInputAction && !canControlNow()) {
-              console.log(`[see:action] step=${step} blocked_not_control_or_gate mode=${liveMode} kind=${act.kind}`);
+              console.log(`[see:action] step=${step}.${ai + 1} blocked_not_control_or_gate mode=${liveMode} kind=${act.kind}`);
               break;
             }
+            if (act.kind === 'wait') {
+              const waitMs = Math.max(80, Math.min(2500, Math.round(Number(act.ms) || 400)));
+              hudBus.setStatus('acting', act.label || `等待 ${waitMs}ms`);
+              await new Promise((r) => setTimeout(r, waitMs));
+              stepOk = true;
+              continue;
+            }
             if (act.kind === 'screenshot' || act.kind === 'observe') {
-              if (step < maxSteps) {
-                hudBus.pushTrace({ step: step + 1, kind: 'loop', summary: '收到看屏请求，重新抓取目标窗口', ok: true });
-                stepFeedback = '已重新抓取最新画面，请直接输出精确 [[ACTION:...]] 标签完成操作。';
-                await new Promise((r) => setTimeout(r, 80));
-                continue;
-              }
+              requestedReobserve = true;
               break;
             }
 
@@ -3255,16 +3273,16 @@ export default {
             const capVs: ScreenRect | null = obs?.vs || lastObs?.vs || null;
             const focusHwnd = obs?.window?.hwnd || lastObs?.window?.hwnd || null;
             const label = act.label || act.kind;
-            let stepChanged: boolean | undefined;
-            let stepDiff = 0;
-            let stepSummary = '';
-            let spokenSummary = '';
-            let stepOk = false;
-            let stepError = '';
+            stepChanged = undefined;
+            stepDiff = 0;
+            stepSummary = '';
+            spokenSummary = '';
+            stepOk = false;
+            stepError = '';
 
             if (act.kind === 'key' && canControlNow() && act.key) {
               hudBus.setStatus('acting', `按键 ${act.key}`);
-              const dr = await performDesktopKey(act.key, { verify: true, focusHwnd, screenRect: capRect });
+              const dr = await performDesktopKey(act.key, { verify: doVerify, focusHwnd, screenRect: capRect });
               stepOk = Boolean(dr.ok);
               stepError = String(dr.error || '');
               stepChanged = dr.changed;
@@ -3447,7 +3465,7 @@ export default {
                   hudBus.setReticle({ kind: rKind, x: finalMapped.vsX, y: finalMapped.vsY, label });
                   await new Promise((r) => setTimeout(r, 85));
                   if (!canControlNow()) break;
-                  const dr = await performDesktopClick(act.kind, finalMapped.vsX, finalMapped.vsY, { verify: true, screenRect: capRect });
+                  const dr = await performDesktopClick(act.kind, finalMapped.vsX, finalMapped.vsY, { verify: doVerify, screenRect: capRect });
                   stepOk = Boolean(dr.ok);
                   stepError = String(dr.error || '');
                   stepChanged = dr.changed;
@@ -3488,17 +3506,32 @@ export default {
                 diffRatio: stepDiff,
               });
             }
+            if (!isLastInBatch && stepOk) {
+              await new Promise((r) => setTimeout(r, 60));
+            }
+            } // end batchActions loop
 
-            const wantsMore = act.continue === true;
+            if (requestedReobserve && step < maxSteps) {
+              hudBus.pushTrace({ step: step + 1, kind: 'loop', summary: '收到看屏请求，重新抓取目标窗口', ok: true });
+              stepFeedback = '已重新抓取最新画面，请直接输出精确 [[ACTION:...]] 标签完成操作。';
+              await new Promise((r) => setTimeout(r, 80));
+              continue;
+            }
+
+            const canContinueNow =
+              hudBus.getSnapshot().generation === genBefore &&
+              hudBus.getConfig().mode === 'control' &&
+              isDesktopGateAllowed();
+            const wantsMore = requestedContinue || lastActInBatch?.continue === true;
             // HUD-02: Never auto-replay an already-succeeded action solely because visual diff was small;
             // only retry when the action explicitly failed (and not an unknown-outcome daemon timeout).
             const shouldRetryVerify =
-              canControlNow() &&
+              canContinueNow &&
               !stepOk &&
               stepError !== 'daemon_timeout_unknown' &&
               step < maxSteps &&
               !isCorrection;
-            const shouldContinueMulti = canControlNow() && wantsMore && step < maxSteps;
+            const shouldContinueMulti = canContinueNow && wantsMore && step < maxSteps;
             if (!shouldRetryVerify && !shouldContinueMulti) break;
 
             console.log(`[see:loop] step=${step}->${step + 1} reason=${shouldContinueMulti ? 'continue' : 'verify_retry'} changed=${String(stepChanged)} diff=${stepDiff}`);

@@ -106,6 +106,7 @@ export interface ReticleAction {
   readonly radius?: number;
   readonly startDeg?: number;
   readonly sweepDeg?: number;
+  readonly ms?: number;
   readonly w?: number;
   readonly h?: number;
   readonly ttlMs?: number;
@@ -772,6 +773,7 @@ export interface ParsedHudAction {
   readonly radius?: number;
   readonly startDeg?: number;
   readonly sweepDeg?: number;
+  readonly ms?: number;
   readonly w?: number;
   readonly h?: number;
   readonly key?: string;
@@ -845,6 +847,7 @@ export function parseHudReplyAndActions(rawText: string): {
           ...(obj.radius !== undefined ? { radius: Number(obj.radius) } : {}),
           ...(obj.startDeg !== undefined ? { startDeg: Number(obj.startDeg) } : {}),
           ...(obj.sweepDeg !== undefined ? { sweepDeg: Number(obj.sweepDeg) } : {}),
+          ...(obj.ms !== undefined ? { ms: Number(obj.ms) } : {}),
           ...(obj.w !== undefined ? { w: Number(obj.w) } : {}),
           ...(obj.h !== undefined ? { h: Number(obj.h) } : {}),
           ...(typeof obj.key === 'string' ? { key: obj.key.trim().toLowerCase() } : {}),
