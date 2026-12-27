@@ -516,24 +516,13 @@ class AudioCaptureWorker:
                     speech_active = False
 
                 now = time.time()
-                # Watchdog: never stay stuck muted if TTS/overlay crashed without sending speaking=false
+                # Allow user speech to be transcribed even while Vivian is speaking or acting
+                # (text-level self-echo suppression in TARS plugins/see filters out speaker bleed
+                # without blocking live user supplements or stop commands).
                 if self.speaker_playing and self.speaking_since > 0.0 and (now - self.speaking_since) > 15.0:
                     self.speaker_playing = False
                     self.speaking_since = 0.0
                     self.echo_cooldown_until = 0.0
-                    self.need_vad_reset = True
-                    print(f"[sensevoice:{self.name}] speaking watchdog auto-released (>15s)")
-                # Hard half-duplex echo guard: mute mic VAD during speaker playback + 1.0s reverb tail
-                echo_muted = (
-                    (not self.is_loopback)
-                    and self.echo_ducking
-                    and (self.speaker_playing or now < self.echo_cooldown_until)
-                )
-                if echo_muted:
-                    speech_active = False
-                    while not vad.empty():
-                        vad.pop()
-                    continue
 
                 vad.accept_waveform(mono16.tolist())
                 rms = float(np.sqrt(np.mean(mono16 * mono16))) if mono16.size > 0 else 0.0

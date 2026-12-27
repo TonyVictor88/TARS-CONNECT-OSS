@@ -56,6 +56,7 @@ using System.Text;
 
 public static class TarsActWin {
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 
   [StructLayout(LayoutKind.Sequential)]
   public struct MOUSEINPUT {
@@ -118,6 +119,7 @@ public static class TarsActWin {
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
@@ -160,7 +162,8 @@ public static class TarsActWin {
       || title.StartsWith("TARS ORB")
       || title.StartsWith("TARS CAPTION")
       || title.StartsWith("TARS INPUT")
-      || title.StartsWith("TARS-CONNECT");
+      || title.StartsWith("TARS-CONNECT")
+      || title.Contains("com.epicgames.eglv2-siw");
   }
 
   public static IntPtr FindWindowByHint(string pattern) {
@@ -312,7 +315,28 @@ public static class TarsActWin {
     } elseif ($Scope -eq 'screen' -and $ScreenIndex -ge 0 -and $ScreenIndex -lt $allScreens.Length) {
       $bounds = $allScreens[$ScreenIndex].Bounds
     } elseif ($targetHwnd -ne [IntPtr]::Zero) {
-      $bounds = [System.Windows.Forms.Screen]::FromHandle($targetHwnd).Bounds
+      $monBounds = [System.Windows.Forms.Screen]::FromHandle($targetHwnd).Bounds
+      $bounds = $monBounds
+      # For active/window scope, crop tightly to the foreground app/game window so VLM sees 3-4x sharper elements
+      if ($Scope -in @('active', 'window')) {
+        $csb = New-Object System.Text.StringBuilder 128
+        [void][TarsActWin]::GetClassName($targetHwnd, $csb, 128)
+        $cls = $csb.ToString()
+        if ($cls -notin @('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd')) {
+          $wr = New-Object TarsActWin+RECT
+          if ([TarsActWin]::GetWindowRect($targetHwnd, [ref]$wr)) {
+            $cl = [Math]::Max($monBounds.Left, $wr.Left)
+            $ct = [Math]::Max($monBounds.Top, $wr.Top)
+            $cr = [Math]::Min($monBounds.Left + $monBounds.Width, $wr.Right)
+            $cb = [Math]::Min($monBounds.Top + $monBounds.Height, $wr.Bottom)
+            $cw = $cr - $cl
+            $ch = $cb - $ct
+            if ($cw -ge 360 -and $ch -ge 260) {
+              $bounds = New-Object System.Drawing.Rectangle($cl, $ct, $cw, $ch)
+            }
+          }
+        }
+      }
     }
     return @{ hwnd = $targetHwnd; bounds = $bounds }
   }
@@ -483,24 +507,22 @@ public static class TarsActWin {
         } catch { }
       }
 
-      # Draw subtle ruler grid (helps VLM localize video players / canvas widgets without UIA nodes)
-      $gridPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(46, 88, 196, 220), 1)
+      # Draw crisp 0.1-interval ruler grid (lets VLM localize game handles / small tiles to +-0.01)
+      $gridPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(52, 88, 196, 220), 1)
       $gridPen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dot
-      $rulerBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(200, 12, 20, 28))
-      $rulerFg = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(220, 130, 220, 240))
+      $rulerBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(205, 12, 20, 28))
+      $rulerFg = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(230, 140, 228, 248))
       $rulerFont = New-Object System.Drawing.Font('Consolas', 8, [System.Drawing.FontStyle]::Bold)
-      foreach ($frac in @(0.2, 0.4, 0.5, 0.6, 0.8)) {
+      foreach ($frac in @(0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)) {
         $gx = [int][Math]::Round($frac * $targetW)
         $gy = [int][Math]::Round($frac * $targetH)
         $g2.DrawLine($gridPen, $gx, 0, $gx, $targetH)
         $g2.DrawLine($gridPen, 0, $gy, $targetW, $gy)
-        if ($frac -ne 0.5) {
-          $lbl = $frac.ToString('0.0')
-          $g2.FillRectangle($rulerBrush, $gx - 10, 2, 22, 12)
-          $g2.DrawString($lbl, $rulerFont, $rulerFg, $gx - 9, 2)
-          $g2.FillRectangle($rulerBrush, 2, $gy - 6, 22, 12)
-          $g2.DrawString($lbl, $rulerFont, $rulerFg, 3, $gy - 6)
-        }
+        $lbl = $frac.ToString('0.0')
+        $g2.FillRectangle($rulerBrush, $gx - 10, 2, 22, 12)
+        $g2.DrawString($lbl, $rulerFont, $rulerFg, $gx - 9, 2)
+        $g2.FillRectangle($rulerBrush, 2, $gy - 6, 22, 12)
+        $g2.DrawString($lbl, $rulerFont, $rulerFg, 3, $gy - 6)
       }
       $gridPen.Dispose()
       $rulerBrush.Dispose()
@@ -554,7 +576,7 @@ public static class TarsActWin {
     $g2.Dispose()
     $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
     $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
-    $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long][Math]::Max(30, [Math]::Min(90, $Quality)))
+    $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long][Math]::Max(30, [Math]::Min(92, $Quality)))
     $ms = New-Object System.IO.MemoryStream
     $scaled.Save($ms, $codec, $encParams)
     $scaled.Dispose()

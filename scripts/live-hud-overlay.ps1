@@ -1223,7 +1223,7 @@ $uiTimer.Add_Tick({
     }
   }
 
-  # Dynamic Subtitle Bubble Tracking (DEFAULT: follows the draggable Orb!)
+  # Dynamic Subtitle Bubble Tracking (Skydive-style smooth follow: AI cursor when active -> user mouse when idle)
   if ($capCurOpacity -gt 0.01) {
     $cw = 440.0
     if ([Math]::Abs($captionWin.Width - $cw) -gt 2.0) { $captionWin.Width = $cw }
@@ -1234,24 +1234,24 @@ $uiTimer.Add_Tick({
     $vsB = $vsT + [System.Windows.SystemParameters]::VirtualScreenHeight
     $fm = [string]$state.FollowMode
 
-    if ($fm -eq 'mouse') {
+    if ($fm -eq 'virtual-cursor' -and $vcActive) {
+      $ax = $retWin.Left + $vcCurX; $ay = $retWin.Top + $vcCurY
+      $wantL = $ax + 26.0; $wantT = $ay + 24.0
+      if (($wantL + $cw) -gt ($vsR - 8.0)) { $wantL = $ax - $cw - 20.0 }
+      if (($wantT + $ch) -gt ($vsB - 48.0)) { $wantT = $ay - $ch - 18.0 }
+    } elseif ($fm -eq 'mouse' -or $fm -eq 'virtual-cursor') {
       $pt = New-Object TarsHudWin32+POINT
       if ([TarsHudWin32]::GetCursorPos([ref]$pt)) {
-        $wantL = [double]$pt.X + 20.0
-        $wantT = [double]$pt.Y + 24.0
-        if (($wantL + $cw) -gt ($vsR - 8.0)) { $wantL = [double]$pt.X - $cw - 16.0 }
-        if (($wantT + $ch) -gt ($vsB - 48.0)) { $wantT = [double]$pt.Y - $ch - 14.0 }
+        $wantL = [double]$pt.X + 24.0
+        $wantT = [double]$pt.Y + 26.0
+        if (($wantL + $cw) -gt ($vsR - 8.0)) { $wantL = [double]$pt.X - $cw - 20.0 }
+        if (($wantT + $ch) -gt ($vsB - 48.0)) { $wantT = [double]$pt.Y - $ch - 18.0 }
       } else { $wantL = $defaultCapLeft; $wantT = $defaultCapTop }
-    } elseif ($fm -eq 'virtual-cursor' -and $vcActive) {
-      $ax = $retWin.Left + $vcCurX; $ay = $retWin.Top + $vcCurY
-      $wantL = $ax + 22.0; $wantT = $ay + 24.0
-      if (($wantL + $cw) -gt ($vsR - 8.0)) { $wantL = $ax - $cw - 16.0 }
-      if (($wantT + $ch) -gt ($vsB - 48.0)) { $wantT = $ay - $ch - 14.0 }
     } elseif ($fm -eq 'bottom') {
       $wantL = $work.Left + ($work.Width - $cw) / 2.0
       $wantT = $work.Bottom - $ch - 26.0
     } else {
-      # Default 'orb': float cleanly above the draggable Status Orb (auto-flip below near top edge)
+      # 'orb': float cleanly above the draggable Status Orb (auto-flip below near top edge)
       $wantL = $orbWin.Left + $orbWin.Width - $cw
       $wantT = $orbWin.Top - $ch - 6.0
       if ($wantT -lt ($vsT + 8.0)) { $wantT = $orbWin.Top + $orbWin.Height + 6.0 }
@@ -1259,8 +1259,20 @@ $uiTimer.Add_Tick({
 
     $wantL = [Math]::Max($vsL + 8.0, [Math]::Min($vsR - $cw - 8.0, $wantL))
     $wantT = [Math]::Max($vsT + 8.0, [Math]::Min($vsB - $ch - 8.0, $wantT))
-    $captionWin.Left = $wantL
-    $captionWin.Top = $wantT
+    if ($fm -eq 'virtual-cursor' -or $fm -eq 'mouse') {
+      if ($null -eq $script:capSmoothL -or [Math]::Abs($wantL - $script:capSmoothL) -gt 650 -or [Math]::Abs($wantT - $script:capSmoothT) -gt 450) {
+        $script:capSmoothL = $wantL; $script:capSmoothT = $wantT
+      } else {
+        $script:capSmoothL = $script:capSmoothL + ($wantL - $script:capSmoothL) * 0.24
+        $script:capSmoothT = $script:capSmoothT + ($wantT - $script:capSmoothT) * 0.24
+      }
+      $captionWin.Left = [Math]::Round($script:capSmoothL, 1)
+      $captionWin.Top = [Math]::Round($script:capSmoothT, 1)
+    } else {
+      $script:capSmoothL = $wantL; $script:capSmoothT = $wantT
+      $captionWin.Left = $wantL
+      $captionWin.Top = $wantT
+    }
   }
 })
 

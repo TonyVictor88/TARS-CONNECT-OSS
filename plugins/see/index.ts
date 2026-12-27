@@ -2746,10 +2746,10 @@ export default {
               speechChunks: [],
             });
           }
-          if (activeTurnInflight && intentKind === 'supplement') {
+          if (activeTurnInflight) {
             pendingSupplements.push(text);
             if (pendingSupplements.length > 6) pendingSupplements.shift();
-            hudBus.pushTrace({ step: 1, kind: 'loop', summary: `收到补充提示（不打断）：${text.slice(0, 36)}`, ok: true });
+            hudBus.pushTrace({ step: 1, kind: 'loop', summary: `收到实时补充（不打断）：${text.slice(0, 36)}`, ok: true });
             return ctx.json(res, 200, {
               ok: true,
               queuedSupplement: true,
@@ -3082,8 +3082,8 @@ export default {
                     ? { x: lastPointerAct.localX, y: lastPointerAct.localY }
                     : null;
                   obs = await observeDesktop({
-                    maxWidth: effScope === 'screen' ? 1600 : 1280,
-                    quality: effScope === 'screen' ? 82 : 74,
+                    maxWidth: 1600,
+                    quality: 88,
                     scope: effScope,
                     windowHint: monitorIntent.windowHint,
                     screenIndex: screenIdx,
