@@ -36949,7 +36949,24 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           }
           if (!target || target.error) return { handled: true, reply: target?.error || `模型目录里找不到 ${wanted}` };
           const result = await applyGlobalModel(target);
-          return { handled: true, reply: result.ok ? `已全局切到：${result.model}` : `切换失败：${result.reason}` };
+          if (!result.ok) return { handled: true, reply: `切换失败：${result.reason}` };
+          const groupIds = Object.keys(socialV2.roleGroups?.groups ?? {});
+          let clearedGroups = 0;
+          let totalSynced = 0;
+          for (const gid of groupIds) {
+            const hasOverride = Boolean(socialV2.roleGroups?.groups?.[gid]?.model);
+            await postRoleGroupModelToDshV2(gid, null).catch(() => {});
+            const res = roleGroupHelper('setRoleGroupModel')(socialV2.roleGroups, gid, null, { by: 'owner' });
+            if (res.state) socialV2.roleGroups = res.state;
+            if (hasOverride) clearedGroups += 1;
+            const sync = await syncRoleGroupModelsV2(gid).catch(() => null);
+            totalSynced += sync?.synced?.length ?? 0;
+          }
+          if (groupIds.length) saveSocialV2State();
+          const extra = clearedGroups > 0
+            ? `（已清除 ${clearedGroups} 个角色分组覆盖，同步 ${totalSynced} 个子代理）`
+            : '';
+          return { handled: true, reply: `已全局切到：${result.model}${extra}` };
         }
         let groupId = currentGroup?.id ?? '';
         let modelName = arg;
