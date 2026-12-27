@@ -445,7 +445,11 @@ const ALLOWED_KEYS = new Set([
   'space', 'enter', 'esc', 'tab', 'backspace', 'delete',
   'left', 'up', 'right', 'down',
   'pageup', 'pagedown', 'home', 'end',
-  'm', 'f', 'k', 'j', 'l',
+  'shift', 'ctrl', 'alt',
+  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+  'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
+  'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+  'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9', 'f10', 'f11', 'f12',
 ]);
 
 export async function performDesktopKey(
@@ -475,8 +479,8 @@ export async function performDesktopKey(
 }
 
 const ALLOWED_HOTKEYS = new Set([
-  'ctrl+l', 'ctrl+t', 'ctrl+w', 'ctrl+f', 'ctrl+a', 'ctrl+c', 'ctrl+v', 'ctrl+z',
-  'ctrl+tab', 'ctrl+shift+tab', 'alt+left', 'alt+right', 'alt+tab', 'win+d',
+  'ctrl+l', 'ctrl+t', 'ctrl+w', 'ctrl+f', 'ctrl+a', 'ctrl+c', 'ctrl+v', 'ctrl+x', 'ctrl+z', 'ctrl+y', 'ctrl+s', 'ctrl+r',
+  'ctrl+shift+t', 'ctrl+tab', 'ctrl+shift+tab', 'alt+left', 'alt+right', 'alt+tab', 'win+d',
 ]);
 
 export async function performDesktopHotkey(

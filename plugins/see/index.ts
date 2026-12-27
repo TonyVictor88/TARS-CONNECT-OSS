@@ -45,7 +45,11 @@ import {
 import {
   buildHudBrainPlan,
   classifyUserInterruptIntent,
+  createHudTaskMemory,
+  formatTaskMemoryForPrompt,
+  recordTaskMemoryStep,
   shouldAutoEscalateToSystem2,
+  updateTaskMemoryFromUser,
 } from '../../server/core/hud-brain-router.ts';
 import {
   buildDesktopToolDeclaration,
@@ -2697,6 +2701,7 @@ export default {
 
     let activeTurnInflight = false;
     const pendingSupplements: string[] = [];
+    const hudTaskMemory = createHudTaskMemory();
 
     ctx.addRoute('POST', '/api/see/hud/utterance', async (req, res) => {
       await handleWrite(req, res, {
@@ -2737,6 +2742,7 @@ export default {
           // Smart Barge-In: when a turn is already active (or AI is speaking), distinguish
           // explicit STOP commands from supplemental guidance/encouragement.
           const intentKind = classifyUserInterruptIntent(text);
+          updateTaskMemoryFromUser(hudTaskMemory, text, intentKind);
           if (intentKind === 'stop') {
             hudBus.interrupt('user_stop_intent');
             pendingSupplements.length = 0;
@@ -2789,7 +2795,9 @@ export default {
             hudBus.setStatus('thinking', '实时流思考中…');
             livePendingSpeech = '';
             liveSpokenAny = false;
-            const sent = liveSession.sendUserText(text, true);
+            const liveTaskHint = formatTaskMemoryForPrompt(hudTaskMemory);
+            const livePromptText = liveTaskHint ? `${liveTaskHint}\n当前用户说：${text}` : text;
+            const sent = liveSession.sendUserText(livePromptText, true);
             if (sent) {
               return ctx.json(res, 200, {
                 ok: true,
@@ -2983,8 +2991,9 @@ export default {
               ? `上一轮动作：${lastAct.kind}「${lastAct.label}」坐标=(${lastAct.localX.toFixed(2)},${lastAct.localY.toFixed(2)}) ok=${lastAct.ok} changed=${String(lastAct.changed ?? 'unknown')}。若用户说“继续/偏了/不对/重试”，请结合红叉「上次」与当前画面直接纠正执行，不要反问“你想操作什么”。`
               : '若用户说“继续/再点/再来”，请直接延续上方对话任务立即执行，不要反问。';
             const modeLabel = cfg.mode === 'control'
-              ? '鼠标操控（可看目标屏、点击/双击/右键/快捷键/滚动/输入）'
+              ? '键鼠操控（可看目标屏、鼠标点击/双击/右键/直线或圆弧拖动/滚动、全键盘按键/组合键/文本输入）'
               : '伴随只读（可看目标屏并画 box/circle/arrow 指引，不可点击；若要求代点请先圈出并简短提醒切到「鼠标操控」）';
+            const taskMemoryBlock = formatTaskMemoryForPrompt(hudTaskMemory);
             const parts = [
               activePersona.personaText
                 ? `【你的身份与人设（全端唯一真源，必须完全代入本人语气与性格）】\n${activePersona.personaText}\n（当前你在桌面悬浮陪伴模式下，请始终用你自己的口吻、关系感和情绪自然回应，绝不要像冷冰冰的客服或无感情的自动化工具。）`
@@ -2993,6 +3002,7 @@ export default {
                 ? `【近期共同记忆】\n${activePersona.recentMemories}`
                 : '',
               `【当前桌面状态（第 ${stepNum} 步）】当前模式：${modeLabel}。`,
+              taskMemoryBlock,
               '你可以看到用户的全部多屏桌面（不只是 TARS-CONNECT 控制台），绝不要说“只能在当前界面/控制台操作”。',
               '回复风格：用你自己的口吻说 1–2 句自然口语（简短不啰嗦，尽量不超过 28 字），不要用 Markdown/星号，不要在中英文或数字间加多余空格（写“B站视频”）。',
               obs?.imageBase64
@@ -3000,7 +3010,7 @@ export default {
                 : '',
               cfg.mode === 'control'
                 ? '动作标签（放句尾，必须精准）：\n' +
-                  '1) 媒体播/停/静音/快进/翻页优先快捷键：[[ACTION:{"kind":"key","key":"space","label":"播放/暂停"}]]（支持 space/enter/esc/tab/backspace/left/right/up/down/pageup/pagedown/m/f/k/j/l）或组合键 {"kind":"hotkey","combo":"ctrl+l","label":"地址栏"}。\n' +
+                  '1) 全键盘操控：单键 [[ACTION:{"kind":"key","key":"space","label":"播放/暂停"}]]（支持 a-z / 0-9 / f1-f12 / shift / ctrl / alt / space / enter / esc / tab / backspace / delete / left / right / up / down / pageup / pagedown / home / end），组合键 {"kind":"hotkey","combo":"ctrl+l","label":"地址栏"}（支持 ctrl+l/t/w/f/a/c/v/x/z/y/s/r/tab、alt+left/right/tab 等），输入文字 {"kind":"type","text":"关键词","submit":true,"label":"输入"}。\n' +
                   '2) 若目标在下方编号列表里，必须优先用编号点击（最精准）：[[ACTION:{"kind":"mark","id":12,"label":"目标名"}]]。\n' +
                   '3) 无编号区域（如桌面图标/视频画面/游戏按钮）用标尺比例点击：打开桌面图标或文件必须用双击 [[ACTION:{"kind":"dclick","x":0.42,"y":0.68,"label":"图标名"}]]，普通按钮用 click；若下方无编号列表严禁编造 mark #N。\n' +
                   '4) 直线拖动用 {"kind":"drag","x":0.3,"y":0.5,"toX":0.7,"toY":0.5,"label":"拖动"}；旋转机关/轮盘（如纪念碑谷转轮）必须用圆弧拖动：[[ACTION:{"kind":"arc","cx":0.42,"cy":0.55,"radius":0.08,"startDeg":0,"sweepDeg":90,"label":"顺时针转90度"}]]（sweepDeg 正数顺时针、负数逆时针）。\n' +
@@ -3017,7 +3027,7 @@ export default {
             return parts.join('\n');
           };
 
-          const maxSteps = cfg.mode === 'control' && wantsVisualOrAct ? 2 : 1;
+          const maxSteps = cfg.mode === 'control' && wantsVisualOrAct ? 4 : 1;
           let stepFeedback: string | null = null;
           let lastObs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
           let loopMessages: Array<{ role: string; content: unknown }> = [];
@@ -3531,6 +3541,12 @@ export default {
 
             if (executedAction) {
               executedActionsLog.push(executedAction);
+              recordTaskMemoryStep(hudTaskMemory, {
+                summary: stepSummary || String(executedAction.kind || 'action'),
+                ok: stepOk,
+                changed: stepChanged,
+                windowTitle: obs?.window?.title,
+              });
               if (!replyText) {
                 replyText = spokenSummary || '好，我弄好了';
               }

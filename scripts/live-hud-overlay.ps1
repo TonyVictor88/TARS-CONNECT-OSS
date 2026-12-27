@@ -1164,7 +1164,7 @@ $uiTimer.Add_Tick({
         $script:vcLastSeq = [int]$state.CursorSeq
         $script:vcTargetX = $rx; $script:vcTargetY = $ry
         $script:vcIsControl = -not $isDrawOnly
-        $script:vcActiveUntil = $nowUtc.AddSeconds(8.0)
+        $script:vcActiveUntil = $nowUtc.AddSeconds(60.0)
         $script:vcOpacity = 1.0
         if ($ret.kind -in @('click', 'double_click', 'arc_drag', 'circle', 'box', 'highlight')) { $script:vcRippleStart = $nowUtc }
         $cursorLabel.Text = if ($ret.label) { [string]$ret.label } else { '' }
@@ -1177,7 +1177,10 @@ $uiTimer.Add_Tick({
     $state.PendingReticle = $null
   }
 
-  # Simple static AI virtual cursor (zero shimmer/ripple animation; hides cleanly after 6s idle)
+  # Persistent AI virtual cursor (stays visible for 60s after last action, and never hides while agent is busy)
+  if ($agentBusy -and $script:vcActiveUntil -gt [DateTime]::MinValue) {
+    $script:vcActiveUntil = $nowUtc.AddSeconds(60.0)
+  }
   $vcActive = [bool]$state.VirtualCursorEnabled -and ($nowUtc -lt $vcActiveUntil)
   if ($vcActive) {
     $script:vcCurX = $vcTargetX; $script:vcCurY = $vcTargetY

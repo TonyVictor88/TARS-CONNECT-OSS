@@ -141,3 +141,122 @@ export function classifyUserInterruptIntent(text: string): UserInterruptIntent {
   }
   return 'command';
 }
+
+export interface HudTaskStep {
+  readonly ts: number;
+  readonly summary: string;
+  readonly ok: boolean;
+  readonly changed?: boolean;
+}
+
+export interface HudTaskMemory {
+  goal: string;
+  windowTitle: string;
+  startedAt: number;
+  updatedAt: number;
+  paused: boolean;
+  userHints: string[];
+  milestones: HudTaskStep[];
+}
+
+export function createHudTaskMemory(): HudTaskMemory {
+  return {
+    goal: '',
+    windowTitle: '',
+    startedAt: 0,
+    updatedAt: 0,
+    paused: false,
+    userHints: [],
+    milestones: [],
+  };
+}
+
+/**
+ * Maintains long-horizon task state across many turns so the agent never loses track
+ * of the overarching mission, target app, user hints, or recent executed steps.
+ */
+export function updateTaskMemoryFromUser(
+  mem: HudTaskMemory,
+  text: string,
+  intentKind: UserInterruptIntent,
+  windowTitle?: string,
+  nowMs = Date.now(),
+): HudTaskMemory {
+  const s = String(text || '').trim();
+  if (!s) return mem;
+  if (windowTitle && windowTitle.trim()) {
+    mem.windowTitle = windowTitle.trim().slice(0, 64);
+  }
+  if (intentKind === 'stop') {
+    mem.paused = true;
+    mem.updatedAt = nowMs;
+    return mem;
+  }
+  mem.paused = false;
+  const stale = mem.updatedAt > 0 && nowMs - mem.updatedAt > 15 * 60 * 1000;
+  const explicitNewGoal = /^(帮我|给我|现在|接下来|换一个|换个|打开|启动|去玩|开始玩|去搜|搜索|查一下)/.test(s);
+  const isContinuation = intentKind === 'supplement' || /^(继续|再|然后|接着|偏了|歪了|错了|不对|重试|重来|点那|点这|转|按|按住)/.test(s);
+
+  if (!mem.goal || stale || (explicitNewGoal && !isContinuation)) {
+    if (stale) {
+      mem.userHints = [];
+      mem.milestones = [];
+    }
+    mem.goal = s.slice(0, 120);
+    mem.startedAt = mem.startedAt || nowMs;
+  } else {
+    const cleanHint = s.slice(0, 80);
+    if (mem.userHints[mem.userHints.length - 1] !== cleanHint) {
+      mem.userHints.push(cleanHint);
+      if (mem.userHints.length > 8) mem.userHints.shift();
+    }
+  }
+  mem.updatedAt = nowMs;
+  return mem;
+}
+
+export function recordTaskMemoryStep(
+  mem: HudTaskMemory,
+  step: { summary: string; ok: boolean; changed?: boolean; windowTitle?: string; ts?: number },
+): HudTaskMemory {
+  const summary = String(step.summary || '').trim().slice(0, 96);
+  if (!summary) return mem;
+  const ts = Number(step.ts) || Date.now();
+  if (step.windowTitle && step.windowTitle.trim()) {
+    mem.windowTitle = step.windowTitle.trim().slice(0, 64);
+  }
+  mem.milestones.push({
+    ts,
+    summary,
+    ok: Boolean(step.ok),
+    ...(typeof step.changed === 'boolean' ? { changed: step.changed } : {}),
+  });
+  if (mem.milestones.length > 18) mem.milestones.shift();
+  mem.updatedAt = ts;
+  return mem;
+}
+
+export function formatTaskMemoryForPrompt(mem: HudTaskMemory, nowMs = Date.now()): string {
+  if (!mem.goal && mem.milestones.length === 0 && mem.userHints.length === 0) return '';
+  if (mem.updatedAt > 0 && nowMs - mem.updatedAt > 20 * 60 * 1000) return '';
+  const lines: string[] = ['【长程任务记忆（严禁遗忘当前目标与已做步骤）】'];
+  if (mem.goal) {
+    lines.push(`- 当前总目标：${mem.goal}${mem.paused ? '（用户曾要求暂停，等指令继续）' : ''}`);
+  }
+  if (mem.windowTitle) {
+    lines.push(`- 当前操作应用/窗口：${mem.windowTitle}`);
+  }
+  if (mem.userHints.length > 0) {
+    lines.push(`- 用户中途补充与约束：${mem.userHints.map((h, i) => `${i + 1})${h}`).join('；')}`);
+  }
+  if (mem.milestones.length > 0) {
+    const recent = mem.milestones.slice(-12);
+    const trail = recent.map((m, idx) => {
+      const st = !m.ok ? '失败' : m.changed === true ? '画面已变' : m.changed === false ? '画面未动' : '已发';
+      return `${idx + 1}.${m.summary}[${st}]`;
+    }).join(' → ');
+    lines.push(`- 最近操作轨迹（共 ${mem.milestones.length} 步，展示近 ${recent.length} 步）：${trail}`);
+    lines.push('- 推进原则：严格延续当前总目标，不要重复已经「画面未动/失败」的相同坐标或相同操作，按当前新画面推进下一阶段。');
+  }
+  return lines.join('\n');
+}

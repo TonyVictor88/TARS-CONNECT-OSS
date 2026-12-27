@@ -22,7 +22,11 @@ import {
 import {
   buildHudBrainPlan,
   classifyUserInterruptIntent,
+  createHudTaskMemory,
+  formatTaskMemoryForPrompt,
+  recordTaskMemoryStep,
   shouldAutoEscalateToSystem2,
+  updateTaskMemoryFromUser,
 } from './core/hud-brain-router.ts';
 import { mergeExternalMarks, parseUiTarsPoint } from './core/cua-backend.ts';
 import { mapLocalToVirtualScreen } from './data/local/desktop-act-ops.ts';
@@ -281,6 +285,16 @@ test('System 1/2 fusion: DELEGATE tag parsing, auto-escalation, and desktop scre
   assert.equal(classifyUserInterruptIntent('你转90度应该就行了'), 'supplement');
   assert.equal(classifyUserInterruptIntent('对对对，就是第二排第三个'), 'supplement');
   assert.equal(classifyUserInterruptIntent('帮我打开浏览器看下B站'), 'command');
+
+  const mem = createHudTaskMemory();
+  updateTaskMemoryFromUser(mem, '帮我玩纪念碑谷第一关', 'command', 'Monument Valley');
+  updateTaskMemoryFromUser(mem, '你转90度应该就行了', 'supplement');
+  recordTaskMemoryStep(mem, { summary: '圆弧旋转 90°', ok: true, changed: true, windowTitle: 'Monument Valley' });
+  const promptBlock = formatTaskMemoryForPrompt(mem);
+  assert.ok(promptBlock.includes('当前总目标：帮我玩纪念碑谷第一关'));
+  assert.ok(promptBlock.includes('Monument Valley'));
+  assert.ok(promptBlock.includes('你转90度应该就行了'));
+  assert.ok(promptBlock.includes('圆弧旋转 90°[画面已变]'));
 });
 
 test('Gemini Live v1beta session streams 1fps video frames, immediate text turns, transcripts, and tool calls', async () => {
