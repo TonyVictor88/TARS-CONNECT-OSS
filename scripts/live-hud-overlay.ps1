@@ -54,6 +54,7 @@ public static class TarsHudWin32 {
     public const int GWL_EXSTYLE = -20;
     public const int WS_EX_TRANSPARENT = 0x00000020;
     public const int WS_EX_TOOLWINDOW = 0x00000080;
+    public const int WS_EX_NOACTIVATE = 0x08000000;
     public const int WS_EX_LAYERED = 0x00080000;
     public const int WM_HOTKEY = 0x0312;
     public const uint MOD_ALT = 0x0001;
@@ -87,7 +88,15 @@ public static class TarsHudWin32 {
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
     public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    public const uint SWP_NOSIZE = 0x0001;
+    public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_SHOWWINDOW = 0x0040;
+
+    public static void PinTopMost(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return;
+        SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
 
     public static void SpanVirtualScreen(IntPtr hWnd, int x, int y, int w, int h) {
         if (hWnd == IntPtr.Zero) return;
@@ -97,7 +106,7 @@ public static class TarsHudWin32 {
     public static void SetClickThrough(IntPtr hWnd, bool enabled) {
         if (hWnd == IntPtr.Zero) return;
         int ex = GetWindowLong(hWnd, GWL_EXSTYLE);
-        ex |= WS_EX_LAYERED | WS_EX_TOOLWINDOW;
+        ex |= WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         if (enabled) ex |= WS_EX_TRANSPARENT;
         else ex &= ~WS_EX_TRANSPARENT;
         SetWindowLong(hWnd, GWL_EXSTYLE, ex);
@@ -441,6 +450,8 @@ $vcLastSeq = 0
 $vcIsControl = $false
 $retHwndRef = [IntPtr]::Zero
 $orbHwndRef = [IntPtr]::Zero
+$capHwndRef = [IntPtr]::Zero
+$lastTopMostPinUtc = [DateTime]::MinValue
 $escWasDown = $false
 $lastEscTapUtc = [DateTime]::MinValue
 $lastMousePt = $null
@@ -990,20 +1001,20 @@ $uiTimer.Add_Tick({
     $state.StatusFlash = ''
   }
 
-  # Render Detached Subtitle Bubble (only last 3 lines for clean Skydive feel)
+  # Render Detached Subtitle Bubble (last 4 lines so user ASR + Vivian reply stay visible together)
   if ($state.Dirty) {
     $state.Dirty = $false
     $subBox.Children.Clear()
     $count = $state.Subtitles.Count
     if ($count -gt 0) {
-      $start = [Math]::Max(0, $count - 3)
+      $start = [Math]::Max(0, $count - 4)
       for ($i = $start; $i -lt $count; $i++) {
         $it = $state.Subtitles[$i]
         $tb = New-Object System.Windows.Controls.TextBlock
         $tb.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $tb.FontFamily = New-Object System.Windows.Media.FontFamily('Microsoft YaHei UI')
         $tb.FontSize = if ($i -eq ($count - 1)) { 13 } else { 11 }
-        $tb.Opacity = if ($i -eq ($count - 1)) { 1.0 } else { 0.72 }
+        $tb.Opacity = if ($i -eq ($count - 1)) { 1.0 } else { 0.80 }
         $tb.Margin = New-Object System.Windows.Thickness(0, 1, 0, 1)
         if ($state.ShowSpeakerLabel) {
           $rWho = New-Object System.Windows.Documents.Run("[$($it.speaker)] ")
@@ -1017,6 +1028,7 @@ $uiTimer.Add_Tick({
         [void]$subBox.Children.Add($tb)
       }
       $captionWin.UpdateLayout()
+      if ($script:capHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:capHwndRef) }
     }
   }
 
@@ -1047,13 +1059,24 @@ $uiTimer.Add_Tick({
     }
   }
   $idleSec = ($nowUtc - $state.LastSubUtc).TotalSeconds
-  $showCap = ($agentBusy -or $isSpeakingNow -or ($state.StatusFlash -and $nowUtc -lt $state.StatusFlashUntil) -or ($state.Subtitles.Count -gt 0 -and $idleSec -lt 18.0))
+  $showCap = ($agentBusy -or $isSpeakingNow -or ($state.StatusFlash -and $nowUtc -lt $state.StatusFlashUntil) -or ($state.Subtitles.Count -gt 0 -and $idleSec -lt 25.0))
   $script:capCurOpacity = if ($showCap) { 1.0 } else { 0.0 }
   $captionWin.Opacity = $script:capCurOpacity
   $wantCapVis = if ($showCap) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
   if ($captionWin.Visibility -ne $wantCapVis) {
     $captionWin.Visibility = $wantCapVis
-    if ($showCap) { $captionWin.UpdateLayout() }
+    if ($showCap) {
+      $captionWin.UpdateLayout()
+      if ($script:capHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:capHwndRef) }
+    }
+  }
+
+  # Re-assert HWND_TOPMOST every 400ms so Orb, Captions, and Virtual Cursor stay strictly above borderless fullscreen games
+  if (($nowUtc - $script:lastTopMostPinUtc).TotalMilliseconds -ge 400) {
+    $script:lastTopMostPinUtc = $nowUtc
+    if ($script:orbHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:orbHwndRef) }
+    if ($showCap -and $script:capHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:capHwndRef) }
+    if ($retWin.Visibility -eq [System.Windows.Visibility]::Visible -and $script:retHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:retHwndRef) }
   }
 
   # Render Reticle / Annotations on full 3-monitor overlay
@@ -1241,6 +1264,11 @@ $retWin.Show()
 $retWin.Visibility = [System.Windows.Visibility]::Collapsed
 $inputWin.Show()
 $inputWin.Visibility = [System.Windows.Visibility]::Collapsed
+$captionWin.Add_SourceInitialized({
+  $script:capHwndRef = (New-Object System.Windows.Interop.WindowInteropHelper($captionWin)).Handle
+  [TarsHudWin32]::SetClickThrough($script:capHwndRef, $true)
+  [TarsHudWin32]::PinTopMost($script:capHwndRef)
+})
 $captionWin.Show()
 $captionWin.Visibility = [System.Windows.Visibility]::Collapsed
 $uiTimer.Start()

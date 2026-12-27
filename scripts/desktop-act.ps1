@@ -16,7 +16,7 @@
 #   type    : Unicode text input via SendInput KEYEVENTF_UNICODE (never touches clipboard)
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('daemon', 'observe', 'capture', 'click', 'dclick', 'rclick', 'drag', 'invoke', 'key', 'hotkey', 'scroll', 'type')]
+  [ValidateSet('daemon', 'observe', 'capture', 'click', 'dclick', 'rclick', 'drag', 'arc', 'invoke', 'key', 'hotkey', 'scroll', 'type')]
   [string]$Mode,
   [double]$X = 0.5,
   [double]$Y = 0.5,
@@ -700,6 +700,49 @@ public static class TarsActWin {
     } catch { }
     $res = @{ ok = $invoked; mode = 'invoke'; name = $invName; px = $px; py = $py }
   }
+  # ==================== ARC DRAG (true circular drag for crank wheels / dials) ====================
+  elseif ($Mode -eq 'arc') {
+    # Encoded in X=cx, Y=cy, ToX=radius (fraction of min(vs.W, vs.H) or screen height), ToY=startDeg, ScrollDelta=sweepDeg
+    $cx = [Math]::Max(0.0, [Math]::Min(1.0, $X))
+    $cy = [Math]::Max(0.0, [Math]::Min(1.0, $Y))
+    $radNorm = [Math]::Max(0.015, [Math]::Min(0.45, $ToX))
+    $startDeg = $ToY
+    $sweepDeg = if ($ScrollDelta -ne 0) { [double]$ScrollDelta } else { 90.0 }
+    $cpx = $vs.Left + $cx * ($vs.Width - 1)
+    $cpy = $vs.Top + $cy * ($vs.Height - 1)
+    $refDim = if ($RectHeight -gt 100) { [double]$RectHeight } else { [double]$vs.Height }
+    $rPx = $radNorm * $refDim
+
+    $orig = New-Object TarsActWin+POINT
+    $hasOrig = [TarsActWin]::GetCursorPos([ref]$orig)
+
+    $sRad = $startDeg * [Math]::PI / 180.0
+    $sx = [int][Math]::Round($cpx + $rPx * [Math]::Cos($sRad))
+    $sy = [int][Math]::Round($cpy + $rPx * [Math]::Sin($sRad))
+    [TarsActWin]::SendMouseAbs($sx, $sy, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_MOVE, 0)
+    Start-Sleep -Milliseconds 40
+    [TarsActWin]::SendMouseAbs($sx, $sy, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_LEFTDOWN, 0)
+    Start-Sleep -Milliseconds 55
+
+    $steps = [Math]::Max(14, [Math]::Min(40, [int][Math]::Ceiling([Math]::Abs($sweepDeg) / 4.5)))
+    $ex = $sx; $ey = $sy
+    for ($si = 1; $si -le $steps; $si++) {
+      $frac = $si / [double]$steps
+      $ease = $frac * $frac * (3.0 - 2.0 * $frac)
+      $angRad = ($startDeg + $sweepDeg * $ease) * [Math]::PI / 180.0
+      $ex = [int][Math]::Round($cpx + $rPx * [Math]::Cos($angRad))
+      $ey = [int][Math]::Round($cpy + $rPx * [Math]::Sin($angRad))
+      [TarsActWin]::SendMouseAbs($ex, $ey, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_MOVE, 0)
+      Start-Sleep -Milliseconds 18
+    }
+    Start-Sleep -Milliseconds 45
+    [TarsActWin]::SendMouseAbs($ex, $ey, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_LEFTUP, 0)
+    if ($hasOrig) {
+      Start-Sleep -Milliseconds 60
+      [void][TarsActWin]::SetCursorPos($orig.X, $orig.Y)
+    }
+    $res = @{ ok = $true; mode = 'arc'; cx = $cx; cy = $cy; radius = $radNorm; startDeg = $startDeg; sweepDeg = $sweepDeg; sx = $sx; sy = $sy; ex = $ex; ey = $ey }
+  }
   # ==================== DRAG (smooth eased left-button drag, restores real cursor) ====================
   elseif ($Mode -eq 'drag') {
     $tx = [Math]::Max(0.0, [Math]::Min(1.0, $ToX))
@@ -710,10 +753,10 @@ public static class TarsActWin {
     $hasOrig = [TarsActWin]::GetCursorPos([ref]$orig)
 
     [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_MOVE, 0)
-    Start-Sleep -Milliseconds 35
+    Start-Sleep -Milliseconds 40
     [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_LEFTDOWN, 0)
-    Start-Sleep -Milliseconds 30
-    $steps = 12
+    Start-Sleep -Milliseconds 55
+    $steps = 18
     for ($si = 1; $si -le $steps; $si++) {
       $frac = $si / [double]$steps
       $ease = $frac * $frac * (3.0 - 2.0 * $frac) # smoothstep
@@ -722,7 +765,7 @@ public static class TarsActWin {
       [TarsActWin]::SendMouseAbs($gx, $gy, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_MOVE, 0)
       Start-Sleep -Milliseconds 16
     }
-    Start-Sleep -Milliseconds 25
+    Start-Sleep -Milliseconds 45
     [TarsActWin]::SendMouseAbs($tpx, $tpy, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_LEFTUP, 0)
     if ($hasOrig) {
       Start-Sleep -Milliseconds 55
@@ -739,14 +782,14 @@ public static class TarsActWin {
 
     # Hover move first (reveals auto-hidden video controls in Bilibili/YouTube/players)
     [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_MOVE, 0)
-    Start-Sleep -Milliseconds 40
+    Start-Sleep -Milliseconds 45
     [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, $downFlag, 0)
-    Start-Sleep -Milliseconds 32
+    Start-Sleep -Milliseconds 48
     [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, $upFlag, 0)
     if ($Mode -eq 'dclick') {
-      Start-Sleep -Milliseconds 50
+      Start-Sleep -Milliseconds 55
       [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, $downFlag, 0)
-      Start-Sleep -Milliseconds 32
+      Start-Sleep -Milliseconds 48
       [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, $upFlag, 0)
     }
     if ($hasOrig) {

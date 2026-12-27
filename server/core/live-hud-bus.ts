@@ -101,6 +101,11 @@ export interface ReticleAction {
   readonly y: number;
   readonly toX?: number;
   readonly toY?: number;
+  readonly cx?: number;
+  readonly cy?: number;
+  readonly radius?: number;
+  readonly startDeg?: number;
+  readonly sweepDeg?: number;
   readonly w?: number;
   readonly h?: number;
   readonly ttlMs?: number;
@@ -762,6 +767,11 @@ export interface ParsedHudAction {
   readonly dy?: number;
   readonly toX?: number;
   readonly toY?: number;
+  readonly cx?: number;
+  readonly cy?: number;
+  readonly radius?: number;
+  readonly startDeg?: number;
+  readonly sweepDeg?: number;
   readonly w?: number;
   readonly h?: number;
   readonly key?: string;
@@ -830,6 +840,11 @@ export function parseHudReplyAndActions(rawText: string): {
           ...(obj.dy !== undefined ? { dy: Number(obj.dy) } : {}),
           ...(obj.toX !== undefined ? { toX: Number(obj.toX) } : {}),
           ...(obj.toY !== undefined ? { toY: Number(obj.toY) } : {}),
+          ...(obj.cx !== undefined ? { cx: Number(obj.cx) } : {}),
+          ...(obj.cy !== undefined ? { cy: Number(obj.cy) } : {}),
+          ...(obj.radius !== undefined ? { radius: Number(obj.radius) } : {}),
+          ...(obj.startDeg !== undefined ? { startDeg: Number(obj.startDeg) } : {}),
+          ...(obj.sweepDeg !== undefined ? { sweepDeg: Number(obj.sweepDeg) } : {}),
           ...(obj.w !== undefined ? { w: Number(obj.w) } : {}),
           ...(obj.h !== undefined ? { h: Number(obj.h) } : {}),
           ...(typeof obj.key === 'string' ? { key: obj.key.trim().toLowerCase() } : {}),

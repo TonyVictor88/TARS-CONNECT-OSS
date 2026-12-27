@@ -68,6 +68,7 @@ import {
   captureScreenJpeg,
   mapLocalToVirtualScreen,
   observeDesktop,
+  performDesktopArcDrag,
   performDesktopClick,
   performDesktopDrag,
   performDesktopHotkey,
@@ -2461,6 +2462,15 @@ export default {
                     r = await performDesktopType(a.text, { submit: a.submit === true, verify: true });
                   } else if (kind === 'drag' && Number.isFinite(Number(a.x)) && Number.isFinite(Number(a.y)) && Number.isFinite(Number(a.toX)) && Number.isFinite(Number(a.toY))) {
                     r = await performDesktopDrag(Number(a.x), Number(a.y), Number(a.toX), Number(a.toY), { verify: true });
+                  } else if (kind === 'arc' && Number.isFinite(Number(a.cx)) && Number.isFinite(Number(a.cy))) {
+                    r = await performDesktopArcDrag(
+                      Number(a.cx),
+                      Number(a.cy),
+                      Number.isFinite(Number(a.radius)) ? Number(a.radius) : 0.08,
+                      Number.isFinite(Number(a.startDeg)) ? Number(a.startDeg) : 0,
+                      Number.isFinite(Number(a.sweepDeg)) ? Number(a.sweepDeg) : 90,
+                      { verify: true },
+                    );
                   }
                   hudBus.pushTrace({ step: 1, kind: 'action', summary: `Live ${kind}「${label}」 · ${r.ok ? '已执行' : (r.error || '失败')}`, ok: Boolean(r.ok) });
                   session.sendFunctionResult(call.callId, call.name, r, !r.ok);
@@ -2957,7 +2967,7 @@ export default {
                   '1) 媒体播/停/静音/快进/翻页优先快捷键：[[ACTION:{"kind":"key","key":"space","label":"播放/暂停"}]]（支持 space/enter/esc/tab/backspace/left/right/up/down/pageup/pagedown/m/f/k/j/l）或组合键 {"kind":"hotkey","combo":"ctrl+l","label":"地址栏"}。\n' +
                   '2) 若目标在下方编号列表里，必须优先用编号点击（最精准）：[[ACTION:{"kind":"mark","id":12,"label":"目标名"}]]。\n' +
                   '3) 无编号区域（如桌面图标/视频画面/游戏按钮）用标尺比例点击：打开桌面图标或文件必须用双击 [[ACTION:{"kind":"dclick","x":0.42,"y":0.68,"label":"图标名"}]]，普通按钮用 click；若下方无编号列表严禁编造 mark #N。\n' +
-                  '4) 拖动旋转机关/滑块/进度条/窗口用：[[ACTION:{"kind":"drag","x":0.3,"y":0.5,"toX":0.7,"toY":0.5,"label":"拖动"}]]。\n' +
+                  '4) 直线拖动用 {"kind":"drag","x":0.3,"y":0.5,"toX":0.7,"toY":0.5,"label":"拖动"}；旋转机关/轮盘（如纪念碑谷转轮）必须用圆弧拖动：[[ACTION:{"kind":"arc","cx":0.42,"cy":0.55,"radius":0.08,"startDeg":0,"sweepDeg":90,"label":"顺时针转90度"}]]（sweepDeg 正数顺时针、负数逆时针）。\n' +
                   '5) 微调上次点击用 {"kind":"nudge","dx":0.04,"dy":0,"label":"向右微调"}；滚动 {"kind":"scroll","delta":-480,"label":"向下滚动"}；输入 {"kind":"type","text":"关键词","submit":true,"label":"输入"}。\n' +
                   '6) 语音识别若有同音错字（如把屏幕上的“纪念碑谷”听成“纪念碑组”），直接结合画面纠错执行；若用户要求发 QQ 消息、查深度记忆/知识库/余额、改代码或调用主脑工具，先简短口语回应再附 [[DELEGATE:{"task":"具体任务"}]] 转交主脑。\n' +
                   '7) 若仍需下一步操作，在 JSON 中加 "continue":true。'
@@ -2970,7 +2980,7 @@ export default {
             return parts.join('\n');
           };
 
-          const maxSteps = cfg.mode === 'control' && wantsVisualOrAct ? 4 : 1;
+          const maxSteps = cfg.mode === 'control' && wantsVisualOrAct ? 2 : 1;
           let stepFeedback: string | null = null;
           let lastObs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
           let loopMessages: Array<{ role: string; content: unknown }> = [];
@@ -3158,7 +3168,21 @@ export default {
               ...(combinedThink ? { think: combinedThink } : {}),
               ok: true,
             });
-            if (parsed.cleanText) replyText = parsed.cleanText;
+            if (parsed.cleanText) {
+              replyText = parsed.cleanText;
+              // Speak & show step-1 reply immediately in control mode so user hears voice in ~3s instead of waiting 20s
+              if (step === 1 && cfg.mode === 'control' && !streamedSpeechUsed && !parsed.delegate) {
+                if (cfg.autoSpeakReplies !== false) {
+                  const q = hudBus.enqueueAssistantSpeech(parsed.cleanText, { speaker: asstSpeaker });
+                  streamedSpeechUsed = true;
+                  streamedSubtitle = q.subtitle;
+                  if (Array.isArray(q.chunks)) streamedSpeechChunks.push(...q.chunks);
+                } else {
+                  streamedSubtitle = hudBus.pushSubtitle({ role: 'assistant', speaker: asstSpeaker, text: parsed.cleanText });
+                  streamedSpeechUsed = true;
+                }
+              }
+            }
             loopMessages.push({ role: 'assistant', content: brainRes.raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim() });
             if (parsed.delegate) {
               delegateRequest = parsed.delegate;
@@ -3211,7 +3235,7 @@ export default {
               isDesktopGateAllowed();
             const isInputAction =
               act.kind === 'key' || act.kind === 'hotkey' || act.kind === 'type' ||
-              act.kind === 'scroll' || act.kind === 'drag' || act.kind === 'click' ||
+              act.kind === 'scroll' || act.kind === 'drag' || act.kind === 'arc' || act.kind === 'click' ||
               act.kind === 'dclick' || act.kind === 'rclick' || act.kind === 'mark' || act.kind === 'nudge';
             if (isInputAction && !canControlNow()) {
               console.log(`[see:action] step=${step} blocked_not_control_or_gate mode=${liveMode} kind=${act.kind}`);
@@ -3290,6 +3314,25 @@ export default {
               executedAction = { kind: 'scroll', delta, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
               recordAction({ kind: 'scroll', label, localX: 0.5, localY: 0.5, vsX: centerMapped.vsX, vsY: centerMapped.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
               console.log(`[see:action] step=${step} scroll=${delta} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
+            } else if (act.kind === 'arc' && canControlNow() && Number.isFinite(act.cx) && Number.isFinite(act.cy)) {
+              const centerM = mapLocalToVirtualScreen(Number(act.cx), Number(act.cy), capRect, capVs);
+              const rad = Number.isFinite(act.radius) ? Number(act.radius) : 0.08;
+              const startD = Number.isFinite(act.startDeg) ? Number(act.startDeg) : 0;
+              const sweepD = Number.isFinite(act.sweepDeg) ? Number(act.sweepDeg) : 90;
+              hudBus.setStatus('acting', label || `旋转 ${sweepD}°`);
+              hudBus.setReticle({ kind: 'circle', x: centerM.vsX, y: centerM.vsY, label: label || `旋转 ${sweepD}°` });
+              await new Promise((r) => setTimeout(r, 60));
+              if (!canControlNow()) break;
+              const dr = await performDesktopArcDrag(centerM.vsX, centerM.vsY, rad, startD, sweepD, { verify: true, screenRect: capRect });
+              stepOk = Boolean(dr.ok);
+              stepError = String(dr.error || '');
+              stepChanged = dr.changed;
+              stepDiff = Number(dr.diffRatio ?? 0);
+              stepSummary = `圆弧旋转 (${Number(act.cx).toFixed(2)},${Number(act.cy).toFixed(2)}) r=${rad.toFixed(2)} ${sweepD}°`;
+              spokenSummary = '好，帮你转过去了';
+              executedAction = { kind: 'arc', cx: centerM.vsX, cy: centerM.vsY, radius: rad, startDeg: startD, sweepDeg: sweepD, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
+              recordAction({ kind: 'arc', label, localX: Number(act.cx), localY: Number(act.cy), vsX: centerM.vsX, vsY: centerM.vsY, ok: stepOk, changed: dr.changed, ts: Date.now() });
+              console.log(`[see:action] step=${step} arc sweep=${sweepD} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
             } else if (act.kind === 'drag' && canControlNow() && Number.isFinite(act.x) && Number.isFinite(act.y) && Number.isFinite(act.toX) && Number.isFinite(act.toY)) {
               const fromM = mapLocalToVirtualScreen(Number(act.x), Number(act.y), capRect, capVs);
               const toM = mapLocalToVirtualScreen(Number(act.toX), Number(act.toY), capRect, capVs);

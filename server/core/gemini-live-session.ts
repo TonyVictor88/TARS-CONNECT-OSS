@@ -59,12 +59,17 @@ export function buildDesktopToolDeclaration(): Record<string, unknown> {
       properties: {
         kind: {
           type: 'string',
-          enum: ['click', 'dclick', 'rclick', 'key', 'hotkey', 'scroll', 'type', 'drag'],
+          enum: ['click', 'dclick', 'rclick', 'key', 'hotkey', 'scroll', 'type', 'drag', 'arc'],
         },
         x: { type: 'number', description: 'Normalized X coordinate in [0, 1]' },
         y: { type: 'number', description: 'Normalized Y coordinate in [0, 1]' },
         toX: { type: 'number', description: 'Drag target X in [0, 1]' },
         toY: { type: 'number', description: 'Drag target Y in [0, 1]' },
+        cx: { type: 'number', description: 'Arc center X in [0, 1] for kind=arc (rotating wheels/dials)' },
+        cy: { type: 'number', description: 'Arc center Y in [0, 1] for kind=arc' },
+        radius: { type: 'number', description: 'Arc radius (fraction of screen height, e.g. 0.08)' },
+        startDeg: { type: 'number', description: 'Start angle in degrees (0=right, 90=down, 180=left, -90=up)' },
+        sweepDeg: { type: 'number', description: 'Sweep angle in degrees (+90=clockwise, -90=counter-clockwise)' },
         key: { type: 'string', description: 'Key name for kind=key (e.g. space, enter, esc)' },
         combo: { type: 'string', description: 'Hotkey combo for kind=hotkey (e.g. ctrl+l)' },
         delta: { type: 'number', description: 'Scroll delta (negative = down, positive = up)' },

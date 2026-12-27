@@ -555,3 +555,50 @@ export async function performDesktopType(
   appendVerifyArgs(args, opts);
   return runScript<DesktopActionResult>(args, 5500);
 }
+
+/**
+ * True circular/curved arc drag around center (cx, cy) with radius (fraction of screen height)
+ * sweeping from startDeg by sweepDeg degrees (positive = clockwise on screen, negative = counter-clockwise).
+ */
+export async function performDesktopArcDrag(
+  cx: number,
+  cy: number,
+  radius: number,
+  startDeg: number,
+  sweepDeg: number,
+  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null },
+): Promise<DesktopActionResult> {
+  const ncx = Math.max(0, Math.min(1, Number(cx) || 0.5));
+  const ncy = Math.max(0, Math.min(1, Number(cy) || 0.5));
+  const nrad = Math.max(0.015, Math.min(0.45, Number(radius) || 0.08));
+  const nStart = Number.isFinite(Number(startDeg)) ? Number(startDeg) : 0;
+  const nSweep = Number.isFinite(Number(sweepDeg)) && Number(sweepDeg) !== 0 ? Math.max(-360, Math.min(360, Number(sweepDeg))) : 90;
+  const sr = opts?.screenRect;
+  const fast = await callDaemon<DesktopActionResult>({
+    mode: 'arc',
+    x: ncx,
+    y: ncy,
+    toX: nrad,
+    toY: nStart,
+    scrollDelta: Math.round(nSweep),
+    focusHwnd: opts?.focusHwnd || 0,
+    verifyDiff: Boolean(opts?.verify),
+    rectLeft: sr ? Math.round(sr.left) : 0,
+    rectTop: sr ? Math.round(sr.top) : 0,
+    rectWidth: sr ? Math.round(sr.width) : 0,
+    rectHeight: sr ? Math.round(sr.height) : 0,
+  }, 7500);
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
+
+  const args = [
+    '-Mode', 'arc',
+    '-X', ncx.toFixed(5),
+    '-Y', ncy.toFixed(5),
+    '-ToX', nrad.toFixed(5),
+    '-ToY', nStart.toFixed(2),
+    '-ScrollDelta', String(Math.round(nSweep)),
+  ];
+  appendVerifyArgs(args, opts);
+  return runScript<DesktopActionResult>(args, 8000);
+}
