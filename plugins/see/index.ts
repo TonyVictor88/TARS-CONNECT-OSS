@@ -1785,10 +1785,12 @@ export default {
       const scriptPath = path.join(repoRoot, 'scripts', 'sensevoice-server.py');
       const pyCandidates = [
         process.env.TARS_ASR_PYTHON,
+        path.join(repoRoot, '.venv', 'Scripts', 'pythonw.exe'),
+        path.join(parentDir, 'voice-lab', 'tools', 'asr-venv', 'Scripts', 'pythonw.exe'),
         path.join(repoRoot, '.venv', 'Scripts', 'python.exe'),
         path.join(parentDir, 'voice-lab', 'tools', 'asr-venv', 'Scripts', 'python.exe'),
       ].filter((p): p is string => Boolean(p && existsSync(p)));
-      const pythonBin = pyCandidates[0] || 'python';
+      const pythonBin = pyCandidates[0] || 'pythonw';
       const modelCandidates = [
         process.env.TARS_ASR_MODEL_DIR,
         path.join(parentDir, 'voice-lab', 'models', 'sensevoice-int8', 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17'),
@@ -1889,13 +1891,23 @@ export default {
         '--host', host,
         '--port', port,
       ];
-      const child = spawn(rt.pythonBin, args, {
-        env: { ...process.env, PYTHONUNBUFFERED: '1' },
-        stdio: 'ignore',
-        detached: true,
-        windowsHide: true,
-      });
-      child.unref();
+      const useWindowless = process.platform === 'win32' && !/pythonw\.exe$/i.test(rt.pythonBin);
+      const child = useWindowless
+        ? spawn('powershell.exe', [
+            '-NoProfile', '-WindowStyle', 'Hidden', '-Command',
+            `Start-Process -FilePath '${rt.pythonBin.replace(/'/g, "''")}' -ArgumentList @(${args.map((a) => `'${a.replace(/'/g, "''")}'`).join(',')}) -WindowStyle Hidden`,
+          ], {
+            env: { ...process.env, PYTHONUNBUFFERED: '1' },
+            stdio: 'ignore',
+            windowsHide: true,
+          })
+        : spawn(rt.pythonBin, args, {
+            env: { ...process.env, PYTHONUNBUFFERED: '1' },
+            stdio: 'ignore',
+            detached: true,
+            windowsHide: true,
+          });
+      if (!useWindowless) child.unref();
       child.on('exit', () => {
         if (ownedAsrProc === child) ownedAsrProc = null;
       });
@@ -2391,6 +2403,7 @@ export default {
             onSentence?: (sentence: string) => void,
           ): Promise<{ raw: string; reasoning: string; model: string; ms: number; streamedSpoken: boolean } | null> => {
             const cands: Array<{ base: string; model: string; enableThinking: boolean; maxTokens: number }> = [];
+            const allowTinyFallback = cfg.mode !== 'control' && !thinkMode;
             if (withVision) {
               if (primaryModels.visionModel) {
                 cands.push({
@@ -2400,7 +2413,7 @@ export default {
                   maxTokens: thinkMode ? 1024 : 240,
                 });
               }
-              if (fallbackModels.visionModel) {
+              if (allowTinyFallback && fallbackModels.visionModel) {
                 cands.push({
                   base: fallbackBase,
                   model: fallbackModels.visionModel,
@@ -2415,7 +2428,7 @@ export default {
               if (pModel) {
                 cands.push({ base: primaryBase, model: pModel, enableThinking: thinkMode, maxTokens: thinkMode ? 1024 : 220 });
               }
-              if (fallbackModels.fastChatModel || fallbackModels.visionModel) {
+              if (allowTinyFallback && (fallbackModels.fastChatModel || fallbackModels.visionModel)) {
                 cands.push({
                   base: fallbackBase,
                   model: fallbackModels.fastChatModel || fallbackModels.visionModel || '',
