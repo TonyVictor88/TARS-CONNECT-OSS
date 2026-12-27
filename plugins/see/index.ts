@@ -2244,15 +2244,13 @@ export default {
       }
     }
 
-    function discoverOnlineMultimodalCandidates(forVision = true): Array<{ base: string; model: string; apiKey: string; label: string; isCloud: boolean }> {
+    function discoverOnlineMultimodalCandidates(_forVision = true): Array<{ base: string; model: string; apiKey: string; label: string; isCloud: boolean }> {
       const list: Array<{ base: string; model: string; apiKey: string; label: string; isCloud: boolean }> = [];
       const seen = new Set<string>();
-      const isTextOnlyModel = (m: string) => /^(deepseek-chat|deepseek-reasoner)$/i.test(m.trim());
       const pushCand = (base: string, model: string, apiKey: string, label: string, isCloud: boolean) => {
         const cleanBase = base.trim().replace(/\/+$/, '');
         const cleanModel = model.trim();
         if (!cleanBase || !cleanModel) return;
-        if (forVision && isTextOnlyModel(cleanModel)) return;
         const key = `${cleanBase}|${cleanModel}`;
         if (seen.has(key)) return;
         seen.add(key);
@@ -2267,42 +2265,30 @@ export default {
       const maruKey = envOf('MARU_CODE_API_KEY');
       const dsBase = process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/v1';
 
-      // 1. Follow global brain selection (qq-bridge/config.json dsh.provider + dsh.model) FIRST
+      // 1. Single unified global multimodal brain (qq-bridge/config.json dsh.provider + dsh.model).
+      //    Never silently switch between a vision model and a separate text-only model.
       if (globalBrain && globalBrain.provider && globalBrain.provider !== 'lmc') {
         const gp = globalBrain.provider.toLowerCase();
         const gm = globalBrain.model;
-        if (gp.includes('deepseek') && deepseekKey) {
-          if (gm) pushCand(dsBase, gm, deepseekKey, `全局 ${globalBrain.provider}/${gm}`, true);
-          if (!forVision) pushCand(dsBase, 'deepseek-chat', deepseekKey, `全局 ${globalBrain.provider}/deepseek-chat`, true);
-        } else if ((gp.includes('google') || gp.includes('gemini')) && geminiKey) {
-          pushCand('https://generativelanguage.googleapis.com/v1beta/openai', gm || 'gemini-2.5-flash', geminiKey, `全局 ${globalBrain.provider}/${gm || 'gemini-2.5-flash'}`, true);
+        if (gp.includes('deepseek') && deepseekKey && gm) {
+          pushCand(dsBase, gm, deepseekKey, `全局 ${globalBrain.provider}/${gm}`, true);
+        } else if ((gp.includes('google') || gp.includes('gemini')) && geminiKey && gm) {
+          pushCand('https://generativelanguage.googleapis.com/v1beta/openai', gm, geminiKey, `全局 ${globalBrain.provider}/${gm}`, true);
         } else if (gp.includes('maru') && maruKey && gm) {
           pushCand('https://api.muteki.site/v1', gm, maruKey, `全局 ${globalBrain.provider}/${gm}`, true);
         }
       }
 
-      // 2. TARS persisted OpenAI-compatible online brain (works in both OSS Lite and Full mode)
-      try {
-        const lite = readPersistedLiteRuntimeConfig();
-        if (lite.baseUrl && lite.model) {
-          pushCand(lite.baseUrl, lite.model, lite.apiKey || '', `online:${lite.model}`, true);
+      // 2. TARS persisted OpenAI-compatible online brain (OSS Lite / standalone mode when no DSH global brain is set)
+      if (list.length === 0) {
+        try {
+          const lite = readPersistedLiteRuntimeConfig();
+          if (lite.baseUrl && lite.model) {
+            pushCand(lite.baseUrl, lite.model, lite.apiKey || '', `online:${lite.model}`, true);
+          }
+        } catch {
+          /* ignore */
         }
-      } catch {
-        /* ignore */
-      }
-
-      // 3. Remaining DSH online multimodal fallbacks (never fall back to text-only deepseek-chat when vision is required)
-      if (deepseekKey && !forVision) {
-        pushCand(dsBase, process.env.TARS_HUD_DEEPSEEK_MODEL || 'deepseek-chat', deepseekKey, 'dsh-deepseek', true);
-      }
-      if (geminiKey) {
-        pushCand(
-          'https://generativelanguage.googleapis.com/v1beta/openai',
-          process.env.TARS_HUD_GEMINI_MODEL || 'gemini-2.5-flash',
-          geminiKey,
-          'dsh-gemini',
-          true,
-        );
       }
       return list;
     }

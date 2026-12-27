@@ -81,6 +81,58 @@ def _get_lowpass_kernel(src_sr: int, cutoff_hz: float = 7200.0) -> np.ndarray:
     return _LP_KERNEL_CACHE[src_sr]
 
 
+class _StreamingResampler:
+    """Stateful overlap-save low-pass resampler (zero chunk-boundary clicks)."""
+
+    def __init__(self, src_sr: int) -> None:
+        self.src_sr = int(src_sr)
+        self.kernel = _get_lowpass_kernel(self.src_sr) if self.src_sr > TARGET_SR else None
+        self.pad = (self.kernel.size - 1) if self.kernel is not None else 0
+        self.tail = np.zeros(self.pad, dtype=np.float32)
+        self.phase = 0
+
+    def reset(self) -> None:
+        if self.pad > 0:
+            self.tail.fill(0.0)
+        self.phase = 0
+
+    def process(self, samples: np.ndarray) -> np.ndarray:
+        if samples.size == 0:
+            return np.empty(0, dtype=np.float32)
+        x = np.ascontiguousarray(samples, dtype=np.float32)
+        if self.src_sr == TARGET_SR:
+            return x
+        if self.kernel is not None:
+            buf = np.concatenate((self.tail, x))
+            self.tail = buf[-self.pad:].copy()
+            filtered = np.convolve(buf, self.kernel, mode="valid")
+            if self.src_sr % TARGET_SR == 0:
+                step = self.src_sr // TARGET_SR
+                out = filtered[self.phase::step]
+                self.phase = (self.phase - filtered.size) % step
+                return np.ascontiguousarray(out, dtype=np.float32)
+            x = filtered
+        duration = x.size / float(self.src_sr)
+        target_len = max(1, int(round(duration * TARGET_SR)))
+        x_old = np.linspace(0.0, 1.0, num=x.size, endpoint=False)
+        x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
+        return np.ascontiguousarray(np.interp(x_new, x_old, x), dtype=np.float32)
+
+
+def _prepare_for_sensevoice(seg: np.ndarray) -> np.ndarray:
+    """Gentle peak normalization + 160ms silence padding so SenseVoice never clips edge syllables."""
+    if seg.size == 0:
+        return seg
+    x = np.ascontiguousarray(seg, dtype=np.float32)
+    x = x - float(np.mean(x))
+    peak = float(np.max(np.abs(x)))
+    if 0.008 < peak < 0.65:
+        gain = min(4.5, 0.65 / peak)
+        x = np.clip(x * gain, -0.98, 0.98)
+    pad = np.zeros(int(TARGET_SR * 0.16), dtype=np.float32)
+    return np.concatenate((pad, x, pad))
+
+
 def _resample_to_16k(samples: np.ndarray, src_sr: int) -> np.ndarray:
     if src_sr == TARGET_SR or samples.size == 0:
         return np.ascontiguousarray(samples, dtype=np.float32)
@@ -266,14 +318,14 @@ def _build_recognizer(model_dir: Path, num_threads: int, language: str = "zh") -
     )
 
 
-def _build_vad(vad_model_path: Optional[Path], threshold: float, min_silence: float = 0.65) -> Optional["sherpa_onnx.VoiceActivityDetector"]:
+def _build_vad(vad_model_path: Optional[Path], threshold: float, min_silence: float = 0.55) -> Optional["sherpa_onnx.VoiceActivityDetector"]:
     if not vad_model_path or not vad_model_path.is_file():
         return None
     cfg = sherpa_onnx.VadModelConfig()
     cfg.silero_vad.model = str(vad_model_path)
     cfg.silero_vad.threshold = max(0.15, min(0.95, float(threshold)))
     cfg.silero_vad.min_silence_duration = min_silence
-    cfg.silero_vad.min_speech_duration = 0.35
+    cfg.silero_vad.min_speech_duration = 0.20
     cfg.silero_vad.window_size = 512
     cfg.sample_rate = TARGET_SR
     cfg.num_threads = 1
@@ -331,13 +383,13 @@ class TarsNotifier:
         except Exception:
             pass
 
-    def push_utterance(self, text: str, speaker: str, forward_to_brain: bool) -> None:
+    def push_utterance(self, text: str, speaker: str, forward_to_brain: bool, from_mic: bool = False) -> None:
         tok = self._get_token("hud-utterance")
         headers = {"X-Tars-Token": tok} if tok else {}
         try:
             self.session.post(
                 f"{self.origin}/api/see/hud/utterance",
-                json={"text": text, "speaker": speaker, "forwardToBrain": forward_to_brain},
+                json={"text": text, "speaker": speaker, "forwardToBrain": forward_to_brain, "fromMic": from_mic},
                 headers=headers,
                 timeout=120 if forward_to_brain else 5,
             )
@@ -419,12 +471,13 @@ class AudioCaptureWorker:
             vad = _build_vad(
                 self.vad_model_path,
                 threshold=self.vad_threshold,
-                min_silence=0.75 if self.is_loopback else 0.65,
+                min_silence=0.70 if self.is_loopback else 0.55,
             )
             if vad is None:
                 self.last_error = "vad_model_missing"
                 return
 
+            resampler = _StreamingResampler(sr)
             stream = pa.open(
                 format=pyaudio.paFloat32,
                 channels=ch,
@@ -451,10 +504,11 @@ class AudioCaptureWorker:
                     continue
                 if ch > 1:
                     arr = arr.reshape(-1, ch).mean(axis=1)
-                mono16 = _resample_to_16k(arr, sr)
+                mono16 = resampler.process(arr)
 
                 if self.need_vad_reset:
                     self.need_vad_reset = False
+                    resampler.reset()
                     try:
                         vad.reset()
                     except Exception:
@@ -494,11 +548,12 @@ class AudioCaptureWorker:
                 while not vad.empty():
                     seg = np.asarray(vad.front.samples, dtype=np.float32)
                     vad.pop()
-                    if seg.size < int(TARGET_SR * 0.35):
+                    if seg.size < int(TARGET_SR * 0.22):
                         continue
+                    seg_ready = _prepare_for_sensevoice(seg)
                     with self.rec_lock:
                         s = self.recognizer.create_stream()
-                        s.accept_waveform(TARGET_SR, seg.tolist())
+                        s.accept_waveform(TARGET_SR, seg_ready.tolist())
                         self.recognizer.decode_stream(s)
                         raw_text = s.result.text
                     clean_text, _lang, _emo = _clean_sensevoice_text(raw_text)
@@ -512,6 +567,7 @@ class AudioCaptureWorker:
                         args=(
                             clean_text,
                             "系统原声" if self.is_loopback else "你",
+                            not self.is_loopback,
                             not self.is_loopback,
                         ),
                         daemon=True,
@@ -633,7 +689,7 @@ def create_app(
                 mic_worker.need_vad_reset = True
             elif was_speaking:
                 mic_worker.speaking_since = 0.0
-                mic_worker.echo_cooldown_until = time.time() + 1.0
+                mic_worker.echo_cooldown_until = time.time() + 0.45
                 mic_worker.need_vad_reset = True
             else:
                 mic_worker.speaking_since = 0.0
