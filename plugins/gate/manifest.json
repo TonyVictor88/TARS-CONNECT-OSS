@@ -107,6 +107,16 @@
       "method": "POST",
       "path": "/api/gate/commitments",
       "readOnly": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/gate/game-mode",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/gate/game-mode",
+      "readOnly": false
     }
   ],
   "actions": [
@@ -279,6 +289,17 @@
       "path": "/api/gate/commitments",
       "method": "POST",
       "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "game-mode",
+      "family": "safety-supervisor",
+      "label": "游戏模式开关",
+      "path": "/api/gate/game-mode",
+      "method": "POST",
+      "style": "warn",
       "enableWhen": "always",
       "multi": "single",
       "body": {}

@@ -2,12 +2,19 @@
 // GET /api/gate 本机直读 config.json actionGate + 桥在线读回；POST /api/gate 仍由核心路由 server/routes/gate.ts 接管。
 // 同步自注册 /api/safety-supervisor/* 全部只读与受控写路由（L0硬闸、记忆检疫、四态熔断、联网纠错）。
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { getGate } from '../../server/data/local/gate.ts';
 import { BRIDGE_CONFIG } from '../../server/config.ts';
 import { DiscoveryRegistry, formatResourceKey } from '../../server/core/entity-bridge.ts';
+import {
+  proxyLowPowerPost,
+  readLocalLowPowerConfig,
+  saveLowPowerConfig,
+} from '../../server/data/local/low-power.ts';
+import { startStandaloneModel, stopStandaloneModel } from '../../server/data/local/standalone-llm.ts';
 import {
   createSafetySupervisor,
   type AuditInput,
@@ -756,6 +763,184 @@ export default {
         }
       },
       { readOnly: false, timeoutMs: 4000 },
+    );
+
+    // 游戏模式（手动释放游戏卡显存）：停 TTS (:9888) + 停本地小脑 (:8085) + Vivian 切 subtick 机械模式
+    const gameModePath = join(REPO_ROOT, 'user-data', 'game-mode.json');
+    type GameModeState = {
+      enabled: boolean;
+      updatedAt: string;
+      prevLowPowerMode: string;
+      prevSmallBrainRunning: boolean;
+      prevTtsRunning: boolean;
+    };
+    const loadGameModeState = (): GameModeState => {
+      try {
+        if (existsSync(gameModePath)) {
+          const raw = JSON.parse(readFileSync(gameModePath, 'utf8')) as Partial<GameModeState>;
+          return {
+            enabled: raw.enabled === true,
+            updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+            prevLowPowerMode: typeof raw.prevLowPowerMode === 'string' && raw.prevLowPowerMode ? raw.prevLowPowerMode : 'vrr',
+            prevSmallBrainRunning: raw.prevSmallBrainRunning === true,
+            prevTtsRunning: raw.prevTtsRunning === true,
+          };
+        }
+      } catch {
+        /* fallback to default state */
+      }
+      return { enabled: false, updatedAt: '', prevLowPowerMode: 'vrr', prevSmallBrainRunning: false, prevTtsRunning: false };
+    };
+    const saveGameModeState = (st: GameModeState): void => {
+      try {
+        mkdirSync(join(REPO_ROOT, 'user-data'), { recursive: true });
+        const tmp = `${gameModePath}.tmp-${process.pid}`;
+        writeFileSync(tmp, JSON.stringify(st, null, 2), 'utf8');
+        renameSync(tmp, gameModePath);
+      } catch {
+        /* best-effort persistence */
+      }
+    };
+    const probeLocalUrl = async (url: string): Promise<boolean> => {
+      try {
+        const r = await fetch(url, { signal: AbortSignal.timeout(900) });
+        return r.ok;
+      } catch {
+        return false;
+      }
+    };
+    const stopPortProcessWin = (port: number): boolean => {
+      if (process.platform !== 'win32') return false;
+      try {
+        const cmd = `Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }`;
+        execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], {
+          windowsHide: true,
+          timeout: 4000,
+          stdio: 'ignore',
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    ctx.addRoute(
+      'GET',
+      '/api/gate/game-mode',
+      async (_req, res) => {
+        const st = loadGameModeState();
+        const [ttsRunning, smallBrainRunning] = await Promise.all([
+          probeLocalUrl('http://127.0.0.1:9888/health'),
+          probeLocalUrl('http://127.0.0.1:8085/v1/models'),
+        ]);
+        const lpCfg = readLocalLowPowerConfig();
+        const lowPowerMode = String((lpCfg as { mode?: unknown })?.mode || 'vrr');
+        ctx.json(res, 200, {
+          ok: true,
+          enabled: st.enabled,
+          updatedAt: st.updatedAt,
+          prevLowPowerMode: st.prevLowPowerMode,
+          live: { ttsRunning, smallBrainRunning, lowPowerMode },
+        });
+      },
+      { readOnly: true, timeoutMs: 4000 },
+    );
+
+    ctx.addRoute(
+      'POST',
+      '/api/gate/game-mode',
+      async (req, res) => {
+        const body = await readJsonBody(req);
+        if (typeof body.enabled !== 'boolean') {
+          ctx.json(res, 400, { ok: false, error: 'invalid_enabled' });
+          return;
+        }
+        const want = body.enabled;
+        const prev = loadGameModeState();
+        const [ttsRunning, smallBrainRunning] = await Promise.all([
+          probeLocalUrl('http://127.0.0.1:9888/health'),
+          probeLocalUrl('http://127.0.0.1:8085/v1/models'),
+        ]);
+        const lpCfg = readLocalLowPowerConfig();
+        const curLowPowerMode = String((lpCfg as { mode?: unknown })?.mode || 'vrr');
+
+        if (want) {
+          const nextState: GameModeState = {
+            enabled: true,
+            updatedAt: new Date().toISOString(),
+            prevLowPowerMode: curLowPowerMode !== 'subtick' ? curLowPowerMode : prev.prevLowPowerMode,
+            prevSmallBrainRunning: smallBrainRunning || prev.prevSmallBrainRunning,
+            prevTtsRunning: ttsRunning || prev.prevTtsRunning,
+          };
+          saveGameModeState(nextState);
+
+          try { stopStandaloneModel({ port: 8085 }); } catch { /* ignore if not owned */ }
+          if (await probeLocalUrl('http://127.0.0.1:8085/v1/models')) {
+            stopPortProcessWin(8085);
+          }
+
+          if (ttsRunning) {
+            stopPortProcessWin(9888);
+          }
+
+          const lpRes = await proxyLowPowerPost({ mode: 'subtick' }).catch(() => ({ ok: false }));
+          if (!lpRes || lpRes.ok !== true) {
+            try { saveLowPowerConfig({ mode: 'subtick' }); } catch { /* best-effort */ }
+          }
+
+          const [ttsAfter, sbAfter] = await Promise.all([
+            probeLocalUrl('http://127.0.0.1:9888/health'),
+            probeLocalUrl('http://127.0.0.1:8085/v1/models'),
+          ]);
+          ctx.json(res, 200, {
+            ok: true,
+            enabled: true,
+            steps: {
+              ttsStopped: !ttsAfter,
+              smallBrainStopped: !sbAfter,
+              lowPowerMode: 'subtick',
+              bridgeSynced: Boolean(lpRes && lpRes.ok === true),
+            },
+          });
+          return;
+        }
+
+        const restoreMode = prev.prevLowPowerMode && prev.prevLowPowerMode !== 'subtick'
+          ? prev.prevLowPowerMode
+          : 'vrr';
+        saveGameModeState({
+          ...prev,
+          enabled: false,
+          updatedAt: new Date().toISOString(),
+        });
+
+        let smallBrainRestarted = false;
+        if (prev.prevSmallBrainRunning && !smallBrainRunning) {
+          try {
+            const sr = await startStandaloneModel({ port: 8085 });
+            smallBrainRestarted = Boolean(sr && (sr as { ok?: boolean }).ok);
+          } catch {
+            smallBrainRestarted = false;
+          }
+        }
+
+        const lpRes = await proxyLowPowerPost({ mode: restoreMode }).catch(() => ({ ok: false }));
+        if (!lpRes || lpRes.ok !== true) {
+          try { saveLowPowerConfig({ mode: restoreMode }); } catch { /* best-effort */ }
+        }
+
+        ctx.json(res, 200, {
+          ok: true,
+          enabled: false,
+          steps: {
+            lowPowerMode: restoreMode,
+            bridgeSynced: Boolean(lpRes && lpRes.ok === true),
+            smallBrainRestarted,
+            ttsNote: prev.prevTtsRunning ? '如需语音，请在「语音合成」页点击启动' : null,
+          },
+        });
+      },
+      { readOnly: false, timeoutMs: 12_000 },
     );
 
     ctx.addRoute(
