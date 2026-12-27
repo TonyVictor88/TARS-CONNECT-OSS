@@ -71,9 +71,7 @@ import {
 } from '../../server/data/local/desktop-act-ops.ts';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
 import { findListenerPid } from '../../server/data/local/proc.ts';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
 
 export function guardSeeControlAction(
   action: EmbodimentAction,
@@ -106,7 +104,7 @@ export function normalizeSeePercept(summary: string, opts: { roomKey?: string; m
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
