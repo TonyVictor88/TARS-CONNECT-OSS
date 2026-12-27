@@ -514,8 +514,8 @@ public static class TarsActWin {
         } catch { }
       }
 
-      # Draw crisp 0.1-interval ruler grid (lets VLM localize game handles / small tiles to +-0.01)
-      $gridPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(52, 88, 196, 220), 1)
+      # Draw crisp edge ruler ticks + ultra-faint 0.1 interior lines (never obscures thin game geometry)
+      $gridPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(22, 88, 196, 220), 1)
       $gridPen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dot
       $rulerBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(205, 12, 20, 28))
       $rulerFg = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(230, 140, 228, 248))
