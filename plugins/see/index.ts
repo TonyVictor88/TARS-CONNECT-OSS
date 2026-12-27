@@ -70,6 +70,7 @@ import {
   type ScreenRect,
 } from '../../server/data/local/desktop-act-ops.ts';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
+import { readPersistedLiteRuntimeConfig } from '../../server/runtime/builtin-brains.ts';
 import { findListenerPid } from '../../server/data/local/proc.ts';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
@@ -362,6 +363,8 @@ async function fetchDiaryStatus(key: string | null): Promise<DiaryResult> {
     return { status: null, source: DIARY_SOURCE, degraded: true, reason: classifyBridgeError(err) };
   }
 }
+
+const activeSseClients = new Set<{ end: () => void }>();
 
 export const service = {
   label: 'SenseVoice 语音识别',
@@ -2144,6 +2147,77 @@ export default {
       });
     }, { readOnly: false, timeoutMs: 12_000, delegateTokenGate: true });
 
+    const sseClients = activeSseClients;
+
+    function readEnvFileKeys(filePath: string): Record<string, string> {
+      const out: Record<string, string> = {};
+      try {
+        if (!existsSync(filePath)) return out;
+        const lines = readFileSync(filePath, 'utf8').split(/\r?\n/);
+        for (const raw of lines) {
+          const line = raw.trim();
+          if (!line || line.startsWith('#')) continue;
+          const idx = line.indexOf('=');
+          if (idx <= 0) continue;
+          const k = line.slice(0, idx).trim();
+          const v = line.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
+          if (k && v) out[k] = v;
+        }
+      } catch {
+        /* optional env file */
+      }
+      return out;
+    }
+
+    function discoverOnlineMultimodalCandidates(): Array<{ base: string; model: string; apiKey: string; label: string; isCloud: boolean }> {
+      const list: Array<{ base: string; model: string; apiKey: string; label: string; isCloud: boolean }> = [];
+      const seen = new Set<string>();
+      const pushCand = (base: string, model: string, apiKey: string, label: string, isCloud: boolean) => {
+        const cleanBase = base.trim().replace(/\/+$/, '');
+        const cleanModel = model.trim();
+        if (!cleanBase || !cleanModel) return;
+        const key = `${cleanBase}|${cleanModel}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        list.push({ base: cleanBase, model: cleanModel, apiKey, label, isCloud });
+      };
+
+      // 1. TARS persisted OpenAI-compatible online brain (works in both OSS Lite and Full mode)
+      try {
+        const lite = readPersistedLiteRuntimeConfig();
+        if (lite.baseUrl && lite.model) {
+          pushCand(lite.baseUrl, lite.model, lite.apiKey || '', `online:${lite.model}`, true);
+        }
+      } catch {
+        /* ignore */
+      }
+
+      // 2. DSH online multimodal providers (credentials.env / process.env, strictly server-side in-memory)
+      const credEnv = readEnvFileKeys(path.join(process.cwd(), 'vivian', 'bin', 'credentials.env'));
+      const envOf = (k: string) => (process.env[k] || credEnv[k] || '').trim();
+      const geminiKey = envOf('GEMINI_API_KEY');
+      if (geminiKey) {
+        pushCand(
+          'https://generativelanguage.googleapis.com/v1beta/openai',
+          process.env.TARS_HUD_GEMINI_MODEL || 'gemini-2.5-flash',
+          geminiKey,
+          'dsh-gemini',
+          true,
+        );
+      }
+      const deepseekKey = envOf('DEEPSEEK_API_KEY');
+      if (deepseekKey) {
+        pushCand(
+          (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/v1'),
+          process.env.TARS_HUD_DEEPSEEK_MODEL || 'deepseek-chat',
+          deepseekKey,
+          'dsh-deepseek',
+          true,
+        );
+      }
+      return list;
+    }
+
     ctx.addRoute('GET', '/api/see/hud/stream', async (req, res) => {
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
@@ -2151,6 +2225,7 @@ export default {
         Connection: 'keep-alive',
         'X-Accel-Buffering': 'no',
       });
+      sseClients.add(res);
       const sendEvent = (name: string, payload: unknown) => {
         try { res.write(`event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`); } catch { /* client closed */ }
       };
@@ -2158,8 +2233,8 @@ export default {
       const unsub = hudBus.subscribe((ev: LiveHudEvent) => sendEvent(ev.type, ev));
       const heartbeat = setInterval(() => {
         try { res.write(': ping\n\n'); } catch { /* closed */ }
-      }, 25_000);
-      req.on('close', () => { clearInterval(heartbeat); unsub(); });
+      }, 15_000);
+      req.on('close', () => { clearInterval(heartbeat); unsub(); sseClients.delete(res); });
     }, { readOnly: true, timeoutMs: 0 });
 
     ctx.addRoute('POST', '/api/see/hud/config', async (req, res) => {
@@ -2402,8 +2477,9 @@ export default {
             thinkMode: boolean,
             onSentence?: (sentence: string) => void,
           ): Promise<{ raw: string; reasoning: string; model: string; ms: number; streamedSpoken: boolean } | null> => {
-            const cands: Array<{ base: string; model: string; enableThinking: boolean; maxTokens: number }> = [];
+            const cands: Array<{ base: string; model: string; apiKey?: string; isCloud?: boolean; enableThinking: boolean; maxTokens: number }> = [];
             const allowTinyFallback = cfg.mode !== 'control' && !thinkMode;
+            const onlineCands = discoverOnlineMultimodalCandidates();
             if (withVision) {
               if (primaryModels.visionModel) {
                 cands.push({
@@ -2411,6 +2487,16 @@ export default {
                   model: primaryModels.visionModel,
                   enableThinking: thinkMode,
                   maxTokens: thinkMode ? 1024 : 240,
+                });
+              }
+              for (const oc of onlineCands) {
+                cands.push({
+                  base: oc.base,
+                  model: oc.model,
+                  apiKey: oc.apiKey,
+                  isCloud: true,
+                  enableThinking: false,
+                  maxTokens: thinkMode ? 1024 : 320,
                 });
               }
               if (allowTinyFallback && fallbackModels.visionModel) {
@@ -2428,6 +2514,16 @@ export default {
               if (pModel) {
                 cands.push({ base: primaryBase, model: pModel, enableThinking: thinkMode, maxTokens: thinkMode ? 1024 : 220 });
               }
+              for (const oc of onlineCands) {
+                cands.push({
+                  base: oc.base,
+                  model: oc.model,
+                  apiKey: oc.apiKey,
+                  isCloud: true,
+                  enableThinking: false,
+                  maxTokens: thinkMode ? 1024 : 300,
+                });
+              }
               if (allowTinyFallback && (fallbackModels.fastChatModel || fallbackModels.visionModel)) {
                 cands.push({
                   base: fallbackBase,
@@ -2440,21 +2536,26 @@ export default {
             for (const cand of cands) {
               if (!cand.model || hudBus.getSnapshot().generation !== genBefore) break;
               const ctl = new AbortController();
-              const timer = setTimeout(() => ctl.abort(), cand.enableThinking ? 24_000 : (withVision ? 16_000 : 10_000));
+              const timer = setTimeout(() => ctl.abort(), cand.isCloud ? 28_000 : (cand.enableThinking ? 24_000 : (withVision ? 16_000 : 10_000)));
               const t0 = Date.now();
               const wantStream = typeof onSentence === 'function';
+              const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+              if (cand.apiKey) reqHeaders.Authorization = `Bearer ${cand.apiKey}`;
+              const reqBody: Record<string, unknown> = {
+                model: cand.model,
+                messages,
+                max_tokens: cand.maxTokens,
+                temperature: thinkMode ? 0.5 : 0.65,
+                stream: wantStream,
+              };
+              if (!cand.isCloud) {
+                reqBody.chat_template_kwargs = { enable_thinking: cand.enableThinking };
+              }
               try {
                 const r = await fetch(`${cand.base}/chat/completions`, {
                   method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    model: cand.model,
-                    messages,
-                    max_tokens: cand.maxTokens,
-                    temperature: thinkMode ? 0.5 : 0.65,
-                    stream: wantStream,
-                    chat_template_kwargs: { enable_thinking: cand.enableThinking },
-                  }),
+                  headers: reqHeaders,
+                  body: JSON.stringify(reqBody),
                   signal: ctl.signal,
                 });
                 if (r.ok && wantStream && r.body && (r.headers.get('content-type') || '').includes('text/event-stream')) {
@@ -3251,5 +3352,11 @@ export default {
         },
       });
     }, { readOnly: false, timeoutMs: 25_000, delegateTokenGate: true });
-  }
+  },
+  onDisable() {
+    for (const r of activeSseClients) {
+      try { r.end(); } catch { /* already closed */ }
+    }
+    activeSseClients.clear();
+  },
 };

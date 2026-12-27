@@ -120,7 +120,7 @@ $state = [hashtable]::Synchronized(@{
   SseConnected = $false
   Closing = $false
   InputOpen = $false
-  Subtitles = New-Object System.Collections.ArrayList
+  Subtitles = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
   PendingReticle = $null
   ReticleHideAt = [DateTime]::MinValue
   CursorSeq = 0
@@ -209,7 +209,10 @@ $captionXaml = @"
           Padding="10,7,10,7"
           Margin="2"
           IsHitTestVisible="False">
-    <StackPanel x:Name="SubBox" IsHitTestVisible="False"/>
+    <StackPanel IsHitTestVisible="False">
+      <StackPanel x:Name="SubBox" IsHitTestVisible="False"/>
+      <TextBlock x:Name="CapStatus" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="11" Foreground="#e3b341" Margin="0,4,0,0" TextWrapping="Wrap" IsHitTestVisible="False"/>
+    </StackPanel>
   </Border>
 </Window>
 "@
@@ -301,6 +304,7 @@ $btnClose = $orbWin.FindName('BtnClose')
 
 $captionWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$captionXaml)))
 $subBox = $captionWin.FindName('SubBox')
+$capStatus = $captionWin.FindName('CapStatus')
 
 $inputWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$inputXaml)))
 $inputBox = $inputWin.FindName('InputBox')
@@ -1016,10 +1020,36 @@ $uiTimer.Add_Tick({
     }
   }
 
-  # Simple reliable show/hide of the detached click-through caption bubble (no animation)
+  # Simple reliable show/hide of the detached click-through caption bubble (shows subtitles + live thinking/acting status)
+  $statusLineTxt = if ($state.StatusFlash -and $nowUtc -lt $state.StatusFlashUntil) {
+    "● $($state.StatusFlash)"
+  } elseif ($agentBusy) {
+    $lblNow = if ($state.AgentStatusLabel) { [string]$state.AgentStatusLabel } else {
+      switch ([string]$state.AgentStatus) {
+        'observing' { '看屏中…' }
+        'thinking' { '思考中…' }
+        'acting' { '执行动作中…' }
+        'retrying' { '纠偏重试中…' }
+        default { '处理中…' }
+      }
+    }
+    "● $lblNow"
+  } elseif ($isSpeakingNow) {
+    '● 播报中…'
+  } else { '' }
+  if ($capStatus) {
+    if ($statusLineTxt) {
+      $capStatus.Text = $statusLineTxt
+      $capStatus.Foreground = $glowBrush
+      $capStatus.Visibility = [System.Windows.Visibility]::Visible
+    } else {
+      $capStatus.Visibility = [System.Windows.Visibility]::Collapsed
+    }
+  }
   $idleSec = ($nowUtc - $state.LastSubUtc).TotalSeconds
-  $showCap = ($state.Subtitles.Count -gt 0 -and ($agentBusy -or $isSpeakingNow -or $idleSec -lt 10.0))
+  $showCap = ($agentBusy -or $isSpeakingNow -or ($state.StatusFlash -and $nowUtc -lt $state.StatusFlashUntil) -or ($state.Subtitles.Count -gt 0 -and $idleSec -lt 18.0))
   $script:capCurOpacity = if ($showCap) { 1.0 } else { 0.0 }
+  $captionWin.Opacity = $script:capCurOpacity
   $wantCapVis = if ($showCap) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
   if ($captionWin.Visibility -ne $wantCapVis) {
     $captionWin.Visibility = $wantCapVis
