@@ -332,6 +332,7 @@ export async function handlePluginVerify(): Promise<{
 
 /** 受保护插件：不可停用（§B.5）。内置硬编码 id 兜底；manifest.protected === true 同等对待。 */
 const PROTECTED_IDS = new Set(['plugins']);
+const UNINSTALL_PROTECTED_IDS = new Set(['plugins', 'marketplace', 'settings', 'overview', 'console', 'gate']);
 
 export type PluginAction = 'enabled' | 'reload' | 'doctor' | 'uninstall';
 
@@ -414,7 +415,7 @@ export async function handlePluginAction(
       actionFrom: 'pathTail',
       allowedActions: ['uninstall'],
       handler: async () => {
-        const isProtected = PROTECTED_IDS.has(id) || rec.protected === true;
+        const isProtected = UNINSTALL_PROTECTED_IDS.has(id) || rec.protected === true;
         if (isProtected) {
           sendJson(res, 403, { ok: false, error: 'protected_plugin', id });
           return;
