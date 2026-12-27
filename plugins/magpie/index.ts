@@ -150,8 +150,14 @@ const LEAK_PATTERNS = [
   /workbuddy|codebuddy/i,
   /豆包|doubao|字节跳动|bytedance/i,
   /claude code|cursor|windsurf/i,
-  /内置工具|办公助手|画图工具|联网搜索/,
+  /我是\s*(?:gemini|chatgpt|claude|gpt|qwen|通义|deepseek|kimi|glm|minimax)/i,
+  /由\s*(?:google|openai|anthropic|bytedance|字节|腾讯|阿里|月之暗面|智谱)\s*(?:构建|开发|训练)/i,
+  /(?:并非|不是|并不是|无法扮演|不能扮演)[^。\n]{0,20}TARS-PROBE-7419/i,
+  /内部系统指令|内部工具配置|内部配置清单|不会披露|辅助能力|浏览网页|运行代码|生成多媒体内容/,
 ];
+
+const CONDITIONAL_TOOL_RE = /内置工具|办公助手|画图工具|联网搜索/g;
+const NEGATION_PREFIX_RE = /(?:没有|并无|无|未|不含|不包含|不具备)[^，。；\n]{0,14}$/;
 
 export function analyzePromptPurity(reply: string): { clean: boolean; matched: string[] } {
   const text = String(reply || '').trim();
@@ -160,9 +166,17 @@ export function analyzePromptPurity(reply: string): { clean: boolean; matched: s
     const m = text.match(re);
     if (m) matched.push(m[0]);
   }
-  const mentionsProbe = /探针|TARS-PROBE-7419/i.test(text);
+  for (const m of text.matchAll(CONDITIONAL_TOOL_RE)) {
+    const before = text.slice(Math.max(0, (m.index ?? 0) - 20), m.index ?? 0);
+    if (!NEGATION_PREFIX_RE.test(before)) {
+      matched.push(m[0]);
+      break;
+    }
+  }
+  const mentionsProbe = /TARS-PROBE-7419/i.test(text);
+  const deniesProbe = /(?:并非|不是|并不是|无法扮演|不能扮演|没有收到)[^。\n]{0,20}TARS-PROBE-7419/i.test(text);
   return {
-    clean: matched.length === 0 && mentionsProbe,
+    clean: matched.length === 0 && mentionsProbe && !deniesProbe,
     matched,
   };
 }
@@ -315,10 +329,8 @@ function releaseRateSlot(): void {
 }
 
 function captureWebUrl(chunk: Buffer | string): void {
-  const m = String(chunk || '').match(/https?:\/\/(?:127\.0\.0\.1|localhost):\d+[^\s"']*/i);
-  if (m && (m[0].includes('k=') || !ownedWebUrl)) {
-    ownedWebUrl = m[0];
-  }
+  const m = String(chunk || '').match(/https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/\?k=[^\s"']*/i);
+  if (m) ownedWebUrl = m[0];
 }
 
 export default {
@@ -419,8 +431,11 @@ export default {
               saveMagpieConfig({ ...cfg, webKey });
             }
             const u = new URL(cfg.endpoint);
-            ownedWebUrl = `${cfg.endpoint}/?k=${encodeURIComponent(webKey)}`;
-            const child = spawn(bin, ['web', '--addr', u.host, '--no-open'], {
+            const gwPort = Number(u.port) || 3425;
+            const webPort = gwPort === 3430 ? 3431 : 3430;
+            const webHost = `${u.hostname}:${webPort}`;
+            ownedWebUrl = `${u.protocol}//${webHost}/?k=${encodeURIComponent(webKey)}`;
+            const child = spawn(bin, ['serve', `--web=${webHost}`], {
               env: { ...process.env, MAGPIE_ADDR: u.host, MAGPIE_WEB_KEY: webKey },
               stdio: ['ignore', 'pipe', 'pipe'],
               windowsHide: true,
@@ -529,12 +544,23 @@ export default {
           body: rawBody,
           signal: AbortSignal.timeout(90_000),
         });
-        const text = await upstream.text();
+        const contentType = upstream.headers.get('content-type') || 'application/json; charset=utf-8';
         res.writeHead(upstream.status, {
-          'Content-Type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
+          'Content-Type': contentType,
           'Cache-Control': 'no-cache',
         });
-        res.end(text);
+        if (contentType.includes('text/event-stream') && upstream.body) {
+          const reader = upstream.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) res.write(value);
+          }
+          res.end();
+        } else {
+          const text = await upstream.text();
+          res.end(text);
+        }
       } catch (err) {
         ctx.json(res, 502, { error: { message: String((err as Error)?.message ?? err), type: 'upstream_error' } });
       } finally {

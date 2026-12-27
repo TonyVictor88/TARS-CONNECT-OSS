@@ -14,14 +14,13 @@ function el(tag, className, text) {
 
 function makeBlock(title, meta) {
   const blk = el('section', 'block');
-  const hd = el('div', 'block-hd');
-  hd.style.gap = '10px';
-  hd.style.justifyContent = 'space-between';
-  hd.style.alignItems = 'center';
+  const hd = el('div', 'block-head');
   hd.appendChild(el('span', 'block-title', title));
-  const metaEl = el('span', 'block-meta', meta || '');
-  hd.appendChild(metaEl);
-  const bd = el('div', 'block-bd');
+  const actions = el('div', 'block-actions');
+  const metaEl = el('span', 'setting-hint', meta || '');
+  actions.appendChild(metaEl);
+  hd.appendChild(actions);
+  const bd = el('div', 'block-body');
   blk.appendChild(hd);
   blk.appendChild(bd);
   return { root: blk, body: bd, meta: metaEl };
