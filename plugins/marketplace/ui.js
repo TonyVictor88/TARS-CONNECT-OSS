@@ -661,10 +661,48 @@ function buildMarketplace(ctx) {
         );
         foot.appendChild(applyBtn);
       }
+      const dlLink = el('a', 'tool-btn', '下载 ZIP');
+      dlLink.href = '/api/plugins/' + encodeURIComponent(item.id) + '/export';
+      dlLink.download = item.id + '-v' + (item.installedVersion || item.version || '0.0.0') + '.zip';
+      foot.appendChild(dlLink);
       if (!isProtected) {
-        foot.appendChild(makeActionBtn('卸载指引', '', () => {
-          note.textContent = '卸载 ' + item.name + '：先停用，再移除 plugins/' + item.id + '/ 目录，最后到「插件」页重扫。';
-        }));
+        let confirmTimer = null;
+        let armed = false;
+        const uninstallBtn = makeActionBtn('卸载', '', async () => {
+          if (!armed) {
+            armed = true;
+            uninstallBtn.textContent = '确认卸载';
+            uninstallBtn.classList.add('is-danger');
+            note.textContent = '再次点击「确认卸载」将停用并移入 user-data/plugin-trash/（可随时恢复）。';
+            confirmTimer = setTimeout(() => {
+              armed = false;
+              uninstallBtn.textContent = '卸载';
+              uninstallBtn.classList.remove('is-danger');
+            }, 6000);
+            return;
+          }
+          if (confirmTimer) clearTimeout(confirmTimer);
+          armed = false;
+          uninstallBtn.classList.remove('is-danger');
+          const res = await postWithWriteGate(ctx, {
+            pluginId: item.id,
+            family: 'plugins',
+            action: 'uninstall',
+            url: '/api/plugins/' + encodeURIComponent(item.id) + '/uninstall',
+            body: {},
+            buttonEl: uninstallBtn,
+            lockKey: 'marketplace-uninstall-' + item.id,
+            busyText: '卸载中…',
+          });
+          if (res.ok && res.data && res.data.ok) {
+            note.textContent = '已卸载 ' + item.name + '（备份：' + (res.data.trashedTo || 'user-data/plugin-trash') + '）。';
+            await inst.load(ctx);
+          } else {
+            uninstallBtn.textContent = '卸载';
+            note.textContent = '卸载失败：' + (res.error || (res.data && res.data.error) || 'unknown');
+          }
+        });
+        foot.appendChild(uninstallBtn);
       }
     } else if (item.installMode === 'protected') {
       const lockBtn = el('span', 'tool-btn', '核心受保护');

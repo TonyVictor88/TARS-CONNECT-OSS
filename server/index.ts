@@ -33,6 +33,7 @@ import {
   handlePluginRescan,
   handlePluginImport,
   handlePluginInstall,
+  handlePluginExport,
 } from './routes/plugins.ts';
 import { handleSettingsGet, handleSettingsPost } from './routes/settings.ts';
 import { handleGatePost } from './routes/gate.ts';
@@ -244,7 +245,7 @@ function sendText(res: ServerResponse, status: number, text: string, contentType
   res.end(text);
 }
 
-type PluginAction = 'enabled' | 'reload' | 'doctor';
+type PluginAction = 'enabled' | 'reload' | 'doctor' | 'uninstall';
 
 type PluginMatch =
   | { kind: 'list' }
@@ -253,9 +254,10 @@ type PluginMatch =
   | { kind: 'import' }
   | { kind: 'install' }
   | { kind: 'detail'; id: string }
+  | { kind: 'export'; id: string }
   | { kind: 'action'; id: string; action: PluginAction };
 
-const PLUGIN_ACTIONS: readonly PluginAction[] = ['enabled', 'reload', 'doctor'];
+const PLUGIN_ACTIONS: readonly PluginAction[] = ['enabled', 'reload', 'doctor', 'uninstall'];
 
 /**
  * 识别 /api/plugins 下的路由（两段/单段行为保持不变，另扩三段动作）。
@@ -279,6 +281,9 @@ function matchPluginsRoute(pathname: string): PluginMatch | null {
   if (rest === '' || rest.includes('\\')) return null;
   const parts = rest.split('/');
   if (parts.length === 1) return { kind: 'detail', id: parts[0] };
+  if (parts.length === 2 && parts[1] === 'export') {
+    return { kind: 'export', id: parts[0] };
+  }
   if (parts.length === 2 && (PLUGIN_ACTIONS as readonly string[]).includes(parts[1])) {
     return { kind: 'action', id: parts[0], action: parts[1] as PluginAction };
   }
@@ -1143,6 +1148,11 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       } else {
         sendJson(res, 200, detail.body);
       }
+      return;
+    }
+
+    if (pluginRoute?.kind === 'export') {
+      handlePluginExport(res, pluginRoute.id);
       return;
     }
 

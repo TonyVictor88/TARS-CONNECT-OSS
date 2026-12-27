@@ -14,9 +14,10 @@
  * 鉴权：enabled 走一次性 token（内存绑定优先，旧文件 token 兼容）；reload/doctor 为诊断只读，不验 token。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { readdirSync } from 'node:fs';
-import { join, basename } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
+import { join, basename, resolve } from 'node:path';
 import { loadPlugins, PLUGIN_ID_RE, PLUGINS_DIR } from '../plugins/loader.ts';
+import { packPluginDirToZip } from '../plugins/zip-pack.ts';
 import type { ActionDef, PluginRecord } from '../plugins/loader.ts';
 import {
   persistPluginEnabled,
@@ -332,7 +333,7 @@ export async function handlePluginVerify(): Promise<{
 /** 受保护插件：不可停用（§B.5）。内置硬编码 id 兜底；manifest.protected === true 同等对待。 */
 const PROTECTED_IDS = new Set(['plugins']);
 
-export type PluginAction = 'enabled' | 'reload' | 'doctor';
+export type PluginAction = 'enabled' | 'reload' | 'doctor' | 'uninstall';
 
 /**
  * 三段式写动作分发（§A.1）。
@@ -401,6 +402,66 @@ export async function handlePluginAction(
         }
 
         sendJson(res, 200, { ok: true, id, enabled, needsRestart: false });
+      },
+    });
+    return;
+  }
+
+  if (action === 'uninstall') {
+    await handleWrite(req, res, {
+      pluginId: id,
+      tokenFamily: 'plugins',
+      actionFrom: 'pathTail',
+      allowedActions: ['uninstall'],
+      handler: async () => {
+        const isProtected = PROTECTED_IDS.has(id) || rec.protected === true;
+        if (isProtected) {
+          sendJson(res, 403, { ok: false, error: 'protected_plugin', id });
+          return;
+        }
+        const pluginsRoot = resolve(PLUGINS_DIR);
+        const srcDir = resolve(pluginsRoot, id);
+        if (!srcDir.startsWith(pluginsRoot + '\\') && !srcDir.startsWith(pluginsRoot + '/')) {
+          sendJson(res, 400, { ok: false, error: 'invalid_plugin_path', id });
+          return;
+        }
+        if (!existsSync(srcDir)) {
+          sendJson(res, 404, { ok: false, error: 'plugin_dir_not_found', id });
+          return;
+        }
+
+        const disabled = await unmountPluginAndWait(id);
+        try {
+          await persistPluginEnabled(id, false);
+        } catch {
+          /* Best-effort state cleanup before moving plugin dir to trash */
+        }
+
+        const repoRoot = resolve(pluginsRoot, '..');
+        const trashRoot = join(repoRoot, 'user-data', 'plugin-trash');
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const trashName = `${id}-${stamp}`;
+        const destDir = join(trashRoot, trashName);
+        try {
+          mkdirSync(trashRoot, { recursive: true });
+          renameSync(srcDir, destDir);
+        } catch (err) {
+          sendJson(res, 500, {
+            ok: false,
+            error: 'uninstall_move_failed',
+            id,
+            detail: (err as Error).message || String(err),
+          });
+          return;
+        }
+
+        await rescanPlugins(features);
+        sendJson(res, 200, {
+          ok: true,
+          id,
+          trashedTo: `user-data/plugin-trash/${trashName}`,
+          needsRestart: disabled.cleanupPending === true,
+        });
       },
     });
     return;
@@ -624,6 +685,48 @@ export async function handlePluginImport(
   features: FeatureGetter,
 ): Promise<void> {
   await runPluginImport(req, res, features);
+}
+
+/** GET /api/plugins/:id/export —— 将已安装插件目录打包为标准 .zip 供下载或分享。 */
+export function handlePluginExport(res: ServerResponse, id: string): void {
+  if (!PLUGIN_ID_RE.test(id)) {
+    sendJson(res, 404, { ok: false, error: 'plugin_not_found', id });
+    return;
+  }
+  const rec = loadPlugins().items.find((r) => r.id === id);
+  if (!rec) {
+    sendJson(res, 404, { ok: false, error: 'plugin_not_found', id });
+    return;
+  }
+  const pluginsRoot = resolve(PLUGINS_DIR);
+  const srcDir = resolve(pluginsRoot, id);
+  if (!srcDir.startsWith(pluginsRoot + '\\') && !srcDir.startsWith(pluginsRoot + '/')) {
+    sendJson(res, 400, { ok: false, error: 'invalid_plugin_path', id });
+    return;
+  }
+  if (!existsSync(srcDir)) {
+    sendJson(res, 404, { ok: false, error: 'plugin_dir_not_found', id });
+    return;
+  }
+  try {
+    const zipBuf = packPluginDirToZip(srcDir, id);
+    const ver = (rec.version || '0.0.0').replace(/[^0-9A-Za-z._-]/g, '');
+    const fileName = `${id}-v${ver}.zip`;
+    res.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename="${fileName}"`,
+      'Content-Length': String(zipBuf.length),
+      'Cache-Control': 'no-store',
+    });
+    res.end(zipBuf);
+  } catch (err) {
+    sendJson(res, 500, {
+      ok: false,
+      error: 'export_failed',
+      id,
+      detail: (err as Error).message || String(err),
+    });
+  }
 }
 
 function isPlainObjectBody(v: unknown): v is Record<string, unknown> {
