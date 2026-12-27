@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Magpie gateway plugin UI: endpoint config, local service control, model picker,
-// and 1-click upstream system-prompt purity probe.
+// Magpie gateway plugin UI: endpoint config, local service control, rate limiting,
+// model picker, 1-click Web UI link, and upstream system-prompt purity probe.
 // Strictly uses TARS tokens (zero bare hex, zero numeric rgba, zero innerHTML, zero empty catch).
 
 import { postWithWriteGate } from '../_shared/write-client.js';
@@ -31,8 +31,24 @@ function makeBtn(label, extraClass, onClick) {
   return b;
 }
 
-export function render(root, ctx) {
-  root.replaceChildren();
+function makeNumField(labelText, value, min, max) {
+  const wrap = el('label', '');
+  wrap.style.display = 'flex';
+  wrap.style.flexDirection = 'column';
+  wrap.style.gap = '4px';
+  wrap.style.flex = '1 1 140px';
+  const lbl = el('span', 'setting-hint', labelText);
+  const inp = el('input', 'tars-input');
+  inp.type = 'number';
+  inp.min = String(min);
+  inp.max = String(max);
+  inp.value = String(value);
+  wrap.appendChild(lbl);
+  wrap.appendChild(inp);
+  return { wrap, inp };
+}
+
+function buildMagpiePage(ctx) {
   const wrap = el('div', 'blocks');
 
   const cfgBlk = makeBlock('Magpie 聚合网关', '连接与服务状态');
@@ -95,6 +111,31 @@ export function render(root, ctx) {
   cfgBlk.body.appendChild(btnRow);
   cfgBlk.body.appendChild(note);
 
+  const rlBlk = makeBlock('反代频率限制', '保护 WorkBuddy / 豆包账号与积分');
+  const rlStatsLine = el('div', 'setting-hint', '当前用法：并发 0 · 近 1 分钟 0 次 · 今日 0 次');
+  rlStatsLine.style.marginBottom = '10px';
+
+  const rlRow = el('div', '');
+  rlRow.style.display = 'flex';
+  rlRow.style.flexWrap = 'wrap';
+  rlRow.style.gap = '10px';
+
+  const fConc = makeNumField('最大并发（1-8）', 1, 1, 8);
+  const fInterval = makeNumField('最小间隔 ms', 1500, 0, 60000);
+  const fPerMin = makeNumField('每分钟上限', 12, 1, 300);
+  const fPerDay = makeNumField('每日上限', 200, 1, 50000);
+  rlRow.appendChild(fConc.wrap);
+  rlRow.appendChild(fInterval.wrap);
+  rlRow.appendChild(fPerMin.wrap);
+  rlRow.appendChild(fPerDay.wrap);
+
+  const rlHint = el('div', 'setting-hint', '受控代理入口：/api/magpie/v1/chat/completions（超限返回 HTTP 429）。改完点上方「保存配置」生效。');
+  rlHint.style.marginTop = '8px';
+
+  rlBlk.body.appendChild(rlStatsLine);
+  rlBlk.body.appendChild(rlRow);
+  rlBlk.body.appendChild(rlHint);
+
   const probeBlk = makeBlock('系统提示词纯净度探针', '检测上游是否注入 WorkBuddy / 豆包隐藏提示词');
   const probeRow = el('div', '');
   probeRow.style.display = 'flex';
@@ -130,14 +171,14 @@ export function render(root, ctx) {
   modelsBlk.body.appendChild(modelsHost);
 
   wrap.appendChild(cfgBlk.root);
+  wrap.appendChild(rlBlk.root);
   wrap.appendChild(probeBlk.root);
   wrap.appendChild(modelsBlk.root);
-  root.appendChild(wrap);
 
   function renderModels(list) {
     modelsHost.replaceChildren();
     if (!Array.isArray(list) || list.length === 0) {
-      modelsHost.appendChild(el('span', 'setting-hint', '暂未发现模型（请先启动 Magpie 网关并在其中添加 WorkBuddy / 订阅渠道）。'));
+      modelsHost.appendChild(el('span', 'setting-hint', '暂未发现模型（请先点「打开 Magpie 界面」完成登录并绑定 WorkBuddy）。'));
       return;
     }
     list.forEach((m) => {
@@ -155,15 +196,24 @@ export function render(root, ctx) {
       const d = await ctx.api.get('/api/magpie/status');
       const cfg = (d && d.config) || {};
       const svc = (d && d.service) || {};
+      const rl = cfg.rateLimit || {};
+      const st = d.rateLimitStats || {};
       epInput.value = cfg.endpoint || 'http://127.0.0.1:3425';
       modelInput.value = cfg.defaultModel || '';
       keyInput.placeholder = cfg.hasApiKey ? '已保存 API Key（留空保持不变）' : '可选：API Key';
+      if (rl.maxConcurrent != null) fConc.inp.value = String(rl.maxConcurrent);
+      if (rl.minIntervalMs != null) fInterval.inp.value = String(rl.minIntervalMs);
+      if (rl.maxPerMinute != null) fPerMin.inp.value = String(rl.maxPerMinute);
+      if (rl.maxPerDay != null) fPerDay.inp.value = String(rl.maxPerDay);
+      rlStatsLine.textContent = '当前用法：并发 ' + (st.inFlight || 0) + ' · 近 1 分钟 ' + (st.usedLastMinute || 0) + '/' + (rl.maxPerMinute || 12) + ' · 今日 ' + (st.usedToday || 0) + '/' + (rl.maxPerDay || 200);
       const online = Boolean(svc.reachable);
       openUiLink.href = svc.webUrl || cfg.endpoint || 'http://127.0.0.1:3425';
-      cfgBlk.meta.textContent = online ? '在线 · ' + (d.models ? d.models.length : 0) + ' 模型' : '离线';
+      cfgBlk.meta.textContent = online ? '在线 · ' + (d.models ? d.models.length : 0) + ' 模型' : (svc.owned ? '运行中（待登录/鉴权）' : '离线');
       statusLine.textContent = online
         ? 'Magpie 网关在线：' + cfg.endpoint + (svc.owned ? '（本机托管 PID ' + svc.pid + '）' : '（外部运行）')
-        : 'Magpie 网关未响应（' + (svc.error || 'offline') + '）· 本机二进制：' + (cfg.binaryFound ? '已就绪' : '未检测到');
+        : (svc.owned
+            ? 'Magpie 进程运行中（PID ' + svc.pid + '），接口暂未返回模型（' + (svc.error || 'auth/timeout') + '），请先点「打开 Magpie 界面」登录并绑定 WorkBuddy。'
+            : 'Magpie 网关未运行 · 本机二进制：' + (cfg.binaryFound ? '已就绪' : '未检测到'));
       renderModels(d.models || []);
     } catch (err) {
       statusLine.textContent = '读取 Magpie 状态失败：' + (err && err.message ? err.message : String(err));
@@ -180,6 +230,12 @@ export function render(root, ctx) {
         endpoint: epInput.value.trim(),
         apiKey: keyInput.value.trim() ? keyInput.value.trim() : '__KEEP__',
         defaultModel: modelInput.value.trim(),
+        rateLimit: {
+          maxConcurrent: Number(fConc.inp.value) || 1,
+          minIntervalMs: Number(fInterval.inp.value) || 0,
+          maxPerMinute: Number(fPerMin.inp.value) || 12,
+          maxPerDay: Number(fPerDay.inp.value) || 200,
+        },
       },
       buttonEl: saveBtn,
       lockKey: 'magpie-config',
@@ -189,7 +245,7 @@ export function render(root, ctx) {
       keyInput.value = '';
       note.textContent = res.data && res.data.persisted === false
         ? '配置已临时生效，但落盘失败。'
-        : 'Magpie 配置已保存。';
+        : 'Magpie 与限流配置已保存。';
       await refresh();
     } else {
       note.textContent = '保存失败：' + (res.error || 'unknown');
@@ -264,5 +320,14 @@ export function render(root, ctx) {
     probeOut.textContent = verdict + '\n模型：' + (d.model || targetModel) + ' · 耗时：' + (d.ms || 0) + ' ms\n\n回复正文：\n' + (d.reply || '（空）');
   }
 
-  void refresh();
+  return { wrap, refresh };
 }
+
+export default {
+  stage: 'P1',
+  async render(ctx) {
+    const { wrap, refresh } = buildMagpiePage(ctx);
+    await refresh();
+    return wrap;
+  },
+};

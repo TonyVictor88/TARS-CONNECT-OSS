@@ -24,19 +24,48 @@ const REPO_ROOT = path.resolve(PLUGIN_DIR, '..', '..');
 const CONFIG_PATH = path.join(REPO_ROOT, 'user-data', 'magpie.json');
 const DEFAULT_ENDPOINT = 'http://127.0.0.1:3425';
 
+export interface MagpieRateLimit {
+  maxConcurrent: number;
+  minIntervalMs: number;
+  maxPerMinute: number;
+  maxPerDay: number;
+}
+
 export interface MagpieConfig {
   endpoint: string;
   apiKey: string;
   defaultModel: string;
   binaryPath: string;
+  rateLimit: MagpieRateLimit;
 }
+
+const DEFAULT_RATE_LIMIT: MagpieRateLimit = {
+  maxConcurrent: 1,
+  minIntervalMs: 1500,
+  maxPerMinute: 12,
+  maxPerDay: 200,
+};
 
 const DEFAULT_CONFIG: MagpieConfig = {
   endpoint: DEFAULT_ENDPOINT,
   apiKey: '',
   defaultModel: '',
   binaryPath: '',
+  rateLimit: { ...DEFAULT_RATE_LIMIT },
 };
+
+function sanitizeRateLimit(raw?: Partial<MagpieRateLimit>): MagpieRateLimit {
+  const clampInt = (v: unknown, fb: number, lo: number, hi: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, Math.round(n))) : fb;
+  };
+  return {
+    maxConcurrent: clampInt(raw?.maxConcurrent, DEFAULT_RATE_LIMIT.maxConcurrent, 1, 8),
+    minIntervalMs: clampInt(raw?.minIntervalMs, DEFAULT_RATE_LIMIT.minIntervalMs, 0, 60_000),
+    maxPerMinute: clampInt(raw?.maxPerMinute, DEFAULT_RATE_LIMIT.maxPerMinute, 1, 300),
+    maxPerDay: clampInt(raw?.maxPerDay, DEFAULT_RATE_LIMIT.maxPerDay, 1, 50_000),
+  };
+}
 
 export function normalizeEndpoint(raw: unknown): string {
   const s = String(raw || '').trim().replace(/\/+$/, '');
@@ -59,6 +88,7 @@ export function loadMagpieConfig(): MagpieConfig {
       apiKey: typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '',
       defaultModel: typeof raw.defaultModel === 'string' ? raw.defaultModel.trim() : '',
       binaryPath: typeof raw.binaryPath === 'string' ? raw.binaryPath.trim() : '',
+      rateLimit: sanitizeRateLimit(raw.rateLimit),
     };
   } catch {
     return { ...DEFAULT_CONFIG };
@@ -220,6 +250,67 @@ type Ctx = {
 let ownedProc: ChildProcess | null = null;
 let ownedWebUrl: string | null = null;
 
+// In-memory rate-limit state for safe credit burning (WorkBuddy / Doubao).
+let rlInFlight = 0;
+let rlLastStartTs = 0;
+const rlMinuteTs: number[] = [];
+let rlDayKey = '';
+let rlDayCount = 0;
+
+function todayKey(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function getRateLimitStats(limit: MagpieRateLimit) {
+  const now = Date.now();
+  while (rlMinuteTs.length > 0 && now - rlMinuteTs[0] > 60_000) rlMinuteTs.shift();
+  const dk = todayKey();
+  if (rlDayKey !== dk) {
+    rlDayKey = dk;
+    rlDayCount = 0;
+  }
+  return {
+    inFlight: rlInFlight,
+    usedLastMinute: rlMinuteTs.length,
+    usedToday: rlDayCount,
+    limit,
+  };
+}
+
+function tryAcquireRateSlot(limit: MagpieRateLimit): { ok: true } | { ok: false; retryAfterMs: number; reason: string } {
+  const now = Date.now();
+  while (rlMinuteTs.length > 0 && now - rlMinuteTs[0] > 60_000) rlMinuteTs.shift();
+  const dk = todayKey();
+  if (rlDayKey !== dk) {
+    rlDayKey = dk;
+    rlDayCount = 0;
+  }
+  if (rlInFlight >= limit.maxConcurrent) {
+    return { ok: false, retryAfterMs: 1000, reason: 'max_concurrent' };
+  }
+  if (rlDayCount >= limit.maxPerDay) {
+    return { ok: false, retryAfterMs: 60_000, reason: 'max_per_day' };
+  }
+  if (rlMinuteTs.length >= limit.maxPerMinute) {
+    const oldest = rlMinuteTs[0] ?? now;
+    return { ok: false, retryAfterMs: Math.max(500, 60_000 - (now - oldest)), reason: 'max_per_minute' };
+  }
+  const waitMs = limit.minIntervalMs - (now - rlLastStartTs);
+  if (rlLastStartTs > 0 && waitMs > 0) {
+    return { ok: false, retryAfterMs: waitMs, reason: 'min_interval' };
+  }
+  rlInFlight += 1;
+  rlLastStartTs = now;
+  rlMinuteTs.push(now);
+  rlDayCount += 1;
+  return { ok: true };
+}
+
+function releaseRateSlot(): void {
+  if (rlInFlight > 0) rlInFlight -= 1;
+}
+
 function captureWebUrl(chunk: Buffer | string): void {
   if (ownedWebUrl) return;
   const m = String(chunk || '').match(/https?:\/\/(?:127\.0\.0\.1|localhost):\d+[^\s"']*/i);
@@ -239,7 +330,9 @@ export default {
           defaultModel: cfg.defaultModel,
           hasApiKey: Boolean(cfg.apiKey),
           binaryFound: Boolean(bin),
+          rateLimit: cfg.rateLimit,
         },
+        rateLimitStats: getRateLimitStats(cfg.rateLimit),
         service: {
           owned: Boolean(ownedProc && !ownedProc.killed),
           pid: ownedProc && !ownedProc.killed ? ownedProc.pid ?? null : null,
@@ -266,6 +359,9 @@ export default {
               : prev.apiKey,
             defaultModel: typeof body?.defaultModel === 'string' ? body.defaultModel.trim() : prev.defaultModel,
             binaryPath: typeof body?.binaryPath === 'string' ? body.binaryPath.trim() : prev.binaryPath,
+            rateLimit: body?.rateLimit && typeof body.rateLimit === 'object'
+              ? sanitizeRateLimit({ ...prev.rateLimit, ...(body.rateLimit as Partial<MagpieRateLimit>) })
+              : prev.rateLimit,
           };
           const persisted = saveMagpieConfig(next);
           ctx.json(res, 200, {
@@ -276,6 +372,7 @@ export default {
               defaultModel: next.defaultModel,
               hasApiKey: Boolean(next.apiKey),
               binaryFound: Boolean(resolveBinaryPath(next)),
+              rateLimit: next.rateLimit,
             },
           });
         },
@@ -398,5 +495,41 @@ export default {
         },
       });
     }, { readOnly: false, timeoutMs: 30_000, delegateTokenGate: true });
+
+    // Rate-limited OpenAI-compatible proxy endpoint for DSH / external callers.
+    ctx.addRoute('POST', '/api/magpie/v1/chat/completions', async (req, res) => {
+      const cfg = loadMagpieConfig();
+      const slot = tryAcquireRateSlot(cfg.rateLimit);
+      if (!slot.ok) {
+        return ctx.json(res, 429, {
+          error: {
+            message: `magpie_rate_limited:${slot.reason}`,
+            type: 'rate_limit_error',
+            retry_after_ms: slot.retryAfterMs,
+          },
+        });
+      }
+      try {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        const upstream = await fetch(`${cfg.endpoint}/v1/chat/completions`, {
+          method: 'POST',
+          headers: buildHeaders(cfg),
+          body: rawBody,
+          signal: AbortSignal.timeout(90_000),
+        });
+        const text = await upstream.text();
+        res.writeHead(upstream.status, {
+          'Content-Type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        res.end(text);
+      } catch (err) {
+        ctx.json(res, 502, { error: { message: String((err as Error)?.message ?? err), type: 'upstream_error' } });
+      } finally {
+        releaseRateSlot();
+      }
+    }, { readOnly: false, timeoutMs: 95_000, delegateTokenGate: true });
   },
 };

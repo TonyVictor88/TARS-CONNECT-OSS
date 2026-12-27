@@ -44,6 +44,11 @@
       "method": "POST",
       "path": "/api/magpie/probe",
       "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/magpie/v1/chat/completions",
+      "readOnly": false
     }
   ],
   "actions": [
