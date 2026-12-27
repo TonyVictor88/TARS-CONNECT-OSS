@@ -687,7 +687,7 @@ function buildMarketplace(ctx) {
           const res = await postWithWriteGate(ctx, {
             pluginId: 'plugins',
             family: 'import',
-            action: 'uninstall',
+            action: 'import',
             url: '/api/plugins/' + encodeURIComponent(item.id) + '/uninstall',
             body: {},
             buttonEl: uninstallBtn,
