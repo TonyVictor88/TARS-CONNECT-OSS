@@ -3840,7 +3840,15 @@ function buildLiveHudDock(ui, ctx, state) {
   cuaWrap.append(ui.el('span', null, '操控引擎'), cuaSelect);
   cuaWrap.setAttribute('data-tars-tip', '可热切成熟开源后端：内置 SoM+UIA / OmniParser V2 (:8000) / Microsoft UFO (:8008) / UI-TARS (:8010)；离线时自动回退内置引擎');
   overlayAudioCtl.lbl.setAttribute('data-tars-tip', '开启后桌面浮窗运行时由浮窗独占发声，避免与网页双响回声');
-  optsRow.append(voiceWrap, followWrap, cuaWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
+  const resetPosBtn = pseudoButton(ui, '重置浮窗位置', 'see-obs-btn is-ghost', async () => {
+    const res = await postWithWriteGate(ctx, {
+      pluginId: 'see', family: 'see', action: 'hud-overlay-reset-pos',
+      url: '/api/see/hud/overlay/reset-position', body: {}, buttonEl: resetPosBtn, timeoutMs: 6000,
+    });
+    if (res.ok) setNote(msgEl, true, '浮窗位置已重置为默认右下角。');
+    else setNote(msgEl, false, String(res.error || '重置浮窗位置失败'));
+  });
+  optsRow.append(voiceWrap, followWrap, resetPosBtn, cuaWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
 
   /* --- 音频设备选择（收纳进设置抽屉） --- */
   const devPanel = ui.el('div');

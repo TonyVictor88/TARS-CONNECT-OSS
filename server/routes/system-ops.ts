@@ -43,7 +43,6 @@ import type { PluginServiceDecl } from '../plugins/runtime.ts';
 import { recordAction } from '../data/local/action-log.ts';
 import { getLowPower } from '../data/local/low-power.ts';
 import { modeOf, resolveDesired, idleOf, setManualUp, suspendAndClear, clearSuspend } from '../data/local/service-mode.ts';
-import { instanceId } from '../instance.ts';
 import { SELF_PORT } from '../config.ts';
 import {
   MAX_GROUPS,
@@ -431,16 +430,9 @@ export function createSystemOpsHandlers(server: Server) {
       actionFrom: 'body',
       allowedActions: [...ALLOWED_ACTIONS],
       actionDeniedError: 'invalid_action',
-      handler: ({ action, body }) => {
+      handler: ({ action }) => {
         const act = (action || '').toLowerCase() as SystemAction;
-        if (act !== 'shutdown') {
-          sendJson(res, 400, { ok: false, error: 'invalid_action' });
-          return;
-        }
-        if (body.instanceId !== undefined && body.instanceId !== instanceId) {
-          sendJson(res, 409, { ok: false, error: 'instance_mismatch' });
-          return;
-        }
+        if (act !== 'shutdown') return;
 
         logOp('shutdown', process.pid, 'accepted');
         sendJson(res, 202, { ok: true, action: act, pid: process.pid, accepted: true });
@@ -578,7 +570,32 @@ export function createSystemOpsHandlers(server: Server) {
         return enrich(decl, host, live.up, live.pid, live.latencyMs);
       }
       if (probePorts.length === 0) {
-        // 声明了 zero 端口但又不是已知逻辑探活插件：按「无端口」判 down，不做空端口 TCP 探测。
+        if (decl.healthPath && decl.healthPath.startsWith('/api/')) {
+          const t0 = Date.now();
+          const selfPort = Number(process.env.TARS_PORT || process.env.PORT || 3210) || 3210;
+          try {
+            const r = await fetch('http://127.0.0.1:' + selfPort + decl.healthPath, {
+              signal: AbortSignal.timeout(2000),
+            });
+            if (r.ok) {
+              const j = (await r.json().catch(() => ({}))) as {
+                up?: boolean;
+                running?: boolean;
+                active?: boolean;
+                pid?: number;
+                worker?: { state?: string; pid?: number };
+              };
+              const up = Boolean(j?.up === true || j?.running === true || j?.active === true || j?.worker?.state === 'ready');
+              const pid = typeof j?.pid === 'number'
+                ? j.pid
+                : (typeof j?.worker?.pid === 'number' ? j.worker.pid : null);
+              return enrich(decl, host, up, pid, Date.now() - t0);
+            }
+          } catch {
+            /* fallback to down */
+          }
+        }
+        // 声明了 zero 端口且无有效 healthPath 探活：按「无端口」判 down，不做空端口 TCP 探测。
         return enrich(decl, host, false, null, 0);
       }
       const st = await portStatus(host, probePorts);

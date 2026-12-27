@@ -204,6 +204,11 @@
     },
     {
       "method": "POST",
+      "path": "/api/see/hud/overlay/reset-position",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
       "path": "/api/see/hud/recap",
       "readOnly": false
     },
@@ -398,6 +403,17 @@
       "path": "/api/see/hud/overlay/close",
       "method": "POST",
       "style": "warn",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "hud-overlay-reset-pos",
+      "family": "see",
+      "label": "重置浮窗位置",
+      "path": "/api/see/hud/overlay/reset-position",
+      "method": "POST",
+      "style": "ghost",
       "enableWhen": "always",
       "multi": "single",
       "body": {}

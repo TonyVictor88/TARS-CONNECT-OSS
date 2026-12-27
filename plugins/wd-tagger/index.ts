@@ -8,6 +8,25 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { WdTaggerWorkerClient } from './worker-client.ts';
 
+export const service = {
+  label: 'WD 图签器 Worker',
+  root: 'plugins/wd-tagger',
+  entry: 'worker.py',
+  ports: [],
+  healthPath: '/api/wd-tagger/status',
+  mode: 'ondemand',
+  includeInBatch: false,
+  tokenAction: 'wd-tagger',
+  customLifecycle: true,
+  route: {
+    start: '/api/wd-tagger/warmup',
+    stop: '/api/wd-tagger/unload',
+    restart: '/api/wd-tagger/restart',
+    bodyShape: 'empty',
+  },
+  actionTimeouts: { start: 30_000, stop: 10_000, restart: 35_000 },
+} as const;
+
 export const pageMeta = {
   sub: '本地 ONNX 动漫/梗图角色图签器 · 辅助多模态看图',
   icon: 'tag',

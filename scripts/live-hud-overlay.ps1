@@ -370,10 +370,57 @@ $cursorLabel.Text = ''
 $cursorBadge.Child = $cursorLabel
 [void]$cursorCanvas.Children.Add($cursorBadge)
 
-# Initial placement: bottom-right corner above taskbar (unobtrusive Orb)
+# Initial placement: restore saved Orb position (clamped to current VirtualScreen) or default bottom-right
 $work = [System.Windows.SystemParameters]::WorkArea
-$orbWin.Left = $work.Right - $orbWin.Width - 28
-$orbWin.Top = $work.Bottom - $orbWin.Height - 22
+$defaultOrbLeft = $work.Right - $orbWin.Width - 28
+$defaultOrbTop = $work.Bottom - $orbWin.Height - 22
+$posRepoRoot = Split-Path -Parent $PSScriptRoot
+$posFile = Join-Path $posRepoRoot 'user-data\live-hud-pos.json'
+$script:posResetSeq = 0L
+$script:lastPosCheckUtc = [DateTime]::MinValue
+
+function Clamp-OrbPosition([double]$x, [double]$y) {
+  $vsL = [System.Windows.SystemParameters]::VirtualScreenLeft
+  $vsT = [System.Windows.SystemParameters]::VirtualScreenTop
+  $vsW = [System.Windows.SystemParameters]::VirtualScreenWidth
+  $vsH = [System.Windows.SystemParameters]::VirtualScreenHeight
+  $minX = $vsL
+  $maxX = $vsL + $vsW - [Math]::Max(80.0, $orbWin.Width)
+  $minY = $vsT
+  $maxY = $vsT + $vsH - [Math]::Max(40.0, $orbWin.Height)
+  $cx = [Math]::Max($minX, [Math]::Min($maxX, $x))
+  $cy = [Math]::Max($minY, [Math]::Min($maxY, $y))
+  return @{ left = $cx; top = $cy }
+}
+
+function Save-OrbPosition {
+  try {
+    $dir = Split-Path -Parent $posFile
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $payload = @{
+      left = [Math]::Round($orbWin.Left)
+      top = [Math]::Round($orbWin.Top)
+      savedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText($posFile, $payload, [System.Text.UTF8Encoding]::new($false))
+  } catch { }
+}
+
+$orbWin.Left = $defaultOrbLeft
+$orbWin.Top = $defaultOrbTop
+if (Test-Path $posFile) {
+  try {
+    $savedPos = Get-Content -Path $posFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($savedPos.reset -eq $true) {
+      if ($savedPos.seq) { $script:posResetSeq = [long]$savedPos.seq }
+      Remove-Item -Path $posFile -Force -ErrorAction SilentlyContinue
+    } elseif ($null -ne $savedPos.left -and $null -ne $savedPos.top) {
+      $clamped = Clamp-OrbPosition ([double]$savedPos.left) ([double]$savedPos.top)
+      $orbWin.Left = $clamped.left
+      $orbWin.Top = $clamped.top
+    }
+  } catch { }
+}
 $defaultCapLeft = $work.Left + ($work.Width - 360.0) / 2.0
 $defaultCapTop = $work.Bottom - 150.0
 $captionWin.Left = $defaultCapLeft
@@ -524,6 +571,7 @@ function Submit-Utterance {
 $orbDragBar.Add_MouseLeftButtonDown({
   if (-not $state.ClickThrough) {
     try { $orbWin.DragMove() } catch { }
+    Save-OrbPosition
     if ($state.InputOpen) { Position-InputPopover }
   }
 })
@@ -531,6 +579,7 @@ $btnStop.Add_Click({ Trigger-Interrupt 'overlay_stop_btn' '已打断' })
 $btnInput.Add_Click({ Set-InputOpen (-not [bool]$state.InputOpen) })
 $btnLock.Add_Click({ Toggle-ClickThrough $true })
 $btnClose.Add_Click({
+  Save-OrbPosition
   $state.Closing = $true
   Stop-LocalAudio
   if ($PidFile -and (Test-Path $PidFile)) {
@@ -818,6 +867,23 @@ $capCurOpacity = 0.0
 $uiTimer.Add_Tick({
   if ($state.Closing) { $uiTimer.Stop(); return }
   $nowUtc = [DateTime]::UtcNow
+
+  if (($nowUtc - $script:lastPosCheckUtc).TotalMilliseconds -ge 500) {
+    $script:lastPosCheckUtc = $nowUtc
+    if (Test-Path $posFile) {
+      try {
+        $pf = Get-Content -Path $posFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($pf.reset -eq $true -and [long]$pf.seq -gt $script:posResetSeq) {
+          $script:posResetSeq = [long]$pf.seq
+          $orbWin.Left = $defaultOrbLeft
+          $orbWin.Top = $defaultOrbTop
+          if ($state.InputOpen) { Position-InputPopover }
+          Remove-Item -Path $posFile -Force -ErrorAction SilentlyContinue
+          Set-Flash '位置已重置'
+        }
+      } catch { }
+    }
+  }
 
   # Human Takeover Safety: Double-Esc + Aggressive Mouse Shake
   $agentBusy = [string]$state.AgentStatus -ne 'idle'

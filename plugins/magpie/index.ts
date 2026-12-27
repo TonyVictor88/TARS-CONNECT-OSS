@@ -11,6 +11,26 @@ import { fileURLToPath } from 'node:url';
 import type { BrainTurnRequest, BrainTurnResponse, IBrainRuntime } from '../../server/runtime/brain-contract.ts';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
 
+export const service = {
+  label: 'Magpie 反代网关',
+  root: 'tools/magpie',
+  entry: 'magpie.exe',
+  ports: [3425],
+  locatePorts: [3425],
+  cmdlineKeywords: ['magpie'],
+  mode: 'ondemand',
+  includeInBatch: false,
+  tokenAction: 'service',
+  customLifecycle: true,
+  route: {
+    start: '/api/magpie/service',
+    stop: '/api/magpie/service',
+    restart: '/api/magpie/service',
+    bodyShape: 'action',
+  },
+  actionTimeouts: { start: 10_000, stop: 8_000, restart: 12_000 },
+} as const;
+
 export const pageMeta = {
   title: 'Magpie 网关',
   sub: '本地聚合网关 · 模型路由 · 系统提示词纯净度探针',

@@ -363,6 +363,26 @@ async function fetchDiaryStatus(key: string | null): Promise<DiaryResult> {
   }
 }
 
+export const service = {
+  label: 'SenseVoice 语音识别',
+  root: 'scripts',
+  entry: 'sensevoice-server.py',
+  ports: [6006],
+  locatePorts: [6006],
+  cmdlineKeywords: ['sensevoice-server.py'],
+  mode: 'ondemand',
+  includeInBatch: false,
+  tokenAction: 'hud-asr-service',
+  customLifecycle: true,
+  route: {
+    start: '/api/see/hud/asr-service',
+    stop: '/api/see/hud/asr-service',
+    restart: '/api/see/hud/asr-service',
+    bodyShape: 'action',
+  },
+  actionTimeouts: { start: 22_000, stop: 10_000, restart: 22_000 },
+} as const;
+
 export const pageMeta = { sub: '陪看会话 · P4 接入', icon: 'eye', stage: 'P4', featureIds: [] };
 
 export default {
@@ -1813,10 +1833,39 @@ export default {
       return { stopped: !(await probeHudEndpoint(endpoint)).reachable };
     }
 
-    async function startAsrSidecar(endpoint: string): Promise<{ ok: boolean; running: boolean; alreadyRunning?: boolean; pid?: number | null; error?: string; detail?: string }> {
+    async function syncSavedAudioToAsr(endpoint: string): Promise<boolean> {
+      const cfg = hudBus.getConfig();
+      const payload = {
+        micDevice: cfg.micDevice,
+        outputDevice: cfg.outputDevice,
+        loopbackDevice: cfg.loopbackDevice,
+        micListening: cfg.micListening,
+        loopbackListening: cfg.loopbackListening,
+        autoBargeIn: cfg.autoBargeIn,
+        vadThreshold: cfg.vadThreshold,
+      };
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 4000);
+      try {
+        const r = await fetch(`${endpoint}/control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: ctl.signal,
+        });
+        return r.ok;
+      } catch {
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    async function startAsrSidecar(endpoint: string): Promise<{ ok: boolean; running: boolean; alreadyRunning?: boolean; pid?: number | null; synced?: boolean; error?: string; detail?: string }> {
       const existing = await probeHudEndpoint(endpoint);
       if (existing.reachable) {
-        return { ok: true, running: true, alreadyRunning: true, pid: ownedAsrProc?.pid ?? null };
+        const synced = await syncSavedAudioToAsr(endpoint);
+        return { ok: true, running: true, alreadyRunning: true, pid: ownedAsrProc?.pid ?? null, synced };
       }
       const rt = resolveSenseVoiceRuntime();
       if (!rt.scriptPath) {
@@ -1856,7 +1905,8 @@ export default {
       while (Date.now() < deadline) {
         const probe = await probeHudEndpoint(endpoint);
         if (probe.reachable) {
-          return { ok: true, running: true, pid: child.pid ?? null };
+          const synced = await syncSavedAudioToAsr(endpoint);
+          return { ok: true, running: true, pid: child.pid ?? null, synced };
         }
         await new Promise((r) => setTimeout(r, 350));
       }
@@ -1895,6 +1945,26 @@ export default {
       const overlay = await getLiveHudOverlayStatus();
       ctx.json(res, 200, { ok: true, overlay });
     }, { readOnly: true, timeoutMs: 4000 });
+
+    ctx.addRoute('POST', '/api/see/hud/overlay/reset-position', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-overlay-reset-pos', 'reset-position'],
+        actionFrom: 'pathTail',
+        handler: async () => {
+          const posPath = path.join(process.cwd(), 'user-data', 'live-hud-pos.json');
+          const ov = await getLiveHudOverlayStatus();
+          if (ov.running) {
+            mkdirSync(path.dirname(posPath), { recursive: true });
+            writeFileSync(posPath, JSON.stringify({ reset: true, seq: Date.now() }), 'utf8');
+          } else if (existsSync(posPath)) {
+            rmSync(posPath, { force: true });
+          }
+          ctx.json(res, 200, { ok: true, running: ov.running });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
 
     ctx.addRoute('POST', '/api/see/hud/overlay/open', async (req, res) => {
       await handleWrite(req, res, {
