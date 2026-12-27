@@ -229,7 +229,7 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
 
         socket.addEventListener('open', () => {
           clearTimeout(openTimer);
-          sendJson({ event_type: 'interaction.connect', interaction_id: interactionId });
+          sendJson({ event_type: 'interaction.connect', id: interactionId });
           state = 'live';
           lastActivityAt = Date.now();
           notifyStatus();

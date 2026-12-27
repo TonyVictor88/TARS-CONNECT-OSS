@@ -340,7 +340,7 @@ test('Gemini Live v1beta session streams 1fps video frames, immediate text turns
   assert.equal(started.status.state, 'live');
   assert.equal(fetchCalls.length, 2);
   assert.equal(sentFrames[0].event_type, 'interaction.connect');
-  assert.equal(sentFrames[0].interaction_id, 'int-123');
+  assert.equal(sentFrames[0].id, 'int-123');
 
   assert.equal(session.sendVideoFrame('QUFB'), true);
   assert.equal(sentFrames[1].event_type, 'input.video.append');
