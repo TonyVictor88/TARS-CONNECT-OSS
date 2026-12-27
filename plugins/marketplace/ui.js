@@ -685,8 +685,8 @@ function buildMarketplace(ctx) {
           armed = false;
           uninstallBtn.classList.remove('is-danger');
           const res = await postWithWriteGate(ctx, {
-            pluginId: item.id,
-            family: 'plugins',
+            pluginId: 'plugins',
+            family: 'import',
             action: 'uninstall',
             url: '/api/plugins/' + encodeURIComponent(item.id) + '/uninstall',
             body: {},

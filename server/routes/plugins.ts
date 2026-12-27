@@ -409,8 +409,8 @@ export async function handlePluginAction(
 
   if (action === 'uninstall') {
     await handleWrite(req, res, {
-      pluginId: id,
-      tokenFamily: 'plugins',
+      pluginId: IMPORT_ADMIN_PLUGIN_ID,
+      tokenFamily: 'import',
       actionFrom: 'pathTail',
       allowedActions: ['uninstall'],
       handler: async () => {
