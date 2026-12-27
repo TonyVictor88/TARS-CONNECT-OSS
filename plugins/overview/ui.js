@@ -1186,9 +1186,9 @@ function renderChainTopology(ui, state, services, ctx) {
     const mod = ui.el('div', 'ov-junction');
     mod.style.left = j.x + '%';
     mod.style.top = j.y + '%';
-    if (j.state === 'down') mod.classList.add('is-warn');
-    else if (j.state === 'degraded') mod.classList.add('is-warn');
-    else if (j.state === 'unknown') mod.classList.add('is-idle');
+    if (j.okCount === 0 && j.downCount > 0) mod.classList.add('is-down');
+    else if (j.okCount === 0 && j.warnCount > 0) mod.classList.add('is-warn');
+    else if (j.okCount === 0) mod.classList.add('is-idle');
     const tipParts = ['收束总线 · ' + j.count + ' 路分发'];
     if (j.okCount) tipParts.push(j.okCount + ' 正常');
     if (j.downCount) tipParts.push(j.downCount + ' 不可达');

@@ -5863,7 +5863,8 @@ a.plugin-chrome-ref-name:hover { color: var(--led-hi); text-decoration: underlin
   z-index: 2;
   cursor: default;
 }
-.ov-junction.is-warn { border-color: rgba(var(--warn-rgb), .55); }
+.ov-junction.is-down { border-color: rgba(var(--bad-rgb), .52); }
+.ov-junction.is-warn { border-color: rgba(var(--warn-rgb), .52); }
 .ov-junction.is-idle { border-color: var(--line-strong); color: var(--fg-3); }
 html[data-wireframe-glow='on'] .ov-junction {
   box-shadow: 0 0 8px rgba(var(--led-rgb), .18);
