@@ -3607,7 +3607,7 @@ export default {
               ? `\n用户刚补充的实时提示：${pendingSupplements.splice(0, pendingSupplements.length).join('；')}`
               : '';
             stepFeedback = (failedOrUnchanged
-              ? `第 ${step} 步执行了「${stepSummary}」，但画面几乎没变化（diff=${stepDiff}，连续未动 ${consecutiveNoChange} 次）！说明没点中握把/目标、坐标偏了、或旋转起点/半径/方向不对。请看最新截图与红叉「上次」立刻自检并换一组更准确的坐标/半径/方向或改用快捷键纠偏重试（严禁重复完全相同的参数）；若发现其实已完成则只简短汇报不再输出 ACTION。`
+              ? `第 ${step} 步已执行「${stepSummary}」（像素差分 diff=${stepDiff}，小人物移动或慢速动画时差分可能偏小）。请完全以最新截图的真实画面为准自检：如果画面其实在动/人物正在走，请顺势推进或 wait 等走完；如果确认没点中握把或方向/半径不对，请结合红叉「上次」换一组更准确的坐标/半径/方向纠偏重试（不要重复完全相同的参数）；若已完成则只简短汇报不再输出 ACTION。`
               : `第 ${step} 步已执行「${stepSummary}」（画面已变化 diff=${stepDiff}）。请仔细查看最新截图自检当前总目标是否已彻底完成：如果还没完成（例如机关还没转到位、路还没接上、人物还没走到终点），请直接输出下一批 [[ACTION:...]] 继续推进；如果已经彻底完成，只用一句简短口语汇报结果，不要输出任何 ACTION。`) + extraSupp;
             await new Promise((r) => setTimeout(r, 240));
           }

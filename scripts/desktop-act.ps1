@@ -599,10 +599,10 @@ public static class TarsActWin {
   if ($VerifyDiff) {
     $diffRect = Get-CaptureBoundsForDiff
     $preFull = Sample-Grayscale $diffRect.Left $diffRect.Top $diffRect.Width $diffRect.Height 64 36
-    if ($Mode -in @('click', 'dclick', 'rclick', 'invoke')) {
-      $ll = [Math]::Max($vs.Left, $px - 56)
-      $lt = [Math]::Max($vs.Top, $py - 56)
-      $preLocal = Sample-Grayscale $ll $lt 112 112 28 28
+    if ($Mode -in @('click', 'dclick', 'rclick', 'invoke', 'arc', 'drag')) {
+      $ll = [Math]::Max($vs.Left, $px - 80)
+      $lt = [Math]::Max($vs.Top, $py - 80)
+      $preLocal = Sample-Grayscale $ll $lt 160 160 32 32
     }
   }
 
@@ -814,19 +814,19 @@ public static class TarsActWin {
 
   # ==================== POST-ACTION DIFF VERIFICATION ====================
   if ($VerifyDiff -and $null -ne $diffRect -and $null -ne $preFull) {
-    Start-Sleep -Milliseconds 340
+    Start-Sleep -Milliseconds 360
     $postFull = Sample-Grayscale $diffRect.Left $diffRect.Top $diffRect.Width $diffRect.Height 64 36
-    $diffRatio = Compute-Diff $preFull $postFull 10
+    $diffRatio = Compute-Diff $preFull $postFull 6
     $localDiff = 0.0
     if ($null -ne $preLocal) {
-      $ll = [Math]::Max($vs.Left, $px - 56)
-      $lt = [Math]::Max($vs.Top, $py - 56)
-      $postLocal = Sample-Grayscale $ll $lt 112 112 28 28
-      $localDiff = Compute-Diff $preLocal $postLocal 10
+      $ll = [Math]::Max($vs.Left, $px - 80)
+      $lt = [Math]::Max($vs.Top, $py - 80)
+      $postLocal = Sample-Grayscale $ll $lt 160 160 32 32
+      $localDiff = Compute-Diff $preLocal $postLocal 6
     }
     $res.diffRatio = $diffRatio
     $res.localDiffRatio = $localDiff
-    $res.changed = ($diffRatio -ge 0.008 -or $localDiff -ge 0.03)
+    $res.changed = ($diffRatio -ge 0.0018 -or $localDiff -ge 0.012)
   }
 
   return $res
