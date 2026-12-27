@@ -87,11 +87,20 @@ public static class TarsHudWin32 {
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
+    public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
     public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_SHOWWINDOW = 0x0040;
+
+    public static void ExcludeFromCapture(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return;
+        SetWindowDisplayAffinity(hWnd, WDA_EXCLUDEFROMCAPTURE);
+    }
 
     public static void PinTopMost(IntPtr hWnd) {
         if (hWnd == IntPtr.Zero) return;
@@ -847,6 +856,7 @@ $null = $ttsPs.BeginInvoke()
 $orbWin.Add_SourceInitialized({
   $script:orbHwndRef = (New-Object System.Windows.Interop.WindowInteropHelper($orbWin)).Handle
   [TarsHudWin32]::SetClickThrough($script:orbHwndRef, [bool]$state.ClickThrough)
+  [TarsHudWin32]::ExcludeFromCapture($script:orbHwndRef)
   $src = [System.Windows.Interop.HwndSource]::FromHwnd($script:orbHwndRef)
   $src.AddHook({
     param($hwnd, $msg, $wParam, $lParam, [ref]$handled)
@@ -881,11 +891,18 @@ $orbWin.Add_SourceInitialized({
 $captionWin.Add_SourceInitialized({
   $ch = (New-Object System.Windows.Interop.WindowInteropHelper($captionWin)).Handle
   [TarsHudWin32]::SetClickThrough($ch, $true)
+  [TarsHudWin32]::ExcludeFromCapture($ch)
+})
+
+$inputWin.Add_SourceInitialized({
+  $ih = (New-Object System.Windows.Interop.WindowInteropHelper($inputWin)).Handle
+  [TarsHudWin32]::ExcludeFromCapture($ih)
 })
 
 $retWin.Add_SourceInitialized({
   $script:retHwndRef = (New-Object System.Windows.Interop.WindowInteropHelper($retWin)).Handle
   [TarsHudWin32]::SetClickThrough($script:retHwndRef, $true)
+  [TarsHudWin32]::ExcludeFromCapture($script:retHwndRef)
   $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
   [TarsHudWin32]::SpanVirtualScreen($script:retHwndRef, $vs.Left, $vs.Top, $vs.Width, $vs.Height)
 })
