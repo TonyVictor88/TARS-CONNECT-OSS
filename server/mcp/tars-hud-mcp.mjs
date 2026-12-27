@@ -64,6 +64,17 @@ const TOOLS = [
           type: 'string',
           description: 'Optional substring of a target window title to focus/capture (e.g. "Monument Valley", "Chrome").',
         },
+        region: {
+          type: 'object',
+          description: 'Optional normalized [0..1] sub-region {x, y, w, h} for native 1:1 zoomed inspection of small handles/buttons.',
+          properties: {
+            x: { type: 'number' },
+            y: { type: 'number' },
+            w: { type: 'number' },
+            h: { type: 'number' },
+          },
+          required: ['x', 'y', 'w', 'h'],
+        },
       },
     },
   },
@@ -85,7 +96,7 @@ const TOOLS = [
             properties: {
               kind: {
                 type: 'string',
-                enum: ['click', 'dclick', 'rclick', 'mark', 'arc', 'drag', 'key', 'hotkey', 'type', 'scroll', 'wait'],
+                enum: ['click', 'dclick', 'rclick', 'move', 'mark', 'arc', 'drag', 'key', 'hold_key', 'hotkey', 'type', 'scroll', 'wait'],
               },
               x: { type: 'number', description: 'Normalized X [0..1] for click/dclick/rclick/drag start' },
               y: { type: 'number', description: 'Normalized Y [0..1] for click/dclick/rclick/drag start' },
@@ -102,7 +113,7 @@ const TOOLS = [
               text: { type: 'string', description: 'Text to type for kind="type"' },
               submit: { type: 'boolean', description: 'Press Enter after typing' },
               delta: { type: 'number', description: 'Scroll wheel delta (negative=down, positive=up)' },
-              ms: { type: 'integer', description: 'Wait duration in milliseconds (80..2500) for kind="wait"' },
+              ms: { type: 'integer', description: 'Duration in milliseconds (50..2500) for kind="wait" or kind="hold_key"' },
               label: { type: 'string', description: 'Short human-readable label displayed beside virtual cursor' },
             },
             required: ['kind'],
@@ -141,6 +152,34 @@ const TOOLS = [
       required: ['anchor'],
     },
   },
+  {
+    name: 'hud_annotate',
+    description:
+      'Draw a click-through visual annotation (circle, box, arrow, or highlight) on the user screen without touching the mouse. Works in both read-only companion mode and control mode.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['circle', 'box', 'arrow', 'highlight'] },
+        x: { type: 'number', description: 'Normalized X [0..1] relative to last hud_observe' },
+        y: { type: 'number', description: 'Normalized Y [0..1] relative to last hud_observe' },
+        toX: { type: 'number', description: 'Arrow end X [0..1] for kind="arrow"' },
+        toY: { type: 'number', description: 'Arrow end Y [0..1] for kind="arrow"' },
+        w: { type: 'number', description: 'Optional box/circle width [0..1]' },
+        h: { type: 'number', description: 'Optional box height [0..1]' },
+        label: { type: 'string', description: 'Short label displayed beside the annotation' },
+      },
+      required: ['kind', 'x', 'y'],
+    },
+  },
+  {
+    name: 'hud_windows',
+    description:
+      'List all currently visible desktop application/game windows (title, foreground flag, bounds) so you can target any window with hud_observe(windowHint).',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+  },
 ];
 
 async function handleToolCall(name, args) {
@@ -148,6 +187,7 @@ async function handleToolCall(name, args) {
     const res = await postTars('/api/see/hud/tool-observe', 'hud-utterance', {
       scope: typeof args?.scope === 'string' ? args.scope : 'active',
       windowHint: typeof args?.windowHint === 'string' ? args.windowHint : '',
+      ...(args?.region && typeof args.region === 'object' ? { region: args.region } : {}),
     }, 15_000);
     if (!res.ok) {
       return { isError: true, content: [{ type: 'text', text: `hud_observe failed: ${res.error || 'unknown'}` }] };
@@ -197,6 +237,22 @@ async function handleToolCall(name, args) {
   if (name === 'hud_caption_pos') {
     const anchor = String(args?.anchor || 'auto').trim().toLowerCase();
     const res = await postTars('/api/see/hud/tool-caption-pos', 'hud-config', { anchor }, 6000);
+    return {
+      isError: res.ok === false,
+      content: [{ type: 'text', text: JSON.stringify(res) }],
+    };
+  }
+
+  if (name === 'hud_annotate') {
+    const res = await postTars('/api/see/hud/tool-annotate', 'hud-config', args || {}, 6000);
+    return {
+      isError: res.ok === false,
+      content: [{ type: 'text', text: JSON.stringify(res) }],
+    };
+  }
+
+  if (name === 'hud_windows') {
+    const res = await postTars('/api/see/hud/tool-windows', 'hud-utterance', {}, 6000);
     return {
       isError: res.ok === false,
       content: [{ type: 'text', text: JSON.stringify(res) }],

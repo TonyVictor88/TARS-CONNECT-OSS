@@ -16,7 +16,7 @@
 #   type    : Unicode text input via SendInput KEYEVENTF_UNICODE (never touches clipboard)
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('daemon', 'observe', 'capture', 'click', 'dclick', 'rclick', 'drag', 'arc', 'invoke', 'key', 'hotkey', 'scroll', 'type')]
+  [ValidateSet('daemon', 'observe', 'capture', 'windows', 'move', 'hold_key', 'click', 'dclick', 'rclick', 'drag', 'arc', 'invoke', 'key', 'hotkey', 'scroll', 'type')]
   [string]$Mode,
   [double]$X = 0.5,
   [double]$Y = 0.5,
@@ -390,11 +390,47 @@ public static class TarsActWin {
     [int]$RectWidth,
     [int]$RectHeight
   ) {
+  # ==================== WINDOWS LIST ====================
+  if ($Mode -eq 'windows') {
+    $wins = New-Object System.Collections.ArrayList
+    $fgNow = [TarsActWin]::GetForegroundWindow()
+    [void][TarsActWin]::EnumWindows({
+      param($hWnd, $lParam)
+      if (-not [TarsActWin]::IsWindowVisible($hWnd) -or [TarsActWin]::IsIconic($hWnd)) { return $true }
+      $sb = New-Object System.Text.StringBuilder 256
+      [void][TarsActWin]::GetWindowText($hWnd, $sb, 256)
+      $ttl = $sb.ToString().Trim()
+      if (-not $ttl -or [TarsActWin]::IsTarsOwnWindow($ttl)) { return $true }
+      $wr = New-Object TarsActWin+RECT
+      if ([TarsActWin]::GetVisibleWindowRect($hWnd, [ref]$wr)) {
+        $ww = $wr.Right - $wr.Left; $wh = $wr.Bottom - $wr.Top
+        if ($ww -ge 200 -and $wh -ge 120) {
+          [void]$wins.Add(@{
+            hwnd = [int64]$hWnd
+            title = $(if ($ttl.Length -gt 80) { $ttl.Substring(0, 80) } else { $ttl })
+            foreground = ($hWnd -eq $fgNow)
+            rect = @{ left = [int]$wr.Left; top = [int]$wr.Top; width = [int]$ww; height = [int]$wh }
+          })
+        }
+      }
+      return ($wins.Count -lt 24)
+    }, [IntPtr]::Zero)
+    return @{ ok = $true; mode = 'windows'; windows = $wins }
+  }
+
   # ==================== OBSERVE / CAPTURE ====================
   if ($Mode -eq 'observe' -or $Mode -eq 'capture') {
     $resolved = Resolve-TargetMonitor
     $capBounds = $resolved.bounds
     $targetHwnd = $resolved.hwnd
+    # Optional 1:1 native zoom crop (X=cropX, Y=cropY, ToX=cropW, ToY=cropH in [0..1])
+    if ($Mode -eq 'observe' -and $X -ge 0.0 -and $Y -ge 0.0 -and $ToX -gt 0.05 -and $ToY -gt 0.05 -and $ToX -le 1.0 -and $ToY -le 1.0) {
+      $zl = $capBounds.Left + [int][Math]::Round($X * $capBounds.Width)
+      $zt = $capBounds.Top + [int][Math]::Round($Y * $capBounds.Height)
+      $zw = [Math]::Max(80, [Math]::Min($capBounds.Left + $capBounds.Width - $zl, [int][Math]::Round($ToX * $capBounds.Width)))
+      $zh = [Math]::Max(60, [Math]::Min($capBounds.Top + $capBounds.Height - $zt, [int][Math]::Round($ToY * $capBounds.Height)))
+      $capBounds = New-Object System.Drawing.Rectangle($zl, $zt, $zw, $zh)
+    }
 
     $bmp = New-Object System.Drawing.Bitmap($capBounds.Width, $capBounds.Height)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -635,8 +671,8 @@ public static class TarsActWin {
     }
   }
 
-  # ==================== KEY ====================
-  if ($Mode -eq 'key') {
+  # ==================== KEY / HOLD_KEY ====================
+  if ($Mode -eq 'key' -or $Mode -eq 'hold_key') {
     $vkMap = @{
       space = 0x20; enter = 0x0D; esc = 0x1B; tab = 0x09; backspace = 0x08; delete = 0x2E
       left = 0x25; up = 0x26; right = 0x27; down = 0x28
@@ -656,10 +692,16 @@ public static class TarsActWin {
       return @{ ok = $false; error = "key_not_allowed: $kn" }
     }
     $vk = [uint16]$vkMap[$kn]
+    $holdMs = if ($Mode -eq 'hold_key') { [Math]::Max(50, [Math]::Min(2500, $ScrollDelta)) } else { 35 }
     [TarsActWin]::SendVk($vk, $false)
-    Start-Sleep -Milliseconds 35
+    Start-Sleep -Milliseconds $holdMs
     [TarsActWin]::SendVk($vk, $true)
-    $res = @{ ok = $true; mode = 'key'; key = $kn; focused = $focusedOk }
+    $res = @{ ok = $true; mode = $Mode; key = $kn; holdMs = $holdMs; focused = $focusedOk }
+  }
+  # ==================== MOVE (pure hover without clicking) ====================
+  elseif ($Mode -eq 'move') {
+    [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_MOVE, 0)
+    $res = @{ ok = $true; mode = 'move'; x = $nx; y = $ny; px = $px; py = $py }
   }
   # ==================== HOTKEY ====================
   elseif ($Mode -eq 'hotkey') {

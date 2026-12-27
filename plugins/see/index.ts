@@ -71,14 +71,17 @@ import {
 import { getForegroundUiaTree } from '../../server/data/local/uia-ops.ts';
 import {
   captureScreenJpeg,
+  listDesktopWindows,
   mapLocalToVirtualScreen,
   observeDesktop,
   performDesktopArcDrag,
   performDesktopClick,
   performDesktopDrag,
+  performDesktopHoldKey,
   performDesktopHotkey,
   performDesktopInvokePoint,
   performDesktopKey,
+  performDesktopMove,
   performDesktopScroll,
   performDesktopType,
   type ScreenInfo,
@@ -2712,6 +2715,12 @@ export default {
           const lastPtr = [...recentActions]
             .reverse()
             .find((a) => (a.kind === 'click' || a.kind === 'dclick' || a.kind === 'rclick' || a.kind === 'mark' || a.kind === 'arc') && Date.now() - a.ts < 5 * 60 * 1000) || null;
+          const regRaw = body?.region as { x?: unknown; y?: unknown; w?: unknown; h?: unknown } | undefined;
+          const region =
+            regRaw && Number.isFinite(Number(regRaw.x)) && Number.isFinite(Number(regRaw.y)) &&
+            Number.isFinite(Number(regRaw.w)) && Number.isFinite(Number(regRaw.h))
+              ? { x: Number(regRaw.x), y: Number(regRaw.y), w: Number(regRaw.w), h: Number(regRaw.h) }
+              : null;
           const obs = await observeDesktop({
             maxWidth: 1600,
             quality: 88,
@@ -2719,6 +2728,7 @@ export default {
             windowHint: windowHint || undefined,
             maxMarks: 42,
             lastClick: lastPtr ? { x: lastPtr.localX, y: lastPtr.localY } : null,
+            region,
           }).catch(() => null);
           if (!obs || !obs.ok) {
             return ctx.json(res, 502, { ok: false, error: obs?.error || 'observe_failed' });
@@ -2798,6 +2808,21 @@ export default {
               const dr = await performDesktopKey(act.key, { verify: doVerify, focusHwnd, screenRect: capRect });
               results.push({ kind: 'key', key: act.key, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH按键 ${act.key} (${label})`, ok: Boolean(dr.ok) });
+            } else if (kind === 'hold_key' && typeof act.key === 'string') {
+              const holdMs = Math.max(50, Math.min(2500, Math.round(Number(act.ms) || 400)));
+              hudBus.setStatus('acting', `长按 ${act.key} ${holdMs}ms`);
+              const dr = await performDesktopHoldKey(act.key, holdMs, { verify: doVerify, focusHwnd, screenRect: capRect });
+              results.push({ kind: 'hold_key', key: act.key, ms: holdMs, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH长按 ${act.key} (${holdMs}ms)`, ok: Boolean(dr.ok) });
+            } else if (kind === 'move' && Number.isFinite(Number(act.x)) && Number.isFinite(Number(act.y))) {
+              const nx = Math.max(0, Math.min(1, Number(act.x)));
+              const ny = Math.max(0, Math.min(1, Number(act.y)));
+              const m = mapLocalToVirtualScreen(nx, ny, capRect, capVs);
+              hudBus.setStatus('acting', label || '悬停');
+              hudBus.setReticle({ kind: 'circle', x: m.vsX, y: m.vsY, label: label || '悬停' });
+              const dr = await performDesktopMove(m.vsX, m.vsY, { verify: doVerify, focusHwnd, screenRect: capRect });
+              results.push({ kind: 'move', x: nx, y: ny, ok: Boolean(dr.ok), changed: dr.changed, error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH悬停 (${nx.toFixed(2)},${ny.toFixed(2)})`, ok: Boolean(dr.ok) });
             } else if (kind === 'hotkey' && typeof act.combo === 'string') {
               hudBus.setStatus('acting', `组合键 ${act.combo}`);
               const dr = await performDesktopHotkey(act.combo, { verify: doVerify, focusHwnd, screenRect: capRect });
@@ -2895,6 +2920,48 @@ export default {
           else existingPos.captionAnchor = anchor;
           writeFileSync(posFilePath, JSON.stringify(existingPos), 'utf8');
           ctx.json(res, 200, { ok: true, anchor });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
+
+    ctx.addRoute('POST', '/api/see/hud/tool-annotate', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['tool-annotate', 'hud-config', 'reticle'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const kindRaw = String(body?.kind || 'circle').trim().toLowerCase();
+          const kind = (kindRaw === 'box' || kindRaw === 'arrow' || kindRaw === 'highlight') ? kindRaw : 'circle';
+          const capRect: ScreenRect | null = lastToolObs?.rect || null;
+          const capVs: ScreenRect | null = lastToolObs?.vs || null;
+          const m = mapLocalToVirtualScreen(Number(body?.x ?? 0.5), Number(body?.y ?? 0.5), capRect, capVs);
+          const toM = (Number.isFinite(Number(body?.toX)) && Number.isFinite(Number(body?.toY)))
+            ? mapLocalToVirtualScreen(Number(body?.toX), Number(body?.toY), capRect, capVs)
+            : null;
+          const r = hudBus.setReticle({
+            kind,
+            x: m.vsX,
+            y: m.vsY,
+            ...(toM ? { toX: toM.vsX, toY: toM.vsY } : {}),
+            ...(Number.isFinite(Number(body?.w)) ? { w: Number(body?.w) } : {}),
+            ...(Number.isFinite(Number(body?.h)) ? { h: Number(body?.h) } : {}),
+            label: typeof body?.label === 'string' ? body.label.slice(0, 32) : '',
+          });
+          ctx.json(res, r.ok ? 200 : 400, r);
+        },
+      });
+    }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
+
+    ctx.addRoute('POST', '/api/see/hud/tool-windows', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['tool-windows', 'hud-utterance', 'utterance'],
+        actionFrom: 'pathTail',
+        handler: async () => {
+          const data = await listDesktopWindows();
+          ctx.json(res, data.ok ? 200 : 502, data);
         },
       });
     }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
@@ -3027,19 +3094,19 @@ export default {
               ? '键鼠操控模式（已授权调用 hud_act 执行点击/双击/圆弧转轮/拖动/键盘输入）'
               : '伴随只读模式（仅看屏与语音交流，勿调用 hud_act）';
             const dshPrompt =
-              `[桌面自主陪伴 · ${modeDesc}]\n` +
+              `[桌面自主陪伴专属会话 · ${modeDesc}]\n` +
               `用户通过桌面悬浮窗语音对你说：「${text}」\n` +
               `请直接使用你的原生 MCP 工具完成任务：\n` +
-              `1) 调 hud_observe 看干净高清窗口截图（浮窗已自动隐身，不会挡画面）；\n` +
+              `1) 调 hud_observe 看干净高清窗口截图（浮窗已自动隐身；需要看清小机关/小按钮时可传 region:{x,y,w,h} 原生1:1局部放大），找窗口可调 hud_windows；\n` +
               `2) 操作前和每阶段推进时调 hud_say(text) 实时简短口语播报（1-2句自然口语，无Markdown），让用户边看边听；\n` +
-              `3) 在键鼠操控模式下，调 hud_act(actions) 执行精准点击/圆弧旋转/拖动/键盘（支持单次1-6步连贯动作），每次操作后调 hud_observe 自检直到目标真正完成，不要只做一步就停；\n` +
+              `3) 键鼠操控模式下调 hud_act(actions) 执行精准 click/dclick/rclick/move/arc/drag/key/hold_key/hotkey/type/scroll/wait（单次支持1-6步连贯动作），每次操作后调 hud_observe 自检直到目标真正完成；只读模式下可调 hud_annotate 画圈/箭头指引；\n` +
               `4) 如需把字幕框挪到最空旷角落可调 hud_caption_pos。\n` +
               `（注意：回复不要发到 QQ，所有对用户的口语播报请通过 hud_say 或最终简短回复输出。）`;
             const fetchChatMessages = async (): Promise<Array<{ id?: string; role?: string; text?: string; at?: number | string }>> => {
               const ctl = new AbortController();
               const timer = setTimeout(() => ctl.abort(), 3500);
               try {
-                const r = await fetch(`${selfOrigin}/api/chat/state?key=console:owner`, { method: 'GET', signal: ctl.signal });
+                const r = await fetch(`${selfOrigin}/api/chat/state?key=console:watch`, { method: 'GET', signal: ctl.signal });
                 if (!r.ok) return [];
                 const j = (await r.json().catch(() => ({}))) as { messages?: Array<{ id?: string; role?: string; text?: string; at?: number | string }> };
                 return Array.isArray(j.messages) ? j.messages : [];
@@ -3063,7 +3130,7 @@ export default {
                 const chatResp = await fetch(`${selfOrigin}/api/chat/send`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json', 'X-Tars-Token': tokData.token },
-                  body: JSON.stringify({ text: dshPrompt, source: 'see-hud-dsh' }),
+                  body: JSON.stringify({ key: 'console:watch', text: dshPrompt, source: 'see-hud-dsh' }),
                 });
                 const chatJson = (await chatResp.json().catch(() => ({}))) as {
                   ok?: boolean; reply?: string; text?: string; queued?: boolean; assistant?: { text?: string }; error?: string;

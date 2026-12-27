@@ -315,9 +315,10 @@ export async function observeDesktop(opts?: {
   screenIndex?: number;
   maxMarks?: number;
   lastClick?: { x: number; y: number } | null;
+  region?: { x: number; y: number; w: number; h: number } | null;
 }): Promise<ScreenCaptureResult> {
-  const maxWidth = Math.max(320, Math.min(1440, Math.round(opts?.maxWidth ?? 1280)));
-  const quality = Math.max(30, Math.min(88, Math.round(opts?.quality ?? 74)));
+  const maxWidth = Math.max(320, Math.min(1600, Math.round(opts?.maxWidth ?? 1280)));
+  const quality = Math.max(30, Math.min(92, Math.round(opts?.quality ?? 74)));
   const scope = opts?.scope || 'active';
   const maxMarks = Math.max(10, Math.min(60, Math.round(opts?.maxMarks ?? 42)));
   const windowHint = opts?.windowHint ? opts.windowHint.trim().slice(0, 80) : '';
@@ -325,9 +326,16 @@ export async function observeDesktop(opts?: {
   const hasLc = Boolean(opts?.lastClick && Number.isFinite(opts.lastClick.x) && Number.isFinite(opts.lastClick.y));
   const lastClickX = hasLc ? Math.max(0, Math.min(1, Number(opts?.lastClick?.x))) : -1;
   const lastClickY = hasLc ? Math.max(0, Math.min(1, Number(opts?.lastClick?.y))) : -1;
+  const reg = opts?.region;
+  const hasReg = Boolean(reg && Number.isFinite(reg.x) && Number.isFinite(reg.y) && Number.isFinite(reg.w) && Number.isFinite(reg.h) && reg.w > 0.05 && reg.h > 0.05);
+  const rx = hasReg ? Math.max(0, Math.min(0.95, Number(reg!.x))) : -1;
+  const ry = hasReg ? Math.max(0, Math.min(0.95, Number(reg!.y))) : -1;
+  const rw = hasReg ? Math.max(0.06, Math.min(1, Number(reg!.w))) : 0;
+  const rh = hasReg ? Math.max(0.06, Math.min(1, Number(reg!.h))) : 0;
 
   const fast = await callDaemon<ScreenCaptureResult>({
     mode: 'observe', maxWidth, quality, scope, maxMarks, windowHint, screenIndex, lastClickX, lastClickY,
+    x: rx, y: ry, toX: rw, toY: rh,
   }, 6000);
   if (fast && typeof fast.ok === 'boolean') return fast;
 
@@ -605,4 +613,57 @@ export async function performDesktopArcDrag(
   ];
   appendVerifyArgs(args, opts);
   return runScript<DesktopActionResult>(args, 8000);
+}
+
+export async function performDesktopMove(
+  vsX: number,
+  vsY: number,
+  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null },
+): Promise<DesktopActionResult> {
+  const nx = Math.max(0, Math.min(1, Number(vsX) || 0));
+  const ny = Math.max(0, Math.min(1, Number(vsY) || 0));
+  const sr = opts?.screenRect;
+  const fast = await callDaemon<DesktopActionResult>({
+    mode: 'move', x: nx, y: ny,
+    focusHwnd: opts?.focusHwnd || 0,
+    verifyDiff: Boolean(opts?.verify),
+    rectLeft: sr ? Math.round(sr.left) : 0,
+    rectTop: sr ? Math.round(sr.top) : 0,
+    rectWidth: sr ? Math.round(sr.width) : 0,
+    rectHeight: sr ? Math.round(sr.height) : 0,
+  }, 4500);
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
+  return runScript<DesktopActionResult>(['-Mode', 'move', '-X', nx.toFixed(5), '-Y', ny.toFixed(5)], 5000);
+}
+
+export async function performDesktopHoldKey(
+  key: string,
+  holdMs: number,
+  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null },
+): Promise<DesktopActionResult> {
+  const k = String(key || '').trim().toLowerCase();
+  if (!ALLOWED_KEYS.has(k)) {
+    return { ok: false, error: `key_not_allowed:${k}` };
+  }
+  const ms = Math.max(50, Math.min(2500, Math.round(Number(holdMs) || 400)));
+  const sr = opts?.screenRect;
+  const fast = await callDaemon<DesktopActionResult>({
+    mode: 'hold_key', key: k, scrollDelta: ms,
+    focusHwnd: opts?.focusHwnd || 0,
+    verifyDiff: Boolean(opts?.verify),
+    rectLeft: sr ? Math.round(sr.left) : 0,
+    rectTop: sr ? Math.round(sr.top) : 0,
+    rectWidth: sr ? Math.round(sr.width) : 0,
+    rectHeight: sr ? Math.round(sr.height) : 0,
+  }, ms + 4500);
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
+  return runScript<DesktopActionResult>(['-Mode', 'hold_key', '-Key', k, '-ScrollDelta', String(ms)], ms + 5000);
+}
+
+export async function listDesktopWindows(): Promise<{ ok: boolean; windows?: Array<{ hwnd: number; title: string; foreground: boolean; rect: ScreenRect }>; error?: string }> {
+  const fast = await callDaemon<{ ok: boolean; windows?: Array<{ hwnd: number; title: string; foreground: boolean; rect: ScreenRect }>; error?: string }>({ mode: 'windows' }, 4500);
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  return runScript<{ ok: boolean; windows?: Array<{ hwnd: number; title: string; foreground: boolean; rect: ScreenRect }>; error?: string }>(['-Mode', 'windows'], 5000);
 }
