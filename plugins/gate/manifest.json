@@ -295,8 +295,8 @@
     },
     {
       "id": "game-mode",
-      "family": "safety-supervisor",
-      "label": "游戏模式开关",
+      "family": "game-mode",
+      "label": "游戏免打扰模式",
       "path": "/api/gate/game-mode",
       "method": "POST",
       "style": "warn",

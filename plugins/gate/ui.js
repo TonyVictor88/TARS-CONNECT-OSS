@@ -660,67 +660,80 @@ export default {
         lockBtn.click();
       }
     });
-    const masterBtnBar = ui.el('div', '');
-    masterBtnBar.style.display = 'flex';
-    masterBtnBar.style.flexWrap = 'wrap';
-    masterBtnBar.style.gap = '8px';
-    masterBtnBar.style.alignItems = 'center';
-    masterBtnBar.appendChild(lockBtn);
-
     let gameModeOn = false;
-    const gameModeBtn = ui.el('button', 'opt-btn gate-game-btn', '游戏模式：读取中…');
-    gameModeBtn.type = 'button';
-    gameModeBtn.title = '开启后立即停用 TTS (:9888) 与本地小脑 (:8085) 释放显存，并将 Vivian 切到机械模式';
-    const paintGameModeBtn = (on) => {
+    const gameModeDef = { key: 'gameMode', label: '游戏免打扰模式', onText: '已开启', offText: '未开启' };
+    const gameRefs = buildRow(ui, gameModeDef, false);
+    gameRefs.label.textContent = '读取中';
+    gameRefs.src.textContent = '停TTS/小脑·机械模式';
+    gameRefs.row.title = '开启后立即停用 TTS (:9888) 与本地小脑 (:8085) 释放显存，并将 Vivian 切到机械模式';
+    const paintGameMode = (on, updatedAt) => {
       gameModeOn = Boolean(on);
-      gameModeBtn.textContent = gameModeOn ? '游戏模式：开（释放显存中）' : '游戏模式：关';
-      gameModeBtn.classList.toggle('is-active', gameModeOn);
+      gameRefs.label.textContent = gameModeOn ? gameModeDef.onText : gameModeDef.offText;
+      gameRefs.sw.setAttribute('aria-checked', String(gameModeOn));
+      gameRefs.src.textContent = gameModeOn ? '已释显存·机械模式' : '常规模式';
+      if (updatedAt) {
+        const d = new Date(updatedAt);
+        if (!Number.isNaN(d.getTime())) gameRefs.time.textContent = d.toTimeString().slice(0, 8);
+      }
     };
     const loadGameMode = async () => {
       try {
         const gm = await ctx.api.get('/api/gate/game-mode');
-        paintGameModeBtn(Boolean(gm && gm.enabled));
+        paintGameMode(Boolean(gm && gm.enabled), gm && gm.updatedAt);
       } catch (err) {
-        gameModeBtn.textContent = '游戏模式：未知';
-        if (resultEl) resultEl.textContent = '读取游戏模式失败：' + String((err && err.message) || err);
+        gameRefs.label.textContent = '未知';
+        gameRefs.errEl.textContent = '读取失败：' + String((err && err.message) || err);
       }
     };
-    gameModeBtn.addEventListener('click', async () => {
+    const toggleGameMode = async () => {
+      if (gameRefs.busy) return;
       const want = !gameModeOn;
-      gameModeBtn.disabled = true;
-      gameModeBtn.textContent = want ? '正在释放显存…' : '正在恢复日常模式…';
+      setBusy(gameRefs, true);
+      gameRefs.errEl.textContent = '';
       try {
         const res = await postWithWriteGate(ctx, {
           pluginId: PLUGIN_ID,
-          family: 'safety-supervisor',
+          family: 'game-mode',
           action: 'game-mode',
           url: '/api/gate/game-mode',
           body: { enabled: want },
-          buttonEl: gameModeBtn,
           lockKey: 'gate-game-mode',
           timeoutMs: 14_000,
         });
         if (res && res.ok && res.data && res.data.ok) {
-          paintGameModeBtn(res.data.enabled);
+          paintGameMode(res.data.enabled, new Date().toISOString());
           const steps = res.data.steps || {};
-          if (resultEl) {
-            resultEl.textContent = res.data.enabled
-              ? '已开启游戏模式：TTS=' + (steps.ttsStopped ? '已停' : '待确认') + ' · 小脑=' + (steps.smallBrainStopped ? '已停' : '待确认') + ' · Vivian=机械模式(subtick)'
-              : '已关闭游戏模式：Vivian 已恢复 ' + (steps.lowPowerMode || 'vrr') + (steps.ttsNote ? '（' + steps.ttsNote + '）' : '');
-          }
+          showResult(
+            rootRefs,
+            true,
+            res.data.enabled
+              ? '游戏免打扰模式已开启：TTS=' + (steps.ttsStopped ? '已停' : '待确认') + ' · 小脑=' + (steps.smallBrainStopped ? '已停' : '待确认') + ' · Vivian=机械模式'
+              : '游戏免打扰模式已关闭：Vivian 已恢复 ' + (steps.lowPowerMode || 'vrr') + (steps.ttsNote ? '（' + steps.ttsNote + '）' : ''),
+          );
         } else {
-          paintGameModeBtn(gameModeOn);
-          if (resultEl) resultEl.textContent = '切换游戏模式失败：' + String((res && res.error) || 'unknown');
+          paintGameMode(gameModeOn);
+          const msg = '切换失败：' + String((res && res.error) || 'unknown');
+          gameRefs.errEl.textContent = msg;
+          showResult(rootRefs, false, msg);
         }
       } catch (err) {
-        paintGameModeBtn(gameModeOn);
-        if (resultEl) resultEl.textContent = '切换游戏模式失败：' + String((err && err.message) || err);
+        paintGameMode(gameModeOn);
+        const msg = '切换失败：' + String((err && err.message) || err);
+        gameRefs.errEl.textContent = msg;
+        showResult(rootRefs, false, msg);
       } finally {
-        gameModeBtn.disabled = false;
+        setBusy(gameRefs, false);
+      }
+    };
+    gameRefs.sw.addEventListener('click', () => { void toggleGameMode(); });
+    gameRefs.sw.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        void toggleGameMode();
       }
     });
-    masterBtnBar.appendChild(gameModeBtn);
-    master.appendChild(masterBtnBar);
+    master.appendChild(gameRefs.row);
+    master.appendChild(lockBtn);
     shell.appendChild(master);
     void loadGameMode();
 
@@ -786,7 +799,7 @@ export default {
       actionHost.style.maxWidth = '100%';
       sbOverview.head.appendChild(actionHost);
       ctx.actions.render(actionHost, { family: 'safety-supervisor', selection: [] });
-      const hiddenLabels = new Set(['应用闸位', '审计上报', '提案裁决', '快照回滚', '检查新增资源', '暂缓拒绝资源', '更新主控口径', '更新跨通道承诺', '游戏模式开关']);
+      const hiddenLabels = new Set(['应用闸位', '审计上报', '提案裁决', '快照回滚', '检查新增资源', '暂缓拒绝资源', '更新主控口径', '更新跨通道承诺']);
       Array.from(actionHost.children).forEach((btn) => {
         if (hiddenLabels.has(String(btn.textContent || '').trim())) {
           btn.style.display = 'none';
