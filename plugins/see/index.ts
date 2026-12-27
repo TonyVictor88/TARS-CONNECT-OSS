@@ -2215,6 +2215,22 @@ export default {
       return out;
     }
 
+    function readGlobalBrainSelection(): { provider: string; model: string } | null {
+      try {
+        const cfgPath = path.join(process.cwd(), 'qq-bridge', 'config.json');
+        if (!existsSync(cfgPath)) return null;
+        const parsed = JSON.parse(readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, '')) as {
+          dsh?: { provider?: unknown; model?: unknown };
+        };
+        const provider = String(parsed?.dsh?.provider || '').trim();
+        const model = String(parsed?.dsh?.model || '').trim();
+        if (!provider && !model) return null;
+        return { provider, model };
+      } catch {
+        return null;
+      }
+    }
+
     function discoverOnlineMultimodalCandidates(): Array<{ base: string; model: string; apiKey: string; label: string; isCloud: boolean }> {
       const list: Array<{ base: string; model: string; apiKey: string; label: string; isCloud: boolean }> = [];
       const seen = new Set<string>();
@@ -2228,7 +2244,29 @@ export default {
         list.push({ base: cleanBase, model: cleanModel, apiKey, label, isCloud });
       };
 
-      // 1. TARS persisted OpenAI-compatible online brain (works in both OSS Lite and Full mode)
+      const globalBrain = readGlobalBrainSelection();
+      const credEnv = readEnvFileKeys(path.join(process.cwd(), 'vivian', 'bin', 'credentials.env'));
+      const envOf = (k: string) => (process.env[k] || credEnv[k] || '').trim();
+      const deepseekKey = envOf('DEEPSEEK_API_KEY');
+      const geminiKey = envOf('GEMINI_API_KEY');
+      const maruKey = envOf('MARU_CODE_API_KEY');
+      const dsBase = process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/v1';
+
+      // 1. Follow global brain selection (qq-bridge/config.json dsh.provider + dsh.model) FIRST
+      if (globalBrain && globalBrain.provider && globalBrain.provider !== 'lmc') {
+        const gp = globalBrain.provider.toLowerCase();
+        const gm = globalBrain.model;
+        if (gp.includes('deepseek') && deepseekKey) {
+          if (gm) pushCand(dsBase, gm, deepseekKey, `全局 ${globalBrain.provider}/${gm}`, true);
+          pushCand(dsBase, 'deepseek-chat', deepseekKey, `全局 ${globalBrain.provider}/deepseek-chat`, true);
+        } else if ((gp.includes('google') || gp.includes('gemini')) && geminiKey) {
+          pushCand('https://generativelanguage.googleapis.com/v1beta/openai', gm || 'gemini-2.5-flash', geminiKey, `全局 ${globalBrain.provider}/${gm || 'gemini-2.5-flash'}`, true);
+        } else if (gp.includes('maru') && maruKey && gm) {
+          pushCand('https://api.muteki.site/v1', gm, maruKey, `全局 ${globalBrain.provider}/${gm}`, true);
+        }
+      }
+
+      // 2. TARS persisted OpenAI-compatible online brain (works in both OSS Lite and Full mode)
       try {
         const lite = readPersistedLiteRuntimeConfig();
         if (lite.baseUrl && lite.model) {
@@ -2238,20 +2276,10 @@ export default {
         /* ignore */
       }
 
-      // 2. DSH online multimodal providers (credentials.env / process.env, strictly server-side in-memory)
-      const credEnv = readEnvFileKeys(path.join(process.cwd(), 'vivian', 'bin', 'credentials.env'));
-      const envOf = (k: string) => (process.env[k] || credEnv[k] || '').trim();
-      const deepseekKey = envOf('DEEPSEEK_API_KEY');
+      // 3. Remaining DSH online multimodal fallbacks
       if (deepseekKey) {
-        pushCand(
-          (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/v1'),
-          process.env.TARS_HUD_DEEPSEEK_MODEL || 'deepseek-chat',
-          deepseekKey,
-          'dsh-deepseek',
-          true,
-        );
+        pushCand(dsBase, process.env.TARS_HUD_DEEPSEEK_MODEL || 'deepseek-chat', deepseekKey, 'dsh-deepseek', true);
       }
-      const geminiKey = envOf('GEMINI_API_KEY');
       if (geminiKey) {
         pushCand(
           'https://generativelanguage.googleapis.com/v1beta/openai',
