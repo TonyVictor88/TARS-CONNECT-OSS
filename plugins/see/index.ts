@@ -1611,7 +1611,14 @@ export default {
     }, { readOnly: true, timeoutMs: 5000 });
 
     ctx.addRoute('GET', '/api/see/hud/state', async (_req, res) => {
-      const snap = hudBus.getSnapshot();
+      let snap = hudBus.getSnapshot();
+      if (snap.config.mode === 'control' && !isDesktopGateAllowed()) {
+        const downgraded = hudBus.setMode('companion');
+        if (downgraded.ok) {
+          saveHudConfig(downgraded.config);
+          snap = hudBus.getSnapshot();
+        }
+      }
       const effectiveTts = resolveEffectiveTts(snap.config);
       const [asrProbe, ttsProbe, overlay] = await Promise.all([
         snap.config.asrBackend === 'browser-webspeech'

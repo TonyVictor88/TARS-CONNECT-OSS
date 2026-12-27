@@ -548,7 +548,7 @@ def create_app(
 
     initial_devs = _list_audio_devices()
     state: dict[str, Any] = {
-        "micDevice": initial_devs.get("defaultInput") or "default",
+        "micDevice": "default",
         "outputDevice": initial_devs.get("defaultOutput") or "default",
         "loopbackDevice": initial_devs.get("defaultLoopback") or "default",
         "micListening": False,

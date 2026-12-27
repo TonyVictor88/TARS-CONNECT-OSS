@@ -149,7 +149,7 @@ function inRange(r, now, ms) {
 }
 
 function isChat(r) {
-  return (r.sendCount || 0) > 0;
+  return (r.sendCount || 0) > 0 || (r.recvCount || 0) > 0;
 }
 
 function closestScroller(node) {
@@ -505,7 +505,7 @@ export default {
     const root = ui.el('div', 'blocks');
     const state = {
       bodyBox: null, lastSig: '',
-      range: '24h', chatOnly: false, rounds: null, lastResult: null,
+      range: '24h', chatOnly: true, rounds: null, lastResult: null,
       tui: null, snowEntries: [], snowNoise: [],
       filterNoise: true, expandNoise: false,
       renderedEntries: [], renderedKeys: [], controls: null,
