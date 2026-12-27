@@ -36963,9 +36963,35 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             totalSynced += sync?.synced?.length ?? 0;
           }
           if (groupIds.length) saveSocialV2State();
-          const extra = clearedGroups > 0
-            ? `（已清除 ${clearedGroups} 个角色分组覆盖，同步 ${totalSynced} 个子代理）`
-            : '';
+          // 同步热切 dsh-superagent 托管的活跃房间会话（避免旧房间仍锁在原模型）
+          let syncedRooms = 0;
+          try {
+            const dshBase = String(api?.baseUrl || cfg.dsh?.baseUrl || 'http://127.0.0.1:3220').replace(/\/+$/, '');
+            const rcRes = await withTimeout(fetch(`${dshBase}/api/vivian/rooms-context`), 3000, 'DSH rooms-context');
+            if (rcRes?.ok) {
+              const rc = await rcRes.json().catch(() => null);
+              const roomList = Array.isArray(rc?.rooms) ? rc.rooms : [];
+              const roomBody = JSON.stringify({
+                provider: target.provider,
+                model: target.model,
+                ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+              });
+              for (const rm of roomList) {
+                if (!rm?.roomKey || rm.isMaster) continue;
+                const rr = await withTimeout(fetch(`${dshBase}/orchestrator/api/rooms/${encodeURIComponent(rm.roomKey)}/model`, {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json', 'x-orchestrator-request': '1' },
+                  body: roomBody,
+                }), 3000, `DSH room model ${rm.roomKey}`).catch(() => null);
+                if (rr?.ok) syncedRooms += 1;
+              }
+            }
+          } catch { /* best-effort superagent room sync */ }
+          const partsMsg = [];
+          if (clearedGroups > 0) partsMsg.push(`已清除 ${clearedGroups} 个角色分组覆盖`);
+          if (syncedRooms > 0) partsMsg.push(`已热切 ${syncedRooms} 个活跃房间`);
+          else if (totalSynced > 0) partsMsg.push(`同步 ${totalSynced} 个子代理`);
+          const extra = partsMsg.length ? `（${partsMsg.join('，')}）` : '';
           return { handled: true, reply: `已全局切到：${result.model}${extra}` };
         }
         let groupId = currentGroup?.id ?? '';
