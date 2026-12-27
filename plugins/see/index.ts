@@ -2241,16 +2241,6 @@ export default {
       // 2. DSH online multimodal providers (credentials.env / process.env, strictly server-side in-memory)
       const credEnv = readEnvFileKeys(path.join(process.cwd(), 'vivian', 'bin', 'credentials.env'));
       const envOf = (k: string) => (process.env[k] || credEnv[k] || '').trim();
-      const geminiKey = envOf('GEMINI_API_KEY');
-      if (geminiKey) {
-        pushCand(
-          'https://generativelanguage.googleapis.com/v1beta/openai',
-          process.env.TARS_HUD_GEMINI_MODEL || 'gemini-2.5-flash',
-          geminiKey,
-          'dsh-gemini',
-          true,
-        );
-      }
       const deepseekKey = envOf('DEEPSEEK_API_KEY');
       if (deepseekKey) {
         pushCand(
@@ -2258,6 +2248,16 @@ export default {
           process.env.TARS_HUD_DEEPSEEK_MODEL || 'deepseek-chat',
           deepseekKey,
           'dsh-deepseek',
+          true,
+        );
+      }
+      const geminiKey = envOf('GEMINI_API_KEY');
+      if (geminiKey) {
+        pushCand(
+          'https://generativelanguage.googleapis.com/v1beta/openai',
+          process.env.TARS_HUD_GEMINI_MODEL || 'gemini-2.5-flash',
+          geminiKey,
+          'dsh-gemini',
           true,
         );
       }
