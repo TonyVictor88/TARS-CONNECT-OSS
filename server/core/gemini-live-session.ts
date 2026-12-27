@@ -301,11 +301,13 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
           }
         });
 
-        socket.addEventListener('close', () => {
+        socket.addEventListener('close', (ev: CloseEvent) => {
           clearTimeout(openTimer);
           ws = null;
+          const reason = ev && (ev.reason || ev.code) ? `ws_close_${ev.code || 0}${ev.reason ? ':' + String(ev.reason).slice(0, 120) : ''}` : null;
           if (!closing && state === 'live') {
             state = 'stopped';
+            if (reason && !lastError) lastError = reason;
             notifyStatus();
           }
         });
@@ -347,7 +349,6 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
     const ok = sendJson({
       event_type: 'input.video.append',
       data: jpegBase64,
-      mime_type: 'image/jpeg',
     });
     if (ok) {
       framesSent += 1;

@@ -344,7 +344,7 @@ test('Gemini Live v1beta session streams 1fps video frames, immediate text turns
 
   assert.equal(session.sendVideoFrame('QUFB'), true);
   assert.equal(sentFrames[1].event_type, 'input.video.append');
-  assert.equal(sentFrames[1].mime_type, 'image/jpeg');
+  assert.equal(sentFrames[1].data, 'QUFB');
 
   assert.equal(session.sendUserText('打开纪念碑谷', true), true);
   assert.equal(sentFrames[2].event_type, 'input');

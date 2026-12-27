@@ -2487,7 +2487,7 @@ export default {
               if (liveFrameInflight || !liveSession || liveSession.getStatus().state !== 'live') return;
               liveFrameInflight = true;
               try {
-                const cap = await captureScreenJpeg(1024, 66, 'screen').catch(() => null);
+                const cap = await captureScreenJpeg(640, 52, 'screen').catch(() => null);
                 if (cap && cap.ok && cap.imageBase64 && liveSession && liveSession.getStatus().state === 'live') {
                   liveSession.sendVideoFrame(cap.imageBase64);
                 }
