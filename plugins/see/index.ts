@@ -2244,13 +2244,15 @@ export default {
       }
     }
 
-    function discoverOnlineMultimodalCandidates(): Array<{ base: string; model: string; apiKey: string; label: string; isCloud: boolean }> {
+    function discoverOnlineMultimodalCandidates(forVision = true): Array<{ base: string; model: string; apiKey: string; label: string; isCloud: boolean }> {
       const list: Array<{ base: string; model: string; apiKey: string; label: string; isCloud: boolean }> = [];
       const seen = new Set<string>();
+      const isTextOnlyModel = (m: string) => /^(deepseek-chat|deepseek-reasoner)$/i.test(m.trim());
       const pushCand = (base: string, model: string, apiKey: string, label: string, isCloud: boolean) => {
         const cleanBase = base.trim().replace(/\/+$/, '');
         const cleanModel = model.trim();
         if (!cleanBase || !cleanModel) return;
+        if (forVision && isTextOnlyModel(cleanModel)) return;
         const key = `${cleanBase}|${cleanModel}`;
         if (seen.has(key)) return;
         seen.add(key);
@@ -2271,7 +2273,7 @@ export default {
         const gm = globalBrain.model;
         if (gp.includes('deepseek') && deepseekKey) {
           if (gm) pushCand(dsBase, gm, deepseekKey, `全局 ${globalBrain.provider}/${gm}`, true);
-          pushCand(dsBase, 'deepseek-chat', deepseekKey, `全局 ${globalBrain.provider}/deepseek-chat`, true);
+          if (!forVision) pushCand(dsBase, 'deepseek-chat', deepseekKey, `全局 ${globalBrain.provider}/deepseek-chat`, true);
         } else if ((gp.includes('google') || gp.includes('gemini')) && geminiKey) {
           pushCand('https://generativelanguage.googleapis.com/v1beta/openai', gm || 'gemini-2.5-flash', geminiKey, `全局 ${globalBrain.provider}/${gm || 'gemini-2.5-flash'}`, true);
         } else if (gp.includes('maru') && maruKey && gm) {
@@ -2289,8 +2291,8 @@ export default {
         /* ignore */
       }
 
-      // 3. Remaining DSH online multimodal fallbacks
-      if (deepseekKey) {
+      // 3. Remaining DSH online multimodal fallbacks (never fall back to text-only deepseek-chat when vision is required)
+      if (deepseekKey && !forVision) {
         pushCand(dsBase, process.env.TARS_HUD_DEEPSEEK_MODEL || 'deepseek-chat', deepseekKey, 'dsh-deepseek', true);
       }
       if (geminiKey) {
@@ -2845,7 +2847,7 @@ export default {
             thinkMode: boolean,
             onSentence?: (sentence: string) => void,
           ): Promise<{ raw: string; reasoning: string; model: string; ms: number; streamedSpoken: boolean } | null> => {
-            const onlineCands = discoverOnlineMultimodalCandidates();
+            const onlineCands = discoverOnlineMultimodalCandidates(withVision);
             const chosenPrimary = withVision
               ? primaryModels.visionModel
               : (thinkMode
@@ -2960,8 +2962,12 @@ export default {
                     console.log(`[see:brain] model=${cand.model} vision=${withVision} think=${cand.enableThinking} reasonLen=${reasoning.length} ms=${ms}`);
                     return { raw, reasoning, model: cand.model, ms, streamedSpoken: false };
                   }
+                } else {
+                  const errBody = await r.text().catch(() => '');
+                  console.log(`[see:brain] fail model=${cand.model} status=${r.status} ms=${Date.now() - t0} body=${errBody.slice(0, 140)}`);
                 }
-              } catch {
+              } catch (err) {
+                console.log(`[see:brain] err model=${cand.model} ms=${Date.now() - t0} msg=${err instanceof Error ? err.message : String(err)}`);
                 /* fall through to next dynamic candidate */
               } finally {
                 clearTimeout(timer);
@@ -3253,9 +3259,9 @@ export default {
             }
 
             if (parsed.actions.length === 0) {
-              // Guard against VLM imitating prior spoken replies ("好，点...") without emitting [[ACTION:...]] on step 1
-              const promisedAction = /(好[，,！!]|我来|帮你|这就|马上).{0,8}(点|按|播|暂停|滚|输|切|双击|右键)/.test(parsed.cleanText);
-              const userWantsAct = isCorrection || /(点一下|点过去|直接点|点播放|播放|暂停|继续放|继续播|双击|右键|滚)/.test(text);
+              // Guard against VLM imitating prior spoken replies ("好，点..." / "我按住它顺时针转90度") without emitting [[ACTION:...]] on step 1
+              const promisedAction = /(好[，,！!]|我|帮你|来|这就|马上|先|再).{0,12}(点|按|按住|转|旋|拖|划|推|拉|退|进|播|暂停|滚|输|切|双击|右键|打开)/.test(parsed.cleanText);
+              const userWantsAct = isCorrection || /(点一下|点过去|直接点|点播放|播放|暂停|继续|双击|右键|滚|转|操作|试试|打开|往回|退|拖|按)/.test(text);
               if (step === 1 && cfg.mode === 'control' && wantsVisualOrAct && !didForceActionRetry && step < maxSteps && (promisedAction || userWantsAct)) {
                 didForceActionRetry = true;
                 console.log(`[see:loop] step=${step}->${step + 1} reason=missing_action_tag`);
