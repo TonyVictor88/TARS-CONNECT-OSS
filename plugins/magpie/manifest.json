@@ -50,7 +50,7 @@
     {
       "id": "config",
       "family": "magpie",
-      "label": "保存 Magpie 配置",
+      "label": "保存网关配置",
       "path": "/api/magpie/config",
       "method": "POST",
       "style": "primary",
@@ -61,7 +61,7 @@
     {
       "id": "service",
       "family": "magpie",
-      "label": "启停本机 Magpie 网关",
+      "label": "启停网关服务",
       "path": "/api/magpie/service",
       "method": "POST",
       "style": "primary",
@@ -72,7 +72,7 @@
     {
       "id": "probe",
       "family": "magpie",
-      "label": "系统提示词纯净度探针",
+      "label": "提示词纯净度探针",
       "path": "/api/magpie/probe",
       "method": "POST",
       "style": "primary",
