@@ -417,6 +417,8 @@ $posRepoRoot = Split-Path -Parent $PSScriptRoot
 $posFile = Join-Path $posRepoRoot 'user-data\live-hud-pos.json'
 $script:posResetSeq = 0L
 $script:lastPosCheckUtc = [DateTime]::MinValue
+$script:aiCaptionAnchor = ''
+$script:dodgeSlot = 0
 
 function Clamp-OrbPosition([double]$x, [double]$y) {
   $vsL = [System.Windows.SystemParameters]::VirtualScreenLeft
@@ -926,9 +928,12 @@ $uiTimer.Add_Tick({
           $script:posResetSeq = [long]$pf.seq
           $orbWin.Left = $defaultOrbLeft
           $orbWin.Top = $defaultOrbTop
+          $script:aiCaptionAnchor = ''
           if ($state.InputOpen) { Position-InputPopover }
           Remove-Item -Path $posFile -Force -ErrorAction SilentlyContinue
           Set-Flash '位置已重置'
+        } elseif ($pf.captionAnchor -and [string]$pf.captionAnchor -ne $script:aiCaptionAnchor) {
+          $script:aiCaptionAnchor = [string]$pf.captionAnchor
         }
       } catch { }
     }
@@ -1251,7 +1256,43 @@ $uiTimer.Add_Tick({
     $vsB = $vsT + [System.Windows.SystemParameters]::VirtualScreenHeight
     $fm = [string]$state.FollowMode
 
-    if ($fm -eq 'virtual-cursor' -and $vcActive) {
+    if ($script:aiCaptionAnchor -in @('top-left', 'top-right', 'bottom-left', 'bottom-center', 'bottom-right')) {
+      switch ($script:aiCaptionAnchor) {
+        'top-left'      { $wantL = $work.Left + 24.0; $wantT = $work.Top + 24.0 }
+        'top-right'     { $wantL = $work.Right - $cw - 24.0; $wantT = $work.Top + 72.0 }
+        'bottom-left'   { $wantL = $work.Left + 24.0; $wantT = $work.Bottom - $ch - 26.0 }
+        'bottom-right'  { $wantL = $work.Right - $cw - 24.0; $wantT = $work.Bottom - $ch - 26.0 }
+        default         { $wantL = $work.Left + ($work.Width - $cw) / 2.0; $wantT = $work.Bottom - $ch - 26.0 }
+      }
+    } elseif ($fm -eq 'bottom') {
+      # Non-blocking perimeter placement with automatic cursor-dodge (never chases mouse or covers center gameplay)
+      $slots = @(
+        @{ l = $work.Left + ($work.Width - $cw) / 2.0; t = $work.Bottom - $ch - 26.0 },
+        @{ l = $work.Left + 24.0;                      t = $work.Bottom - $ch - 26.0 },
+        @{ l = $work.Left + 24.0;                      t = $work.Top + 24.0 },
+        @{ l = $work.Right - $cw - 24.0;               t = $work.Bottom - $ch - 26.0 }
+      )
+      $curSlot = $slots[$script:dodgeSlot % $slots.Count]
+      $wantL = [double]$curSlot.l; $wantT = [double]$curSlot.t
+      $pt = New-Object TarsHudWin32+POINT
+      $hasPt = [TarsHudWin32]::GetCursorPos([ref]$pt)
+      $ax = if ($vcActive) { $retWin.Left + $vcCurX } else { -99999.0 }
+      $ay = if ($vcActive) { $retWin.Top + $vcCurY } else { -99999.0 }
+      $hitsCur = ($hasPt -and $pt.X -ge ($wantL - 32) -and $pt.X -le ($wantL + $cw + 32) -and $pt.Y -ge ($wantT - 32) -and $pt.Y -le ($wantT + $ch + 32))
+      $hitsAi  = ($vcActive -and $ax -ge ($wantL - 32) -and $ax -le ($wantL + $cw + 32) -and $ay -ge ($wantT - 32) -and $ay -le ($wantT + $ch + 32))
+      if ($hitsCur -or $hitsAi) {
+        $bestIdx = $script:dodgeSlot; $bestDist = -1.0
+        for ($si = 0; $si -lt $slots.Count; $si++) {
+          $scx = [double]$slots[$si].l + $cw / 2.0; $scy = [double]$slots[$si].t + $ch / 2.0
+          $d1 = if ($hasPt) { [Math]::Sqrt([Math]::Pow($pt.X - $scx, 2) + [Math]::Pow($pt.Y - $scy, 2)) } else { 9999.0 }
+          $d2 = if ($vcActive) { [Math]::Sqrt([Math]::Pow($ax - $scx, 2) + [Math]::Pow($ay - $scy, 2)) } else { 9999.0 }
+          $dMin = [Math]::Min($d1, $d2)
+          if ($dMin -gt $bestDist) { $bestDist = $dMin; $bestIdx = $si }
+        }
+        $script:dodgeSlot = $bestIdx
+        $wantL = [double]$slots[$bestIdx].l; $wantT = [double]$slots[$bestIdx].t
+      }
+    } elseif ($fm -eq 'virtual-cursor' -and $vcActive) {
       $ax = $retWin.Left + $vcCurX; $ay = $retWin.Top + $vcCurY
       $wantL = $ax + 26.0; $wantT = $ay + 24.0
       if (($wantL + $cw) -gt ($vsR - 8.0)) { $wantL = $ax - $cw - 20.0 }
@@ -1264,9 +1305,6 @@ $uiTimer.Add_Tick({
         if (($wantL + $cw) -gt ($vsR - 8.0)) { $wantL = [double]$pt.X - $cw - 20.0 }
         if (($wantT + $ch) -gt ($vsB - 48.0)) { $wantT = [double]$pt.Y - $ch - 18.0 }
       } else { $wantL = $defaultCapLeft; $wantT = $defaultCapTop }
-    } elseif ($fm -eq 'bottom') {
-      $wantL = $work.Left + ($work.Width - $cw) / 2.0
-      $wantT = $work.Bottom - $ch - 26.0
     } else {
       # 'orb': float cleanly above the draggable Status Orb (auto-flip below near top edge)
       $wantL = $orbWin.Left + $orbWin.Width - $cw
@@ -1276,7 +1314,7 @@ $uiTimer.Add_Tick({
 
     $wantL = [Math]::Max($vsL + 8.0, [Math]::Min($vsR - $cw - 8.0, $wantL))
     $wantT = [Math]::Max($vsT + 8.0, [Math]::Min($vsB - $ch - 8.0, $wantT))
-    if ($fm -eq 'virtual-cursor' -or $fm -eq 'mouse') {
+    if ($fm -eq 'virtual-cursor' -or $fm -eq 'mouse' -or $fm -eq 'bottom' -or $script:aiCaptionAnchor) {
       if ($null -eq $script:capSmoothL -or [Math]::Abs($wantL - $script:capSmoothL) -gt 650 -or [Math]::Abs($wantT - $script:capSmoothT) -gt 450) {
         $script:capSmoothL = $wantL; $script:capSmoothT = $wantT
       } else {

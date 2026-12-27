@@ -3033,7 +3033,7 @@ export default {
                   '5) 微调上次点击用 {"kind":"nudge","dx":0.04,"dy":0,"label":"向右微调"}；滚动 {"kind":"scroll","delta":-480,"label":"向下滚动"}；输入 {"kind":"type","text":"关键词","submit":true,"label":"输入"}；等待动画完成用 {"kind":"wait","ms":450,"label":"等人物走完"}。\n' +
                   '6) 连续精细操作（Action Chunking）：如果一眼能看出连续几步（例如：先圆弧转90°→等400ms→点平台→点楼梯），**直接在同一条回复里按顺序输出多条 [[ACTION:...]]（最多 6 条）**，系统会毫秒级连贯执行，不必每点一下都停下来重问。\n' +
                   '7) 语音识别若有同音错字（如把屏幕上的“纪念碑谷”听成“纪念碑组”），直接结合画面纠错执行；若用户要求发 QQ 消息、查深度记忆/知识库/余额、改代码或调用主脑工具，先简短口语回应再附 [[DELEGATE:{"task":"具体任务"}]] 转交主脑。\n' +
-                  '8) 若执行完本批动作后仍需看新画面继续下一步，在最后一条 JSON 中加 "continue":true。'
+                  '8) 若执行完本批动作后仍需看新画面继续下一步，在最后一条 JSON 中加 "continue":true；若你想把给用户看的字幕框挪到当前画面最空旷不遮挡的角落，可在句尾附 [[CAPTION_POS:top-left]]（可选 top-left / top-right / bottom-left / bottom-center / bottom-right）。'
                 : '指向/圈选控件时可在句尾附加 [[ACTION:{"kind":"circle","x":0.42,"y":0.68,"label":"目标"}]]（或 box/arrow/highlight）。',
               recentActionHint,
               obs?.window?.title ? `目标窗口：${obs.window.title}` : '',
@@ -3224,7 +3224,20 @@ export default {
               break;
             }
             brainLane = 'local-fast';
-            const parsed = parseHudReplyAndActions(brainRes.raw);
+            const capPosMatch = brainRes.raw.match(/\[\[CAPTION_POS:(top-left|top-right|bottom-left|bottom-center|bottom-right)\]\]/i);
+            if (capPosMatch) {
+              try {
+                const posFilePath = path.join(hudRepoRoot, 'user-data', 'live-hud-pos.json');
+                let existingPos: Record<string, unknown> = {};
+                if (existsSync(posFilePath)) {
+                  existingPos = JSON.parse(readFileSync(posFilePath, 'utf8')) as Record<string, unknown>;
+                }
+                writeFileSync(posFilePath, JSON.stringify({ ...existingPos, captionAnchor: capPosMatch[1].toLowerCase() }), 'utf8');
+              } catch {
+                /* best-effort caption anchor */
+              }
+            }
+            const parsed = parseHudReplyAndActions(brainRes.raw.replace(/\[\[CAPTION_POS:[^\]]+\]\]/gi, ''));
             const combinedThink = [brainRes.reasoning, parsed.thinking].filter(Boolean).join(' ').slice(0, 400);
             hudBus.pushTrace({
               step,
