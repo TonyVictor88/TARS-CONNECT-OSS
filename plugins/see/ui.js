@@ -3986,10 +3986,17 @@ function buildLiveHudDock(ui, ctx, state) {
         devStatus.textContent = `:6006 在线`;
         devStatus.style.color = 'var(--ok)';
         devStatus.setAttribute('data-tars-tip', `已连接 SenseVoice :6006\n麦 ${res.inputs.length} · 输出 ${res.outputs.length} · 回环 ${res.loopbacks.length}`);
+        asrBadge.textContent = 'ASR 就绪';
+        asrBadge.style.color = 'var(--ok)';
       } else {
         devStatus.textContent = ':6006 未启动';
         devStatus.style.color = 'var(--warn)';
         devStatus.setAttribute('data-tars-tip', '先启动本地 SenseVoice :6006 可启用 WASAPI 设备切换、双工语音与自动打断');
+        asrBadge.textContent = 'ASR 离线';
+        asrBadge.style.color = 'var(--fg-3)';
+      }
+      if (hudState.probes) {
+        hudState.probes.asr = { ...(hudState.probes.asr || {}), reachable: res.asrReachable === true };
       }
     } catch {
       devStatus.textContent = '音频设备接口暂不可达';
