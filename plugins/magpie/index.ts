@@ -36,6 +36,7 @@ export interface MagpieConfig {
   apiKey: string;
   defaultModel: string;
   binaryPath: string;
+  webKey: string;
   rateLimit: MagpieRateLimit;
 }
 
@@ -51,6 +52,7 @@ const DEFAULT_CONFIG: MagpieConfig = {
   apiKey: '',
   defaultModel: '',
   binaryPath: '',
+  webKey: '',
   rateLimit: { ...DEFAULT_RATE_LIMIT },
 };
 
@@ -88,6 +90,7 @@ export function loadMagpieConfig(): MagpieConfig {
       apiKey: typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '',
       defaultModel: typeof raw.defaultModel === 'string' ? raw.defaultModel.trim() : '',
       binaryPath: typeof raw.binaryPath === 'string' ? raw.binaryPath.trim() : '',
+      webKey: typeof raw.webKey === 'string' ? raw.webKey.trim() : '',
       rateLimit: sanitizeRateLimit(raw.rateLimit),
     };
   } catch {
@@ -312,9 +315,10 @@ function releaseRateSlot(): void {
 }
 
 function captureWebUrl(chunk: Buffer | string): void {
-  if (ownedWebUrl) return;
   const m = String(chunk || '').match(/https?:\/\/(?:127\.0\.0\.1|localhost):\d+[^\s"']*/i);
-  if (m) ownedWebUrl = m[0];
+  if (m && (m[0].includes('k=') || !ownedWebUrl)) {
+    ownedWebUrl = m[0];
+  }
 }
 
 export default {
@@ -359,6 +363,7 @@ export default {
               : prev.apiKey,
             defaultModel: typeof body?.defaultModel === 'string' ? body.defaultModel.trim() : prev.defaultModel,
             binaryPath: typeof body?.binaryPath === 'string' ? body.binaryPath.trim() : prev.binaryPath,
+            webKey: prev.webKey,
             rateLimit: body?.rateLimit && typeof body.rateLimit === 'object'
               ? sanitizeRateLimit({ ...prev.rateLimit, ...(body.rateLimit as Partial<MagpieRateLimit>) })
               : prev.rateLimit,
@@ -408,10 +413,15 @@ export default {
             if (ownedProc && !ownedProc.killed) {
               return ctx.json(res, 200, { ok: true, action: 'start', running: true, pid: ownedProc.pid ?? null, webUrl: ownedWebUrl });
             }
+            let webKey = cfg.webKey;
+            if (!webKey || webKey.length < 16) {
+              webKey = randomBytes(16).toString('hex');
+              saveMagpieConfig({ ...cfg, webKey });
+            }
             const u = new URL(cfg.endpoint);
-            ownedWebUrl = null;
+            ownedWebUrl = `${cfg.endpoint}/?k=${encodeURIComponent(webKey)}`;
             const child = spawn(bin, ['web', '--addr', u.host, '--no-open'], {
-              env: { ...process.env, MAGPIE_ADDR: u.host },
+              env: { ...process.env, MAGPIE_ADDR: u.host, MAGPIE_WEB_KEY: webKey },
               stdio: ['ignore', 'pipe', 'pipe'],
               windowsHide: true,
             });
