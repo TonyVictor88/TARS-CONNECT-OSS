@@ -2666,6 +2666,7 @@ export default {
           const speak = body?.speak !== false;
           const cfg = hudBus.getConfig();
           if (speak && cfg.ttsEnabled !== false) {
+            dshHudSpokeThisTurn = true;
             const pushed = hudBus.enqueueAssistantSpeech(text, { speaker });
             saveHudSession();
             return ctx.json(res, 200, {
@@ -2692,6 +2693,211 @@ export default {
     let activeTurnInflight = false;
     const pendingSupplements: string[] = [];
     const hudTaskMemory = createHudTaskMemory();
+    let lastToolObs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
+    let dshHudSpokeThisTurn = false;
+
+    ctx.addRoute('POST', '/api/see/hud/tool-observe', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['tool-observe', 'hud-tool-observe', 'hud-utterance', 'utterance'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const cfg = hudBus.getConfig();
+          const scopeRaw = typeof body?.scope === 'string' ? body.scope.trim() : 'active';
+          const scope: 'active' | 'window' | 'screen' | 'full' =
+            scopeRaw === 'window' || scopeRaw === 'screen' || scopeRaw === 'full' ? scopeRaw : 'active';
+          const windowHint = typeof body?.windowHint === 'string' ? body.windowHint.trim() : '';
+          hudBus.setStatus('observing', '看屏中…');
+          const lastPtr = [...recentActions]
+            .reverse()
+            .find((a) => (a.kind === 'click' || a.kind === 'dclick' || a.kind === 'rclick' || a.kind === 'mark' || a.kind === 'arc') && Date.now() - a.ts < 5 * 60 * 1000) || null;
+          const obs = await observeDesktop({
+            maxWidth: 1600,
+            quality: 88,
+            scope,
+            windowHint: windowHint || undefined,
+            maxMarks: 42,
+            lastClick: lastPtr ? { x: lastPtr.localX, y: lastPtr.localY } : null,
+          }).catch(() => null);
+          if (!obs || !obs.ok) {
+            return ctx.json(res, 502, { ok: false, error: obs?.error || 'observe_failed' });
+          }
+          lastToolObs = obs;
+          if (obs.imageBase64) recordFrame(obs.imageBase64, windowHint);
+          const winShort = String(obs.window?.title || '').slice(0, 32);
+          hudBus.pushTrace({
+            step: 1,
+            kind: 'observe',
+            summary: `DSH看屏(${obs.scope}) · ${obs.markCount ?? 0}个编号框 · ${winShort || '无窗口标题'}`,
+            ok: true,
+          });
+          const supp = pendingSupplements.splice(0, pendingSupplements.length);
+          ctx.json(res, 200, {
+            ok: true,
+            mode: cfg.mode,
+            desktopGateAllowed: isDesktopGateAllowed(),
+            scope: obs.scope,
+            width: obs.width,
+            height: obs.height,
+            rect: obs.rect,
+            vs: obs.vs,
+            window: obs.window,
+            marks: obs.marks,
+            mime: obs.mime || 'image/jpeg',
+            imageBase64: obs.imageBase64,
+            pendingSupplements: supp,
+          });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 15_000, delegateTokenGate: true });
+
+    ctx.addRoute('POST', '/api/see/hud/tool-act', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['tool-act', 'hud-tool-act', 'hud-mode', 'mode'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const cfg = hudBus.getConfig();
+          if (cfg.mode !== 'control') {
+            return ctx.json(res, 403, { ok: false, error: 'not_in_control_mode', mode: cfg.mode });
+          }
+          if (!isDesktopGateAllowed()) {
+            return ctx.json(res, 403, { ok: false, error: 'desktop_gate_blocked' });
+          }
+          const rawActs = Array.isArray(body?.actions) ? body.actions.slice(0, 6) : [];
+          if (rawActs.length === 0) {
+            return ctx.json(res, 400, { ok: false, error: 'actions_empty' });
+          }
+          const genAtStart = hudBus.getSnapshot().generation;
+          const capRect: ScreenRect | null = lastToolObs?.rect || null;
+          const capVs: ScreenRect | null = lastToolObs?.vs || null;
+          const focusHwnd = lastToolObs?.window?.hwnd || null;
+          const results: Array<Record<string, unknown>> = [];
+          let aborted = false;
+
+          for (let i = 0; i < rawActs.length; i++) {
+            if (hudBus.getSnapshot().generation !== genAtStart || hudBus.getConfig().mode !== 'control' || !isDesktopGateAllowed()) {
+              aborted = true;
+              break;
+            }
+            const act = rawActs[i] as Record<string, unknown>;
+            const kind = String(act?.kind || '').trim().toLowerCase();
+            const label = String(act?.label || kind).slice(0, 32);
+            const doVerify = i === rawActs.length - 1;
+            if (kind === 'wait') {
+              const ms = Math.max(80, Math.min(2500, Math.round(Number(act.ms) || 400)));
+              hudBus.setStatus('acting', label || `等待 ${ms}ms`);
+              await new Promise((r) => setTimeout(r, ms));
+              results.push({ kind: 'wait', ms, ok: true });
+              continue;
+            }
+            if (kind === 'key' && typeof act.key === 'string') {
+              hudBus.setStatus('acting', `按键 ${act.key}`);
+              const dr = await performDesktopKey(act.key, { verify: doVerify, focusHwnd, screenRect: capRect });
+              results.push({ kind: 'key', key: act.key, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH按键 ${act.key} (${label})`, ok: Boolean(dr.ok) });
+            } else if (kind === 'hotkey' && typeof act.combo === 'string') {
+              hudBus.setStatus('acting', `组合键 ${act.combo}`);
+              const dr = await performDesktopHotkey(act.combo, { verify: doVerify, focusHwnd, screenRect: capRect });
+              results.push({ kind: 'hotkey', combo: act.combo, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH组合键 ${act.combo}`, ok: Boolean(dr.ok) });
+            } else if (kind === 'type' && typeof act.text === 'string') {
+              hudBus.setStatus('acting', label || '输入文本');
+              const dr = await performDesktopType(act.text, { submit: act.submit === true, verify: doVerify, focusHwnd, screenRect: capRect });
+              results.push({ kind: 'type', length: act.text.length, ok: Boolean(dr.ok), changed: dr.changed, error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH输入(${act.text.length}字)`, ok: Boolean(dr.ok) });
+            } else if (kind === 'scroll') {
+              const delta = Number.isFinite(Number(act.delta)) ? Number(act.delta) : -480;
+              const cm = mapLocalToVirtualScreen(0.5, 0.5, capRect, capVs);
+              const dr = await performDesktopScroll(delta, { x: cm.vsX, y: cm.vsY, verify: doVerify, focusHwnd, screenRect: capRect });
+              results.push({ kind: 'scroll', delta, ok: Boolean(dr.ok), changed: dr.changed, error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH滚动 ${delta}`, ok: Boolean(dr.ok) });
+            } else if (kind === 'arc' && Number.isFinite(Number(act.cx)) && Number.isFinite(Number(act.cy))) {
+              const cx = Math.max(0, Math.min(1, Number(act.cx)));
+              const cy = Math.max(0, Math.min(1, Number(act.cy)));
+              const rad = Number.isFinite(Number(act.radius)) ? Number(act.radius) : 0.06;
+              const startD = Number.isFinite(Number(act.startDeg)) ? Number(act.startDeg) : 0;
+              const sweepD = Number.isFinite(Number(act.sweepDeg)) ? Number(act.sweepDeg) : 90;
+              const m = mapLocalToVirtualScreen(cx, cy, capRect, capVs);
+              hudBus.setStatus('acting', label || `旋转 ${sweepD}°`);
+              hudBus.setReticle({ kind: 'circle', x: m.vsX, y: m.vsY, label: label || `旋转 ${sweepD}°` });
+              await new Promise((r) => setTimeout(r, 55));
+              const dr = await performDesktopArcDrag(m.vsX, m.vsY, rad, startD, sweepD, { verify: doVerify, screenRect: capRect });
+              recordAction({ kind: 'arc', label, localX: cx, localY: cy, vsX: m.vsX, vsY: m.vsY, ok: Boolean(dr.ok), changed: dr.changed, ts: Date.now() });
+              results.push({ kind: 'arc', cx, cy, radius: rad, startDeg: startD, sweepDeg: sweepD, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH圆弧 (${cx.toFixed(2)},${cy.toFixed(2)}) r=${rad.toFixed(2)} ${sweepD}°`, ok: Boolean(dr.ok) });
+            } else if (kind === 'drag' && Number.isFinite(Number(act.x)) && Number.isFinite(Number(act.y)) && Number.isFinite(Number(act.toX)) && Number.isFinite(Number(act.toY))) {
+              const x1 = Math.max(0, Math.min(1, Number(act.x)));
+              const y1 = Math.max(0, Math.min(1, Number(act.y)));
+              const x2 = Math.max(0, Math.min(1, Number(act.toX)));
+              const y2 = Math.max(0, Math.min(1, Number(act.toY)));
+              const m1 = mapLocalToVirtualScreen(x1, y1, capRect, capVs);
+              const m2 = mapLocalToVirtualScreen(x2, y2, capRect, capVs);
+              hudBus.setStatus('acting', label || '拖动');
+              hudBus.setReticle({ kind: 'arc_drag', x: m1.vsX, y: m1.vsY, toX: m2.vsX, toY: m2.vsY, label });
+              await new Promise((r) => setTimeout(r, 60));
+              const dr = await performDesktopDrag(m1.vsX, m1.vsY, m2.vsX, m2.vsY, { verify: doVerify, screenRect: capRect });
+              recordAction({ kind: 'drag', label, localX: x2, localY: y2, vsX: m2.vsX, vsY: m2.vsY, ok: Boolean(dr.ok), changed: dr.changed, ts: Date.now() });
+              results.push({ kind: 'drag', x: x1, y: y1, toX: x2, toY: y2, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH拖动 (${x1.toFixed(2)},${y1.toFixed(2)})→(${x2.toFixed(2)},${y2.toFixed(2)})`, ok: Boolean(dr.ok) });
+            } else if (kind === 'mark' && Number.isFinite(Number(act.id)) && lastToolObs?.marks) {
+              const tm = lastToolObs.marks.find((mk) => mk.id === Math.round(Number(act.id)));
+              if (tm) {
+                hudBus.setStatus('acting', `点击 #${tm.id}`);
+                hudBus.setReticle({ kind: 'click', x: tm.vsX, y: tm.vsY, label: `${tm.id}:${tm.name}` });
+                await new Promise((r) => setTimeout(r, 60));
+                const dr = await performDesktopClick('click', tm.vsX, tm.vsY, { verify: doVerify, screenRect: capRect });
+                recordAction({ kind: 'mark', label: tm.name, localX: tm.cx, localY: tm.cy, vsX: tm.vsX, vsY: tm.vsY, ok: Boolean(dr.ok), changed: dr.changed, ts: Date.now() });
+                results.push({ kind: 'mark', id: tm.id, name: tm.name, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
+                hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH编号点击 #${tm.id}「${tm.name}」`, ok: Boolean(dr.ok) });
+              } else {
+                results.push({ kind: 'mark', id: act.id, ok: false, error: 'mark_not_found' });
+              }
+            } else if ((kind === 'click' || kind === 'dclick' || kind === 'rclick') && Number.isFinite(Number(act.x)) && Number.isFinite(Number(act.y))) {
+              const nx = Math.max(0, Math.min(1, Number(act.x)));
+              const ny = Math.max(0, Math.min(1, Number(act.y)));
+              const m = mapLocalToVirtualScreen(nx, ny, capRect, capVs);
+              hudBus.setStatus('acting', label);
+              hudBus.setReticle({ kind: kind === 'dclick' ? 'double_click' : 'click', x: m.vsX, y: m.vsY, label });
+              await new Promise((r) => setTimeout(r, 65));
+              const dr = await performDesktopClick(kind, m.vsX, m.vsY, { verify: doVerify, screenRect: capRect });
+              recordAction({ kind, label, localX: nx, localY: ny, vsX: m.vsX, vsY: m.vsY, ok: Boolean(dr.ok), changed: dr.changed, ts: Date.now() });
+              results.push({ kind, x: nx, y: ny, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH ${kind} (${nx.toFixed(2)},${ny.toFixed(2)})「${label}」`, ok: Boolean(dr.ok) });
+            } else {
+              results.push({ kind, ok: false, error: 'invalid_action_params' });
+            }
+            if (!doVerify) await new Promise((r) => setTimeout(r, 60));
+          }
+          ctx.json(res, 200, { ok: !aborted, aborted, results });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 25_000, delegateTokenGate: true });
+
+    ctx.addRoute('POST', '/api/see/hud/tool-caption-pos', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['tool-caption-pos', 'hud-tool-caption-pos', 'hud-config', 'config'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const anchor = String(body?.anchor || 'auto').trim().toLowerCase();
+          const valid = new Set(['auto', 'top-left', 'top-right', 'bottom-left', 'bottom-center', 'bottom-right']);
+          if (!valid.has(anchor)) return ctx.json(res, 400, { ok: false, error: 'invalid_anchor' });
+          const posFilePath = path.join(hudRepoRoot, 'user-data', 'live-hud-pos.json');
+          let existingPos: Record<string, unknown> = {};
+          try {
+            if (existsSync(posFilePath)) existingPos = JSON.parse(readFileSync(posFilePath, 'utf8')) as Record<string, unknown>;
+          } catch { /* ignore */ }
+          if (anchor === 'auto') delete existingPos.captionAnchor;
+          else existingPos.captionAnchor = anchor;
+          writeFileSync(posFilePath, JSON.stringify(existingPos), 'utf8');
+          ctx.json(res, 200, { ok: true, anchor });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
 
     ctx.addRoute('POST', '/api/see/hud/utterance', async (req, res) => {
       await handleWrite(req, res, {
@@ -2808,6 +3014,119 @@ export default {
             discoverFastModels(fallbackBase),
             probeDshEffectiveRoute(),
           ]);
+
+          // DSH-First Mature Harness Passthrough: when Vivian's DSH (:3220) is online, delegate the ENTIRE
+          // multi-step reasoning + native MCP tool-calling loop (hud_observe / hud_act / hud_say / hud_caption_pos)
+          // to DSH instead of running the simplified built-in [[ACTION:...]] regex loop!
+          if (dshEffective !== null && process.env.TARS_HUD_FORCE_BUILTIN_LOOP !== '1') {
+            activeTurnInflight = true;
+            dshHudSpokeThisTurn = false;
+            hudBus.setStatus('thinking', 'DSH 主脑思考中…');
+            hudBus.pushTrace({ step: 1, kind: 'loop', summary: '直连 DSH 成熟 Harness（原生 MCP 工具链）', ok: true });
+            const modeDesc = cfg.mode === 'control'
+              ? '键鼠操控模式（已授权调用 hud_act 执行点击/双击/圆弧转轮/拖动/键盘输入）'
+              : '伴随只读模式（仅看屏与语音交流，勿调用 hud_act）';
+            const dshPrompt =
+              `[桌面自主陪伴 · ${modeDesc}]\n` +
+              `用户通过桌面悬浮窗语音对你说：「${text}」\n` +
+              `请直接使用你的原生 MCP 工具完成任务：\n` +
+              `1) 调 hud_observe 看干净高清窗口截图（浮窗已自动隐身，不会挡画面）；\n` +
+              `2) 操作前和每阶段推进时调 hud_say(text) 实时简短口语播报（1-2句自然口语，无Markdown），让用户边看边听；\n` +
+              `3) 在键鼠操控模式下，调 hud_act(actions) 执行精准点击/圆弧旋转/拖动/键盘（支持单次1-6步连贯动作），每次操作后调 hud_observe 自检直到目标真正完成，不要只做一步就停；\n` +
+              `4) 如需把字幕框挪到最空旷角落可调 hud_caption_pos。\n` +
+              `（注意：回复不要发到 QQ，所有对用户的口语播报请通过 hud_say 或最终简短回复输出。）`;
+            const fetchChatMessages = async (): Promise<Array<{ id?: string; role?: string; text?: string; at?: number | string }>> => {
+              const ctl = new AbortController();
+              const timer = setTimeout(() => ctl.abort(), 3500);
+              try {
+                const r = await fetch(`${selfOrigin}/api/chat/state?key=console:owner`, { method: 'GET', signal: ctl.signal });
+                if (!r.ok) return [];
+                const j = (await r.json().catch(() => ({}))) as { messages?: Array<{ id?: string; role?: string; text?: string; at?: number | string }> };
+                return Array.isArray(j.messages) ? j.messages : [];
+              } catch {
+                return [];
+              } finally {
+                clearTimeout(timer);
+              }
+            };
+            try {
+              const beforeMsgs = await fetchChatMessages();
+              const beforeIds = new Set(beforeMsgs.filter((m) => m && m.role === 'assistant').map((m) => String(m.id || m.at || '')));
+              const beforeCount = beforeMsgs.length;
+              const tokResp = await fetch(`${selfOrigin}/api/tokens`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pluginId: 'chat', family: 'chat', action: 'chat-reset' }),
+              });
+              const tokData = (await tokResp.json().catch(() => ({}))) as { token?: string; error?: string };
+              if (tokResp.ok && tokData.token) {
+                const chatResp = await fetch(`${selfOrigin}/api/chat/send`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'X-Tars-Token': tokData.token },
+                  body: JSON.stringify({ text: dshPrompt, source: 'see-hud-dsh' }),
+                });
+                const chatJson = (await chatResp.json().catch(() => ({}))) as {
+                  ok?: boolean; reply?: string; text?: string; queued?: boolean; assistant?: { text?: string }; error?: string;
+                };
+                if (chatResp.ok && chatJson.ok !== false) {
+                  replyText = String(chatJson.reply || chatJson.assistant?.text || chatJson.text || '').trim();
+                  if (!replyText && chatJson.queued === true) {
+                    const deadline = Date.now() + 180_000;
+                    while (Date.now() < deadline) {
+                      if (hudBus.getSnapshot().generation !== genBefore) break;
+                      await new Promise((r) => setTimeout(r, 200));
+                      const nowMsgs = await fetchChatMessages();
+                      for (let i = nowMsgs.length - 1; i >= 0; i--) {
+                        const m = nowMsgs[i];
+                        if (!m || m.role !== 'assistant') continue;
+                        const k = String(m.id || m.at || '');
+                        if (((k && !beforeIds.has(k)) || i >= beforeCount) && typeof m.text === 'string' && m.text.trim()) {
+                          replyText = m.text.trim();
+                          break;
+                        }
+                      }
+                      if (replyText) break;
+                    }
+                  }
+                } else {
+                  brainError = String(chatJson.error || `dsh_chat_http_${chatResp.status}`);
+                }
+              }
+            } catch (err) {
+              brainError = String((err as Error)?.message || 'dsh_bridge_err');
+            } finally {
+              activeTurnInflight = false;
+              hudBus.setStatus('idle', '');
+            }
+            const brainMs = Date.now() - brainStartedAt;
+            if (hudBus.getSnapshot().generation !== genBefore) {
+              return ctx.json(res, 200, { ok: true, interrupted: true, brainLane: 'dsh-harness', brainMs, userSubtitle, assistantReply: null, speechChunks: [] });
+            }
+            const cleanFinal = parseHudReplyAndActions(replyText).cleanText;
+            const activePersona = loadActivePersona();
+            let finalSub: SubtitleItem | null = null;
+            let finalChunks: unknown[] = [];
+            if (cleanFinal && !dshHudSpokeThisTurn) {
+              if (cfg.autoSpeakReplies !== false) {
+                const q = hudBus.enqueueAssistantSpeech(cleanFinal, { speaker: activePersona.name });
+                finalSub = q.subtitle;
+                finalChunks = Array.isArray(q.chunks) ? q.chunks : [];
+              } else {
+                finalSub = hudBus.pushSubtitle({ role: 'assistant', speaker: activePersona.name, text: cleanFinal });
+              }
+              saveHudSession();
+            }
+            return ctx.json(res, 200, {
+              ok: true,
+              brainLane: 'dsh-harness',
+              brainMs,
+              brainError,
+              userSubtitle,
+              assistantSubtitle: finalSub,
+              assistantReply: cleanFinal || null,
+              speechChunks: finalChunks,
+            });
+          }
           const autoEsc = shouldAutoEscalateToSystem2(text);
           let delegateRequest: { task: string; reason?: string } | null = autoEsc.escalate
             ? { task: text, reason: autoEsc.reason }

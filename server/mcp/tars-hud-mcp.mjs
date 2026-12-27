@@ -1,0 +1,269 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+// Zero-dependency stdio MCP server exposing TARS Live HUD Eyes/Hands/Voice/Caption tools
+// to any MCP-compatible agent harness (DSH, Claude Desktop, Codex, Cursor, etc.).
+//
+// Tools:
+//   - hud_observe     : capture clean unobstructed window/screen JPEG (returns native MCP image) + UIA marks
+//   - hud_act         : execute 1..6 chained mouse/keyboard/arc/drag/wait actions (respects control mode + action gate)
+//   - hud_say         : speak + show live caption on TARS CAPTION immediately mid-loop
+//   - hud_caption_pos : park TARS CAPTION in an unobtrusive corner (top-left/top-right/bottom-left/bottom-center/bottom-right/auto)
+
+import readline from 'node:readline';
+
+const TARS_ORIGIN = (process.env.TARS_ORIGIN || 'http://127.0.0.1:3210').replace(/\/+$/, '');
+const SERVER_INFO = { name: 'tars-hud', version: '1.0.0' };
+const PROTOCOL_VERSION = '2024-11-05';
+
+async function mintToken(action) {
+  const r = await fetch(`${TARS_ORIGIN}/api/tokens`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pluginId: 'see', family: 'see', action }),
+    signal: AbortSignal.timeout(4000),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.token) {
+    throw new Error(`token_mint_failed(${action}): ${j.error || r.status}`);
+  }
+  return String(j.token);
+}
+
+async function postTars(path, action, body, timeoutMs = 25_000) {
+  const token = await mintToken(action);
+  const r = await fetch(`${TARS_ORIGIN}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Tars-Token': token,
+    },
+    body: JSON.stringify(body ?? {}),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const j = await r.json().catch(() => ({ ok: false, error: `http_${r.status}` }));
+  if (!r.ok && j.ok !== false) j.ok = false;
+  return j;
+}
+
+const TOOLS = [
+  {
+    name: 'hud_observe',
+    description:
+      'Capture a clean, high-resolution screenshot (1600px JPEG, HUD overlays excluded via WDA_EXCLUDEFROMCAPTURE) ' +
+      'of the active game/application window (or full desktop when scope="screen"), overlaid with a 0.1-0.9 coordinate ruler, ' +
+      'red crosshair for the previous click, and UIA clickable mark IDs. Returns a native image content block plus metadata.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: {
+          type: 'string',
+          enum: ['active', 'window', 'screen', 'full'],
+          description: 'Default "active" crops tightly to the foreground app/game window; use "screen" to see desktop icons.',
+        },
+        windowHint: {
+          type: 'string',
+          description: 'Optional substring of a target window title to focus/capture (e.g. "Monument Valley", "Chrome").',
+        },
+      },
+    },
+  },
+  {
+    name: 'hud_act',
+    description:
+      'Execute 1 to 6 chained mouse or keyboard desktop actions in the active window (requires Live HUD "control" mode + allowDesktop gate). ' +
+      'Coordinates x/y/cx/cy/toX/toY are normalized [0.0, 1.0] relative to the last hud_observe image. ' +
+      'Supports click, dclick (open desktop icons), rclick, mark (by UIA id), arc (circular wheel/crank rotation), drag, key (a-z/0-9/f1-f12/space/enter/esc/arrows/shift), hotkey (ctrl+l/c/v/z/s...), type (Unicode text), scroll, wait.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        actions: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 6,
+          items: {
+            type: 'object',
+            properties: {
+              kind: {
+                type: 'string',
+                enum: ['click', 'dclick', 'rclick', 'mark', 'arc', 'drag', 'key', 'hotkey', 'type', 'scroll', 'wait'],
+              },
+              x: { type: 'number', description: 'Normalized X [0..1] for click/dclick/rclick/drag start' },
+              y: { type: 'number', description: 'Normalized Y [0..1] for click/dclick/rclick/drag start' },
+              toX: { type: 'number', description: 'Normalized X [0..1] for drag end' },
+              toY: { type: 'number', description: 'Normalized Y [0..1] for drag end' },
+              id: { type: 'integer', description: 'UIA mark id for kind="mark"' },
+              cx: { type: 'number', description: 'Arc center X [0..1] for kind="arc"' },
+              cy: { type: 'number', description: 'Arc center Y [0..1] for kind="arc"' },
+              radius: { type: 'number', description: 'Arc radius fraction of window height (e.g. 0.06)' },
+              startDeg: { type: 'number', description: 'Start angle in degrees (0=right, 90=down, 180=left, -90=up)' },
+              sweepDeg: { type: 'number', description: 'Sweep degrees (+90=clockwise, -90=counter-clockwise)' },
+              key: { type: 'string', description: 'Single key name for kind="key"' },
+              combo: { type: 'string', description: 'Safe hotkey combo for kind="hotkey" (e.g. ctrl+l)' },
+              text: { type: 'string', description: 'Text to type for kind="type"' },
+              submit: { type: 'boolean', description: 'Press Enter after typing' },
+              delta: { type: 'number', description: 'Scroll wheel delta (negative=down, positive=up)' },
+              ms: { type: 'integer', description: 'Wait duration in milliseconds (80..2500) for kind="wait"' },
+              label: { type: 'string', description: 'Short human-readable label displayed beside virtual cursor' },
+            },
+            required: ['kind'],
+          },
+        },
+      },
+      required: ['actions'],
+    },
+  },
+  {
+    name: 'hud_say',
+    description:
+      'Immediately show a short spoken line in the user desktop caption bubble (TARS CAPTION) and speak it aloud via TTS. ' +
+      'Use this during multi-step tasks so the user sees and hears your real-time thoughts without waiting for the whole turn to finish.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Short natural spoken Chinese/English line (1-2 concise sentences, no markdown).' },
+        speak: { type: 'boolean', description: 'Whether to play TTS voice (default true).' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'hud_caption_pos',
+    description:
+      'Move the user-facing TARS CAPTION bubble to an unobtrusive perimeter corner of the screen (never affects AI screenshots).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        anchor: {
+          type: 'string',
+          enum: ['auto', 'top-left', 'top-right', 'bottom-left', 'bottom-center', 'bottom-right'],
+        },
+      },
+      required: ['anchor'],
+    },
+  },
+];
+
+async function handleToolCall(name, args) {
+  if (name === 'hud_observe') {
+    const res = await postTars('/api/see/hud/tool-observe', 'hud-utterance', {
+      scope: typeof args?.scope === 'string' ? args.scope : 'active',
+      windowHint: typeof args?.windowHint === 'string' ? args.windowHint : '',
+    }, 15_000);
+    if (!res.ok) {
+      return { isError: true, content: [{ type: 'text', text: `hud_observe failed: ${res.error || 'unknown'}` }] };
+    }
+    const marksSummary = Array.isArray(res.marks) && res.marks.length > 0
+      ? `\nClickable UIA marks:\n${res.marks.slice(0, 38).map((m) => `#${m.id} ${m.type}:${m.name}`).join('\n')}`
+      : '\nNo UIA buttons detected (canvas/game/custom UI). Use normalized [0.0..1.0] coordinates from the 0.1-0.9 edge ruler.';
+    const meta =
+      `mode=${res.mode} gateAllowed=${res.desktopGateAllowed} scope=${res.scope} ` +
+      `window="${res.window?.title || ''}" size=${res.width}x${res.height}` +
+      (res.pendingSupplements?.length ? `\nUser live supplements: ${res.pendingSupplements.join(' ; ')}` : '') +
+      marksSummary;
+    const content = [{ type: 'text', text: meta }];
+    if (res.imageBase64) {
+      content.push({ type: 'image', mimeType: res.mime || 'image/jpeg', data: res.imageBase64 });
+    }
+    return { content };
+  }
+
+  if (name === 'hud_act') {
+    const actions = Array.isArray(args?.actions) ? args.actions.slice(0, 6) : [];
+    if (actions.length === 0) {
+      return { isError: true, content: [{ type: 'text', text: 'hud_act requires non-empty actions array' }] };
+    }
+    const res = await postTars('/api/see/hud/tool-act', 'hud-mode', { actions }, 25_000);
+    return {
+      isError: res.ok === false,
+      content: [{ type: 'text', text: JSON.stringify(res) }],
+    };
+  }
+
+  if (name === 'hud_say') {
+    const text = String(args?.text || '').trim();
+    if (!text) {
+      return { isError: true, content: [{ type: 'text', text: 'hud_say requires non-empty text' }] };
+    }
+    const res = await postTars('/api/see/hud/say', 'hud-say', {
+      text: text.slice(0, 360),
+      speak: args?.speak !== false,
+    }, 10_000);
+    return {
+      isError: res.ok === false,
+      content: [{ type: 'text', text: JSON.stringify({ ok: res.ok !== false, spoke: res.spoke, text }) }],
+    };
+  }
+
+  if (name === 'hud_caption_pos') {
+    const anchor = String(args?.anchor || 'auto').trim().toLowerCase();
+    const res = await postTars('/api/see/hud/tool-caption-pos', 'hud-config', { anchor }, 6000);
+    return {
+      isError: res.ok === false,
+      content: [{ type: 'text', text: JSON.stringify(res) }],
+    };
+  }
+
+  return { isError: true, content: [{ type: 'text', text: `Unknown tool: ${name}` }] };
+}
+
+function sendMsg(obj) {
+  process.stdout.write(`${JSON.stringify(obj)}\n`);
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', async (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req;
+  try {
+    req = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+  const id = req.id;
+  const method = req.method;
+  if (id === undefined || id === null) {
+    // Notification (e.g. notifications/initialized) — no response
+    return;
+  }
+  try {
+    if (method === 'initialize') {
+      sendMsg({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: { tools: {} },
+          serverInfo: SERVER_INFO,
+        },
+      });
+      return;
+    }
+    if (method === 'ping') {
+      sendMsg({ jsonrpc: '2.0', id, result: {} });
+      return;
+    }
+    if (method === 'tools/list') {
+      sendMsg({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
+      return;
+    }
+    if (method === 'tools/call') {
+      const name = String(req.params?.name || '');
+      const args = (req.params?.arguments && typeof req.params.arguments === 'object') ? req.params.arguments : {};
+      const result = await handleToolCall(name, args);
+      sendMsg({ jsonrpc: '2.0', id, result });
+      return;
+    }
+    sendMsg({
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    });
+  } catch (err) {
+    sendMsg({
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
+    });
+  }
+});
