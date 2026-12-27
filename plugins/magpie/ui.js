@@ -75,11 +75,16 @@ export function render(root, ctx) {
   const startBtn = makeBtn('启动本机网关', '', () => { void doService('start', startBtn); });
   const stopBtn = makeBtn('停止本机网关', '', () => { void doService('stop', stopBtn); });
   const activateBrainBtn = makeBtn('设为当前 TARS 大脑', '', () => { void activateAsBrain(); });
+  const openUiLink = el('a', 'tool-btn', '打开 Magpie 界面');
+  openUiLink.target = '_blank';
+  openUiLink.rel = 'noopener noreferrer';
+  openUiLink.href = 'http://127.0.0.1:3425';
 
   btnRow.appendChild(saveBtn);
   btnRow.appendChild(refreshBtn);
   btnRow.appendChild(startBtn);
   btnRow.appendChild(stopBtn);
+  btnRow.appendChild(openUiLink);
   btnRow.appendChild(activateBrainBtn);
 
   const note = el('div', 'setting-hint', '');
@@ -154,6 +159,7 @@ export function render(root, ctx) {
       modelInput.value = cfg.defaultModel || '';
       keyInput.placeholder = cfg.hasApiKey ? '已保存 API Key（留空保持不变）' : '可选：API Key';
       const online = Boolean(svc.reachable);
+      openUiLink.href = svc.webUrl || cfg.endpoint || 'http://127.0.0.1:3425';
       cfgBlk.meta.textContent = online ? '在线 · ' + (d.models ? d.models.length : 0) + ' 模型' : '离线';
       statusLine.textContent = online
         ? 'Magpie 网关在线：' + cfg.endpoint + (svc.owned ? '（本机托管 PID ' + svc.pid + '）' : '（外部运行）')

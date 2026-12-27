@@ -218,6 +218,13 @@ type Ctx = {
 };
 
 let ownedProc: ChildProcess | null = null;
+let ownedWebUrl: string | null = null;
+
+function captureWebUrl(chunk: Buffer | string): void {
+  if (ownedWebUrl) return;
+  const m = String(chunk || '').match(/https?:\/\/(?:127\.0\.0\.1|localhost):\d+[^\s"']*/i);
+  if (m) ownedWebUrl = m[0];
+}
 
 export default {
   register(ctx: Ctx) {
@@ -237,6 +244,7 @@ export default {
           owned: Boolean(ownedProc && !ownedProc.killed),
           pid: ownedProc && !ownedProc.killed ? ownedProc.pid ?? null : null,
           reachable: probed.reachable,
+          webUrl: ownedWebUrl,
           error: probed.error ?? null,
         },
         models: probed.models,
@@ -287,6 +295,7 @@ export default {
               try { ownedProc.kill(); } catch { /* already exited */ }
             }
             ownedProc = null;
+            ownedWebUrl = null;
             return ctx.json(res, 200, { ok: true, action: 'stop', running: false });
           }
           if (action === 'start') {
@@ -300,19 +309,25 @@ export default {
               });
             }
             if (ownedProc && !ownedProc.killed) {
-              return ctx.json(res, 200, { ok: true, action: 'start', running: true, pid: ownedProc.pid ?? null });
+              return ctx.json(res, 200, { ok: true, action: 'start', running: true, pid: ownedProc.pid ?? null, webUrl: ownedWebUrl });
             }
             const u = new URL(cfg.endpoint);
-            const child = spawn(bin, ['gateway'], {
+            ownedWebUrl = null;
+            const child = spawn(bin, ['web', '--addr', u.host, '--no-open'], {
               env: { ...process.env, MAGPIE_ADDR: u.host },
-              stdio: 'ignore',
+              stdio: ['ignore', 'pipe', 'pipe'],
               windowsHide: true,
             });
+            child.stdout?.on('data', captureWebUrl);
+            child.stderr?.on('data', captureWebUrl);
             child.on('exit', () => {
-              if (ownedProc === child) ownedProc = null;
+              if (ownedProc === child) {
+                ownedProc = null;
+                ownedWebUrl = null;
+              }
             });
             ownedProc = child;
-            return ctx.json(res, 200, { ok: true, action: 'start', running: true, pid: child.pid ?? null });
+            return ctx.json(res, 200, { ok: true, action: 'start', running: true, pid: child.pid ?? null, webUrl: ownedWebUrl });
           }
           ctx.json(res, 400, { ok: false, error: 'invalid_action' });
         },
