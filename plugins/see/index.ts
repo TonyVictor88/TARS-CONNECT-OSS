@@ -47,6 +47,11 @@ import {
   shouldAutoEscalateToSystem2,
 } from '../../server/core/hud-brain-router.ts';
 import {
+  buildDesktopToolDeclaration,
+  createGeminiLiveSession,
+  type GeminiLiveStatusSnapshot,
+} from '../../server/core/gemini-live-session.ts';
+import {
   CUA_BACKENDS,
   mergeExternalMarks,
   parseUiTarsPoint,
@@ -369,6 +374,7 @@ async function fetchDiaryStatus(key: string | null): Promise<DiaryResult> {
 }
 
 const activeSseClients = new Set<{ end: () => void }>();
+let activeLiveCleanup: (() => void) | null = null;
 
 export const service = {
   label: 'SenseVoice 语音识别',
@@ -1704,6 +1710,7 @@ export default {
       ctx.json(res, 200, {
         ok: true,
         ...snap,
+        liveStream: getLiveStreamStatus(),
         activeBrain: {
           routeMode: snap.config.brainRouteMode || 'auto',
           dshEffective,
@@ -2292,6 +2299,213 @@ export default {
       return list;
     }
 
+    let liveSession: ReturnType<typeof createGeminiLiveSession> | null = null;
+    let liveFrameTimer: ReturnType<typeof setInterval> | null = null;
+    let liveFrameInflight = false;
+    let livePendingSpeech = '';
+    let liveSpokenAny = false;
+
+    function getLiveStreamStatus(): GeminiLiveStatusSnapshot {
+      if (liveSession) return liveSession.getStatus();
+      return {
+        state: 'stopped',
+        running: false,
+        model: process.env.TARS_HUD_GEMINI_LIVE_MODEL || 'gemini-live-1',
+        interactionId: null,
+        framesSent: 0,
+        turnsSent: 0,
+        lastFrameAt: null,
+        lastActivityAt: null,
+        lastError: null,
+      };
+    }
+
+    function stopLiveStream(reason = 'manual'): GeminiLiveStatusSnapshot {
+      if (liveFrameTimer) {
+        clearInterval(liveFrameTimer);
+        liveFrameTimer = null;
+      }
+      liveFrameInflight = false;
+      livePendingSpeech = '';
+      liveSpokenAny = false;
+      const st = liveSession ? liveSession.stop(reason) : getLiveStreamStatus();
+      liveSession = null;
+      hudBus.setStatus('idle', '');
+      return st;
+    }
+
+    activeLiveCleanup = () => {
+      stopLiveStream('plugin_reload');
+    };
+
+    ctx.addRoute('POST', '/api/see/hud/live-stream', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-live-stream', 'live-stream'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const action = String(body?.action || 'status').trim().toLowerCase();
+          if (action === 'status') {
+            return ctx.json(res, 200, { ok: true, liveStream: getLiveStreamStatus() });
+          }
+          if (action === 'stop') {
+            const st = stopLiveStream('manual');
+            return ctx.json(res, 200, { ok: true, action: 'stop', liveStream: st });
+          }
+          if (action === 'start') {
+            if (liveSession && liveSession.getStatus().running) {
+              return ctx.json(res, 200, { ok: true, action: 'start', alreadyRunning: true, liveStream: liveSession.getStatus() });
+            }
+            const credEnv = readEnvFileKeys(path.join(process.cwd(), 'vivian', 'bin', 'credentials.env'));
+            const apiKey = (process.env.GEMINI_API_KEY || credEnv.GEMINI_API_KEY || '').trim();
+            if (!apiKey) {
+              return ctx.json(res, 400, {
+                ok: false,
+                error: 'missing_gemini_api_key',
+                detail: '未配置 GEMINI_API_KEY（环境变量或 vivian/bin/credentials.env），无法建立 Gemini Live 实时流。',
+              });
+            }
+            const persona = loadActivePersona();
+            const sysInst = [
+              persona.personaText
+                ? `【你的身份与人设】\n${persona.personaText}`
+                : `你是陪伴在用户桌面旁的 ${persona.name}。`,
+              '你正在通过 1fps 实时视频流持续观看用户的 Windows 桌面。',
+              '回复简短口语化（1-2 句，不用 Markdown 或星号），像坐在旁边一起看屏幕的朋友。',
+              '当处于鼠标操控模式且用户让你点击/打开/按键/滚动时，调用 desktop_action 工具（打开桌面图标必须用 kind="dclick" 双击）。',
+            ].join('\n');
+
+            const session = createGeminiLiveSession({
+              apiKey,
+              model: String(body?.model || process.env.TARS_HUD_GEMINI_LIVE_MODEL || 'gemini-live-1').trim(),
+              systemInstruction: sysInst,
+              language: 'zh-CN',
+              thinkingLevel: 'low',
+              idleTimeoutMs: 180_000,
+              tools: [buildDesktopToolDeclaration()],
+              onTranscriptDelta: (delta, source) => {
+                if (source !== 'model' || !delta) return;
+                hudBus.setStatus('thinking', '流式回应中…');
+                livePendingSpeech += delta;
+                const split = extractCompletedSentences(livePendingSpeech, 6);
+                livePendingSpeech = split.rest;
+                const cfgNow = hudBus.getConfig();
+                for (const sent of split.sentences) {
+                  if (cfgNow.autoSpeakReplies !== false) {
+                    hudBus.enqueueAssistantSpeech(sent, { speaker: persona.name });
+                  } else {
+                    hudBus.pushSubtitle({ role: 'assistant', speaker: persona.name, text: sent });
+                  }
+                  liveSpokenAny = true;
+                }
+              },
+              onTurnComplete: (fullText) => {
+                const cfgNow = hudBus.getConfig();
+                const tailClean = parseHudReplyAndActions(livePendingSpeech).cleanText;
+                const toEmit = liveSpokenAny ? tailClean : parseHudReplyAndActions(fullText).cleanText;
+                livePendingSpeech = '';
+                liveSpokenAny = false;
+                if (toEmit) {
+                  if (cfgNow.autoSpeakReplies !== false) {
+                    hudBus.enqueueAssistantSpeech(toEmit, { speaker: persona.name });
+                  } else {
+                    hudBus.pushSubtitle({ role: 'assistant', speaker: persona.name, text: toEmit });
+                  }
+                }
+                saveHudSession();
+                hudBus.setStatus('idle', '');
+              },
+              onInterrupted: () => {
+                livePendingSpeech = '';
+                liveSpokenAny = false;
+                hudBus.interrupt('live_barge_in');
+              },
+              onFunctionCall: async (call) => {
+                if (call.name !== 'desktop_action') {
+                  session.sendFunctionResult(call.callId, call.name, { ok: false, error: 'unknown_tool' }, true);
+                  return;
+                }
+                const cfgNow = hudBus.getConfig();
+                if (cfgNow.mode !== 'control' || !isDesktopGateAllowed()) {
+                  session.sendFunctionResult(
+                    call.callId,
+                    call.name,
+                    { ok: false, error: 'control_mode_or_gate_disabled', hint: '当前为伴随只读模式或桌面动作闸未放行，仅可口头指引。' },
+                    true,
+                  );
+                  return;
+                }
+                const a = call.args || {};
+                const kind = String(a.kind || '').toLowerCase();
+                const label = String(a.label || kind);
+                hudBus.setStatus('acting', label);
+                try {
+                  let r: { ok?: boolean; error?: string; changed?: boolean } = { ok: false, error: 'unsupported_kind' };
+                  if ((kind === 'click' || kind === 'dclick' || kind === 'rclick') && Number.isFinite(Number(a.x)) && Number.isFinite(Number(a.y))) {
+                    const x = Math.max(0, Math.min(1, Number(a.x)));
+                    const y = Math.max(0, Math.min(1, Number(a.y)));
+                    hudBus.setReticle({ kind: kind === 'dclick' ? 'double_click' : 'click', x, y, label });
+                    r = await performDesktopClick(x, y, {
+                      button: kind === 'rclick' ? 'right' : 'left',
+                      doubleClick: kind === 'dclick',
+                      verify: true,
+                    });
+                  } else if (kind === 'key' && typeof a.key === 'string') {
+                    r = await performDesktopKey(a.key, { verify: true });
+                  } else if (kind === 'hotkey' && typeof a.combo === 'string') {
+                    r = await performDesktopHotkey(a.combo, { verify: true });
+                  } else if (kind === 'scroll') {
+                    r = await performDesktopScroll(Number.isFinite(Number(a.delta)) ? Number(a.delta) : -480, { verify: true });
+                  } else if (kind === 'type' && typeof a.text === 'string') {
+                    r = await performDesktopType(a.text, { submit: a.submit === true, verify: true });
+                  } else if (kind === 'drag' && Number.isFinite(Number(a.x)) && Number.isFinite(Number(a.y)) && Number.isFinite(Number(a.toX)) && Number.isFinite(Number(a.toY))) {
+                    r = await performDesktopDrag(Number(a.x), Number(a.y), Number(a.toX), Number(a.toY), { verify: true });
+                  }
+                  hudBus.pushTrace({ step: 1, kind: 'action', summary: `Live ${kind}「${label}」 · ${r.ok ? '已执行' : (r.error || '失败')}`, ok: Boolean(r.ok) });
+                  session.sendFunctionResult(call.callId, call.name, r, !r.ok);
+                } catch (err) {
+                  session.sendFunctionResult(call.callId, call.name, { ok: false, error: String((err as Error)?.message || err) }, true);
+                } finally {
+                  hudBus.setStatus('idle', '');
+                }
+              },
+              onError: (errMsg) => {
+                hudBus.pushTrace({ step: 1, kind: 'brain', summary: `Gemini Live 流异常：${errMsg.slice(0, 80)}`, ok: false });
+              },
+            });
+
+            liveSession = session;
+            const started = await session.start();
+            if (!started.ok) {
+              liveSession = null;
+              return ctx.json(res, 502, { ok: false, action: 'start', error: started.error || 'live_start_failed', liveStream: started.status });
+            }
+
+            // Start continuous 1 FPS screen streaming pump
+            const pumpOneFrame = async () => {
+              if (liveFrameInflight || !liveSession || liveSession.getStatus().state !== 'live') return;
+              liveFrameInflight = true;
+              try {
+                const cap = await captureScreenJpeg(1024, 66, 'screen').catch(() => null);
+                if (cap && cap.ok && cap.imageBase64 && liveSession && liveSession.getStatus().state === 'live') {
+                  liveSession.sendVideoFrame(cap.imageBase64);
+                }
+              } finally {
+                liveFrameInflight = false;
+              }
+            };
+            void pumpOneFrame();
+            liveFrameTimer = setInterval(() => { void pumpOneFrame(); }, 1000);
+            if (typeof liveFrameTimer.unref === 'function') liveFrameTimer.unref();
+
+            return ctx.json(res, 200, { ok: true, action: 'start', liveStream: session.getStatus() });
+          }
+          return ctx.json(res, 400, { ok: false, error: 'invalid_action' });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 20_000, delegateTokenGate: true });
+
     ctx.addRoute('GET', '/api/see/hud/stream', async (req, res) => {
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
@@ -2515,14 +2729,33 @@ export default {
           const executedActionsLog: Array<Record<string, unknown>> = [];
           let hasScreenFrame = false;
 
-          // In 'control' mode the model MUST ALWAYS see the screen on every turn (never blindfold follow-up turns!).
-          const wantsVisualOrAct =
-            cfg.mode === 'control' ||
-            /(屏幕|画面|看到|看见|看得到|看得见|看下|看看|帮我看|上面|这个|这里|那儿|哪里|图标|左上|右上|左下|右下|任务栏|窗口|浏览器|视频|游戏|按钮|点一下|点击|帮我点|双击|右键|圈出来|框出来|在哪|怎么点|操作|桌面|继续|播放|暂停|再点|重试|再试|不行|不对|偏了|歪了|错了|重来|往左|往右|往上|往下|那边|旁边|打开|关掉|关闭|切换|滚动|下滑|上滑|翻页|静音|全屏|快进|输入|搜索|搜一下|打字|左屏|右屏|下屏|主屏|b站|bilibili|chrome|edge|没点|重新定位|放就行|播就行|动一下|点了没|真看到|第几个|黑底|白底|颜色)/i.test(text);
+          // Never blindfold the model when watch context is enabled: attach warm/live frame on every turn.
+          const wantsVisualOrAct = cfg.attachWatchContext !== false;
           const isCorrection = /(偏了|歪了|错了|不对|不行|没点到|没点下去|没点过去|没反应|重试|再试|再点|重来|重新定位|往左|往右|往上|往下|点了没)/.test(text);
           const isMultiStep = /(然后|接着|再帮我|先.*再|打开.*并|搜.*点|搜索|帮我找|步骤|计划)/.test(text);
           // Computer-use & vision turns MUST think (never NO-THINK) so coordinates, window targeting, and [[ACTION]] stay reliable
-          const needsThinking = cfg.mode === 'control' || wantsVisualOrAct || isCorrection || isMultiStep || /(为什么|总结)/.test(text);
+          const needsThinking = cfg.mode === 'control' || isCorrection || isMultiStep || /(为什么|总结)/.test(text);
+
+          // Route 2 Fast Path: if continuous 1 FPS Gemini Live stream is active (and not an explicit System 2 tool delegation),
+          // inject text immediately with mode="immediate" into the already-hot video stream (<1s latency!).
+          const autoEscCheck = shouldAutoEscalateToSystem2(text);
+          if (!autoEscCheck.escalate && liveSession && liveSession.getStatus().state === 'live') {
+            hudBus.setStatus('thinking', '实时流思考中…');
+            livePendingSpeech = '';
+            liveSpokenAny = false;
+            const sent = liveSession.sendUserText(text, true);
+            if (sent) {
+              return ctx.json(res, 200, {
+                ok: true,
+                brainLane: 'gemini-live',
+                streamingLive: true,
+                hasScreenFrame: true,
+                userSubtitle,
+                assistantReply: null,
+                speechChunks: [],
+              });
+            }
+          }
 
           const primaryBase = (cfg.fastBrainEndpoint || 'http://127.0.0.1:8080/v1').replace(/\/+$/, '');
           const fallbackBase = 'http://127.0.0.1:8085/v1';
@@ -3438,6 +3671,8 @@ export default {
     }, { readOnly: false, timeoutMs: 25_000, delegateTokenGate: true });
   },
   onDisable() {
+    try { activeLiveCleanup?.(); } catch { /* ignore */ }
+    activeLiveCleanup = null;
     for (const r of activeSseClients) {
       try { r.end(); } catch { /* already closed */ }
     }

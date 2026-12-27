@@ -3423,6 +3423,8 @@ function buildLiveHudDock(ui, ctx, state) {
   };
 
   const overlayBtn = pseudoButton(ui, '桌面浮窗', 'see-obs-btn is-ghost', () => { void toggleOverlay(); });
+  const liveStreamBtn = pseudoButton(ui, '流式看屏', 'see-obs-btn is-ghost', () => { void toggleLiveStream(); });
+  liveStreamBtn.setAttribute('data-tars-tip', '开启 Gemini Live 1fps 持续视频流（零盲区 + 亚秒级响应，闲置 3 分钟自动断开）');
   const lockBtn = pseudoButton(ui, '穿透：关', 'see-obs-btn is-ghost', () => { void toggleClickThrough(); });
   lockBtn.setAttribute('data-tars-tip', '切换桌面浮窗鼠标穿透锁（热键 Alt+Shift+L）');
   const voiceToggleBtn = pseudoButton(ui, '语音：开', 'see-obs-btn is-ghost', () => {
@@ -3516,12 +3518,22 @@ function buildLiveHudDock(ui, ctx, state) {
     overlayBtn.textContent = ov.running ? '关闭浮窗' : '桌面浮窗';
     overlayBtn.className = ov.running ? 'see-obs-btn is-warn' : 'see-obs-btn is-ghost';
 
-    const ab = hudState.activeBrain;
-    if (ab && ab.model) {
-      const tag = ab.lane === 'online-multimodal' ? '云端' : (ab.lane === 'local-primary' ? '本地' : '主脑');
-      brainBadge.textContent = `大脑 ${ab.model}`;
-      brainBadge.style.color = ab.lane === 'online-multimodal' ? 'var(--led-hi)' : 'var(--ok)';
-      brainBadge.setAttribute('data-tars-tip', `当前陪伴大脑：${ab.label || ab.model}（${tag}）\n路由模式：${ab.routeMode || 'auto'} · DSH：${ab.dshEffective || '离线'}`);
+    const ls = hudState.liveStream;
+    const lsRunning = Boolean(ls && ls.running);
+    liveStreamBtn.textContent = lsRunning ? '停止流式' : '流式看屏';
+    liveStreamBtn.className = lsRunning ? 'see-obs-btn is-warn' : 'see-obs-btn is-ghost';
+    if (lsRunning) {
+      brainBadge.textContent = `流式 1fps · ${ls.model || 'gemini-live-1'}`;
+      brainBadge.style.color = 'var(--ok)';
+      brainBadge.setAttribute('data-tars-tip', `Gemini Live 实时视频流运行中\n已推帧：${ls.framesSent || 0} · 对话轮次：${ls.turnsSent || 0}`);
+    } else {
+      const ab = hudState.activeBrain;
+      if (ab && ab.model) {
+        const tag = ab.lane === 'online-multimodal' ? '云端' : (ab.lane === 'local-primary' ? '本地' : '主脑');
+        brainBadge.textContent = `大脑 ${ab.model}`;
+        brainBadge.style.color = ab.lane === 'online-multimodal' ? 'var(--led-hi)' : 'var(--ok)';
+        brainBadge.setAttribute('data-tars-tip', `当前陪伴大脑：${ab.label || ab.model}（${tag}）\n路由模式：${ab.routeMode || 'auto'} · DSH：${ab.dshEffective || '离线'}`);
+      }
     }
     if (c && c.brainRouteMode && brainRouteSelect && brainRouteSelect.value !== c.brainRouteMode) {
       brainRouteSelect.value = c.brainRouteMode;
@@ -3822,7 +3834,25 @@ function buildLiveHudDock(ui, ctx, state) {
   ctrlRow.style.gap = '6px';
   ctrlRow.style.flexWrap = 'wrap';
   ctrlRow.style.alignItems = 'center';
-  ctrlRow.append(duplexBtn, overlayBtn, lockBtn, loopbackBtn, voiceToggleBtn, interruptBtn, settingsBtn);
+  async function toggleLiveStream() {
+    const running = Boolean(hudState.liveStream && hudState.liveStream.running);
+    const action = running ? 'stop' : 'start';
+    setNote(msgEl, true, running ? '正在停止 1fps 实时视频流…' : '正在建立 Gemini Live 1fps 实时视频流…');
+    const res = await postWithWriteGate(ctx, {
+      pluginId: 'see', family: 'see', action: 'hud-live-stream',
+      url: '/api/see/hud/live-stream', body: { action }, buttonEl: liveStreamBtn, timeoutMs: 22_000,
+    });
+    if (res.ok) {
+      hudState.liveStream = (res.data && res.data.liveStream) || null;
+      renderHudConfig();
+      setNote(msgEl, true, running ? '已停止 1fps 实时视频流。' : '已开启 1fps 实时视频流（持续看屏，闲置 3 分钟自动断开）。');
+    } else {
+      const detail = (res.data && (res.data.detail || res.data.error)) || res.error || '连接失败';
+      setNote(msgEl, false, `实时流${running ? '停止' : '启动'}失败：${detail}`);
+    }
+  }
+
+  ctrlRow.append(duplexBtn, overlayBtn, liveStreamBtn, lockBtn, loopbackBtn, voiceToggleBtn, interruptBtn, settingsBtn);
 
   const advRow = ui.el('div');
   advRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
@@ -4100,6 +4130,7 @@ function buildLiveHudDock(ui, ctx, state) {
     hudState.subtitles = Array.isArray(res.subtitles) ? res.subtitles : [];
     hudState.traces = Array.isArray(res.traces) ? res.traces : [];
     hudState.probes = res.probes || {};
+    hudState.liveStream = res.liveStream || null;
     hudState.activeBrain = res.activeBrain || null;
     hudState.effectiveTts = res.effectiveTts || null;
     hudState.overlay = res.overlay || hudState.overlay;

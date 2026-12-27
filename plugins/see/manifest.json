@@ -226,6 +226,11 @@
       "method": "POST",
       "path": "/api/see/hud/asr-service",
       "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/hud/live-stream",
+      "readOnly": false
     }
   ],
   "actions": [
@@ -445,6 +450,17 @@
       "family": "see",
       "label": "语音识别启停重启",
       "path": "/api/see/hud/asr-service",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "hud-live-stream",
+      "family": "see",
+      "label": "1fps实时流式看屏",
+      "path": "/api/see/hud/live-stream",
       "method": "POST",
       "style": "primary",
       "enableWhen": "always",

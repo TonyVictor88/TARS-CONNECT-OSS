@@ -16,6 +16,10 @@ import {
   resolveMonitorIntent,
 } from './core/live-hud-bus.ts';
 import {
+  buildDesktopToolDeclaration,
+  createGeminiLiveSession,
+} from './core/gemini-live-session.ts';
+import {
   buildHudBrainPlan,
   shouldAutoEscalateToSystem2,
 } from './core/hud-brain-router.ts';
@@ -270,4 +274,99 @@ test('System 1/2 fusion: DELEGATE tag parsing, auto-escalation, and desktop scre
   const desk = resolveMonitorIntent('桌面有个纪念碑谷，你把它打开');
   assert.equal(desk.scope, 'screen');
   assert.equal(desk.screenHint, 'primary');
+});
+
+test('Gemini Live v1beta session streams 1fps video frames, immediate text turns, transcripts, and tool calls', async () => {
+  const sentFrames = [];
+  let wsInstance = null;
+
+  class MockWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this.listeners = new Map();
+      wsInstance = this;
+      setTimeout(() => this.emit('open', {}), 0);
+    }
+    addEventListener(type, fn) {
+      const list = this.listeners.get(type) || [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    send(raw) {
+      sentFrames.push(JSON.parse(raw));
+    }
+    close() {
+      this.readyState = 3;
+      this.emit('close', {});
+    }
+    emit(type, ev = {}) {
+      for (const fn of this.listeners.get(type) || []) fn(ev);
+    }
+  }
+
+  const fetchCalls = [];
+  const mockFetch = async (url) => {
+    fetchCalls.push(String(url));
+    if (String(url).endsWith('/interactions')) {
+      return { ok: true, status: 200, json: async () => ({ id: 'int-123' }), text: async () => '' };
+    }
+    if (String(url).includes('/auth_tokens')) {
+      return { ok: true, status: 200, json: async () => ({ auth_token: 'auth_tokens/tok-xyz' }), text: async () => '' };
+    }
+    return { ok: false, status: 404, json: async () => ({}), text: async () => 'not found' };
+  };
+
+  const deltas = [];
+  let completed = '';
+  let interrupted = false;
+  let receivedCall = null;
+
+  const session = createGeminiLiveSession({
+    apiKey: 'test-key-mock',
+    model: 'gemini-live-1',
+    systemInstruction: '你是 Vivian',
+    tools: [buildDesktopToolDeclaration()],
+    fetchImpl: mockFetch,
+    WebSocketCtor: MockWebSocket,
+    onTranscriptDelta: (d) => deltas.push(d),
+    onTurnComplete: (t) => { completed = t; },
+    onInterrupted: () => { interrupted = true; },
+    onFunctionCall: (c) => { receivedCall = c; },
+  });
+
+  const started = await session.start();
+  assert.equal(started.ok, true);
+  assert.equal(started.status.state, 'live');
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(sentFrames[0].event_type, 'interaction.connect');
+  assert.equal(sentFrames[0].interaction_id, 'int-123');
+
+  assert.equal(session.sendVideoFrame('QUFB'), true);
+  assert.equal(sentFrames[1].event_type, 'input.video.append');
+  assert.equal(sentFrames[1].mime_type, 'image/jpeg');
+
+  assert.equal(session.sendUserText('打开纪念碑谷', true), true);
+  assert.equal(sentFrames[2].event_type, 'input');
+  assert.equal(sentFrames[2].mode, 'immediate');
+
+  wsInstance.emit('message', { data: JSON.stringify({ event_type: 'output.transcript.delta', source: 'model', text: '好，我帮你双击' }) });
+  wsInstance.emit('message', { data: JSON.stringify({ event_type: 'output.transcript.delta', source: 'model', text: '纪念碑谷。' }) });
+  wsInstance.emit('message', { data: JSON.stringify({ event_type: 'interaction.status_update', status: 'idle' }) });
+  assert.deepEqual(deltas, ['好，我帮你双击', '纪念碑谷。']);
+  assert.equal(completed, '好，我帮你双击纪念碑谷。');
+
+  wsInstance.emit('message', { data: JSON.stringify({ event_type: 'function_call', call_id: 'c1', name: 'desktop_action', arguments: { kind: 'dclick', x: 0.08, y: 0.14 } }) });
+  assert.equal(receivedCall?.callId, 'c1');
+  assert.equal(receivedCall?.args?.kind, 'dclick');
+  assert.equal(session.sendFunctionResult('c1', 'desktop_action', { ok: true }), true);
+  assert.equal(sentFrames[3].event_type, 'function_result');
+
+  wsInstance.emit('message', { data: JSON.stringify({ event_type: 'output.interrupted' }) });
+  assert.equal(interrupted, true);
+
+  const stopped = session.stop('manual');
+  assert.equal(stopped.state, 'stopped');
+  assert.equal(stopped.framesSent, 1);
+  assert.equal(stopped.turnsSent, 1);
 });
