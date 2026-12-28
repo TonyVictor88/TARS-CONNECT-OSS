@@ -967,3 +967,87 @@ export function consumePrefetchedObserve(opts?: {
   prefetchedObserve = null;
   return entry.result;
 }
+
+// Continuous background frame pipeline (client-side stage overlap: keeps a fresh ~25ms vision frame hot in RAM)
+let pipelineTimer: ReturnType<typeof setInterval> | null = null;
+let pipelineBusy = false;
+let pipelineScope: 'active' | 'window' | 'screen' | 'full' = 'active';
+let pipelineLatest: { capturedAt: number; scope: string; result: ScreenCaptureResult } | null = null;
+let pipelineFrames = 0;
+let pipelineHits = 0;
+let pipelineLastCaptureMs = 0;
+let pipelineLastActivityAt = 0;
+
+export function startFramePipeline(opts?: {
+  scope?: 'active' | 'window' | 'screen' | 'full';
+  intervalMs?: number;
+  idleStopMs?: number;
+}): void {
+  pipelineScope = opts?.scope || 'active';
+  pipelineLastActivityAt = Date.now();
+  const intervalMs = Math.max(180, Math.min(1000, Math.round(opts?.intervalMs ?? 260)));
+  const idleStopMs = Math.max(5_000, Math.min(120_000, Math.round(opts?.idleStopMs ?? 25_000)));
+  if (pipelineTimer) return;
+  pipelineTimer = setInterval(() => {
+    if (Date.now() - pipelineLastActivityAt > idleStopMs) {
+      stopFramePipeline();
+      return;
+    }
+    if (pipelineBusy || daemonPending.size > 0 || prefetchInflight) return;
+    pipelineBusy = true;
+    const t0 = Date.now();
+    void observeDesktop({
+      maxWidth: 1280,
+      quality: 74,
+      scope: pipelineScope,
+      maxMarks: 0,
+    })
+      .then((res) => {
+        if (res && res.ok) {
+          pipelineFrames += 1;
+          pipelineLastCaptureMs = Date.now() - t0;
+          pipelineLatest = { capturedAt: Date.now(), scope: pipelineScope, result: res };
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        pipelineBusy = false;
+      });
+  }, intervalMs);
+  pipelineTimer.unref?.();
+}
+
+export function stopFramePipeline(): void {
+  if (pipelineTimer) {
+    clearInterval(pipelineTimer);
+    pipelineTimer = null;
+  }
+}
+
+export function getLatestPipelineFrame(opts?: {
+  scope?: 'active' | 'window' | 'screen' | 'full';
+  maxAgeMs?: number;
+}): ScreenCaptureResult | null {
+  const entry = pipelineLatest;
+  if (!entry) return null;
+  const maxAgeMs = Math.max(150, Math.min(2000, Math.round(opts?.maxAgeMs ?? 750)));
+  if (Date.now() - entry.capturedAt > maxAgeMs) return null;
+  if (lastActionAtMs > 0 && entry.capturedAt <= lastActionAtMs) return null;
+  if (opts?.scope && entry.scope !== opts.scope) return null;
+  pipelineHits += 1;
+  return entry.result;
+}
+
+export function getFramePipelineStats(): {
+  running: boolean;
+  framesCaptured: number;
+  cacheHits: number;
+  lastCaptureMs: number;
+} {
+  return {
+    running: pipelineTimer !== null,
+    framesCaptured: pipelineFrames,
+    cacheHits: pipelineHits,
+    lastCaptureMs: pipelineLastCaptureMs,
+  };
+}

@@ -79,6 +79,8 @@ import {
   consumePrefetchedObserve,
   getDesktopActTelemetry,
   getDesktopDaemonKind,
+  getFramePipelineStats,
+  getLatestPipelineFrame,
   listDesktopWindows,
   mapLocalToVirtualScreen,
   markDesktopActionExecuted,
@@ -100,6 +102,8 @@ import {
   performLocalShortcutAction,
   releaseAllDesktopHeldKeys,
   scheduleObservePrefetch,
+  startFramePipeline,
+  stopFramePipeline,
   type ScreenInfo,
   type ScreenRect,
 } from '../../server/data/local/desktop-act-ops.ts';
@@ -2747,6 +2751,34 @@ export default {
     const hudTaskMemory = createHudTaskMemory();
     let lastToolObs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
     let dshHudSpokeThisTurn = false;
+    let hudObserveCountSinceCompact = 0;
+    let aotCompactTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleIdleAotCompact = (): void => {
+      if (hudObserveCountSinceCompact < 6) return;
+      if (aotCompactTimer) clearTimeout(aotCompactTimer);
+      aotCompactTimer = setTimeout(() => {
+        aotCompactTimer = null;
+        if (activeTurnInflight || hudObserveCountSinceCompact < 6) return;
+        const countSnapshot = hudObserveCountSinceCompact;
+        void fetch('http://127.0.0.1:3220/api/vivian/hud-compact', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+          signal: AbortSignal.timeout(12_000),
+        })
+          .then(async (r) => {
+            if (r.ok) {
+              const j = (await r.json().catch(() => ({}))) as { skipped?: string };
+              if (!j.skipped) {
+                hudObserveCountSinceCompact = 0;
+                hudBus.pushTrace({ step: 1, kind: 'loop', summary: `DSH 空闲期 AOT 压缩完成（${countSnapshot} 帧后）`, ok: true });
+              }
+            }
+          })
+          .catch(() => {});
+      }, 3500);
+      aotCompactTimer.unref?.();
+    };
 
     ctx.addRoute('POST', '/api/see/hud/tool-observe', async (req, res) => {
       await handleWrite(req, res, {
@@ -2771,8 +2803,11 @@ export default {
               ? { x: Number(regRaw.x), y: Number(regRaw.y), w: Number(regRaw.w), h: Number(regRaw.h) }
               : null;
           const prefetchedObs = !region
-            ? consumePrefetchedObserve({ scope, windowHint: windowHint || undefined, maxAgeMs: 1400 })
+            ? (consumePrefetchedObserve({ scope, windowHint: windowHint || undefined, maxAgeMs: 1400 })
+              ?? (!windowHint ? getLatestPipelineFrame({ scope, maxAgeMs: 650 }) : null))
             : null;
+          startFramePipeline({ scope, intervalMs: 260, idleStopMs: 25_000 });
+          hudObserveCountSinceCompact += 1;
           const obs = prefetchedObs ?? await observeDesktop({
             maxWidth: 1600,
             quality: 88,
@@ -3134,6 +3169,7 @@ export default {
           updateTaskMemoryFromUser(hudTaskMemory, text, intentKind);
           if (intentKind === 'stop') {
             hudBus.interrupt('user_stop_intent');
+            stopFramePipeline();
             void releaseAllDesktopHeldKeys().catch(() => {});
             pendingSupplements.length = 0;
             const stopSub = hudBus.pushSubtitle({ role: 'assistant', speaker: loadActivePersona().name, text: '好，先停下。' });
@@ -3239,6 +3275,10 @@ export default {
           }
           const selfOrigin = resolveHudSelfOrigin(req);
           const genBefore = hudBus.getSnapshot().generation;
+          if (aotCompactTimer) {
+            clearTimeout(aotCompactTimer);
+            aotCompactTimer = null;
+          }
           let replyText = '';
           let brainError: string | null = null;
           let brainLane: 'local-fast' | 'bridge' = 'bridge';
@@ -3308,8 +3348,11 @@ export default {
               activeTurnInflight = true;
               try {
                 hudBus.setStatus('thinking', '快反应直通…');
+                startFramePipeline({ scope: 'active', intervalMs: 260, idleStopMs: 25_000 });
                 const fdObs = wantsVisualOrAct
-                  ? (consumePrefetchedObserve({ scope: 'active', maxAgeMs: 1400 }) ?? await observeDesktop({ maxWidth: 1280, quality: 76, scope: 'active', maxMarks: 24 }).catch(() => null))
+                  ? (consumePrefetchedObserve({ scope: 'active', maxAgeMs: 1400 })
+                    ?? getLatestPipelineFrame({ scope: 'active', maxAgeMs: 650 })
+                    ?? await observeDesktop({ maxWidth: 1280, quality: 76, scope: 'active', maxMarks: 24 }).catch(() => null))
                   : null;
                 const fdTel = getDesktopActTelemetry();
                 const fdBehav = formatElapsedBehaviorHint(fdTel.elapsedSinceLastActionMs, fdTel.heldKeys, fdTel.lastActionSummary);
@@ -3477,6 +3520,7 @@ export default {
                       ok: true,
                       brainLane: 'fast-direct',
                       daemonKind: getDesktopDaemonKind(),
+                      pipeline: getFramePipelineStats(),
                       brainMs: fdMs,
                       actions: execRes,
                       userSubtitle,
@@ -3563,6 +3607,7 @@ export default {
             } finally {
               activeTurnInflight = false;
               hudBus.setStatus('idle', '');
+              scheduleIdleAotCompact();
             }
             const brainMs = Date.now() - brainStartedAt;
             if (hudBus.getSnapshot().generation !== genBefore) {
