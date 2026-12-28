@@ -1081,9 +1081,78 @@ function makeFoldSection(ui, num, title, contentNode) {
   return { wrap, body, toggle };
 }
 
+function classifyTargetGroup(node) {
+  const key = String(node.key || '').toLowerCase();
+  const role = String(node.role || '').toLowerCase();
+  const label = String(node.label || '').toLowerCase();
+  if (role.includes('主脑') || role.includes('brain') || key === 'dsh-web' || key === 'vivian' || key === 'brain-reg') {
+    return 'brain';
+  }
+  if (/^(see|monitor|asr|sensevoice|ocr|camera)$/.test(key) || /监看|态势|sensevoice|视觉|识别|ocr|感知/.test(label)) {
+    return 'input';
+  }
+  return 'output';
+}
+
+function groupTopologyTargets(targets) {
+  const defs = [
+    { id: 'brain', label: '核心大脑', items: [] },
+    { id: 'input', label: '感知输入', items: [] },
+    { id: 'output', label: '输出执行', items: [] },
+  ];
+  const byId = new Map(defs.map((d) => [d.id, d]));
+  targets.forEach((n) => {
+    const gid = classifyTargetGroup(n);
+    const bucket = byId.get(gid) || byId.get('output');
+    bucket.items.push(n);
+  });
+  return defs.filter((d) => d.items.length > 0);
+}
+
+function formatBrainProvenance(hubStatus) {
+  const bc = hubStatus && hubStatus.brainConfig;
+  if (!bc || (!bc.provider && !bc.model)) return '';
+  const srcLabel = bc.source === 'qq-slash' ? 'QQ 斜杠'
+    : (bc.source === 'console' ? '控制台'
+      : (bc.source === 'hud' ? '悬浮窗'
+        : (bc.source === 'migration' ? '首次迁移' : String(bc.source || 'api'))));
+  const actor = bc.actor ? (' (' + bc.actor + ')') : '';
+  const effort = bc.reasoningEffort ? (' · ' + bc.reasoningEffort) : '';
+  const rev = bc.rev != null ? (' · rev ' + bc.rev) : '';
+  return '中枢主脑真源：' + (bc.provider || '—') + '/' + (bc.model || '—') + effort + rev + ' · 最近变更：' + srcLabel + actor;
+}
+
+function buildTopoCard(ui, n, state, services, ctx) {
+  const btn = ui.el('button', 'ov-node is-flow');
+  btn.type = 'button';
+  btn.dataset.nodeKey = n.key;
+  if (n.key === state.selectedChainKey) btn.classList.add('is-selected');
+  if (n.state === 'down') btn.classList.add('is-down');
+  else if (n.state === 'degraded') btn.classList.add('is-warn');
+  btn.setAttribute('aria-pressed', n.key === state.selectedChainKey ? 'true' : 'false');
+
+  const head = ui.el('div', 'ov-node-head');
+  head.appendChild(ui.el('span', 'ov-node-step', n.step));
+  head.appendChild(ui.el('span', 'led ' + stateClass(n.svc ? n.svc.state : 'down')));
+  btn.appendChild(head);
+  btn.appendChild(ui.el('div', 'ov-node-title', n.label));
+  const latStr = n.svc && n.svc.latencyMs != null ? (' · ' + Math.round(Number(n.svc.latencyMs)) + 'ms') : '';
+  btn.appendChild(ui.el('div', 'ov-node-sub', (n.svc ? stateText(n.svc.state) : '未接入') + latStr));
+
+  btn.addEventListener('click', () => {
+    state.selectedChainKey = n.key;
+    renderChainTopology(ui, state, state.lastServices || services, ctx);
+  });
+  return btn;
+}
+
 function renderChainTopology(ui, state, services, ctx) {
   const host = state.chainBox;
   if (!host) return;
+  if (state._topoResizeObserver) {
+    try { state._topoResizeObserver.disconnect(); } catch { /* ignore stale observer */ }
+    state._topoResizeObserver = null;
+  }
   const topo = resolveOption3Topology(services, state.hubStatus, state.brainsInfo, state.installMode, state.sysServices);
   const { nodes, edges } = topo;
   if (!state.selectedChainKey || !nodes.some((n) => n.key === state.selectedChainKey)) {
@@ -1105,127 +1174,195 @@ function renderChainTopology(ui, state, services, ctx) {
   keys.appendChild(kOk);
   keys.appendChild(kWarn);
   legend.appendChild(keys);
-  legend.appendChild(ui.el('span', 'ov-node-step', topo.mode === 'lite' ? 'LITE 拓扑 · 点击节点查看与操作' : '现场操作拓扑 · 点击节点查看与操作'));
+  legend.appendChild(ui.el('span', 'ov-node-step', topo.mode === 'lite' ? 'LITE 拓扑 · 动态分组视图' : '现场操作拓扑 · 动态分组视图'));
   left.appendChild(legend);
 
-  const net = ui.el('div', 'ov-network');
-  const colCounts = new Map();
-  nodes.forEach((n) => {
-    const cx = String(n.pos ? n.pos.x : 50);
-    colCounts.set(cx, (colCounts.get(cx) || 0) + 1);
-  });
-  const maxColLen = Math.max(2, ...colCounts.values());
-  const netHeightPx = Math.max(220, maxColLen * 116);
-  net.style.minHeight = netHeightPx + 'px';
-  const svg = buildSvgEl('svg', { class: 'ov-wires', viewBox: '0 0 100 100', preserveAspectRatio: 'none' });
-  const byKey = new Map(nodes.map((n) => [n.key, n]));
-  const junctions = [];
   const wireClsOf = (st) => (st === 'down' ? 'ov-wire is-down' : (st === 'degraded' ? 'ov-wire is-warn' : (st === 'ok' ? 'ov-wire' : 'ov-wire is-idle')));
-  // 按起点节点分组：单路直连；多路扇出走「单干线 → 收束节点（连接模块）→ 垂直母线 → 分支」避免中枢右侧排线拥堵与实虚重叠
-  const outByFrom = new Map();
-  edges.forEach((e) => {
-    const a = byKey.get(e.from);
-    const b = byKey.get(e.to);
-    if (!a || !b) return;
-    const list = outByFrom.get(e.from) || [];
-    list.push({ e, a, b });
-    outByFrom.set(e.from, list);
-  });
-  outByFrom.forEach((group) => {
-    if (group.length === 1) {
-      const { e, a, b } = group[0];
-      const midX = ((a.pos.x + b.pos.x) / 2).toFixed(2);
-      const d = Math.abs(a.pos.y - b.pos.y) < 0.1
-        ? 'M ' + a.pos.x + ' ' + a.pos.y + ' L ' + b.pos.x + ' ' + b.pos.y
-        : 'M ' + a.pos.x + ' ' + a.pos.y + ' L ' + midX + ' ' + a.pos.y + ' L ' + midX + ' ' + b.pos.y + ' L ' + b.pos.x + ' ' + b.pos.y;
-      svg.appendChild(buildSvgEl('path', { d, class: wireClsOf(e.state) }));
-      return;
-    }
-    group.sort((x, y) => x.b.pos.y - y.b.pos.y);
-    const a = group[0].a;
-    const minTargetX = Math.min(...group.map((g) => g.b.pos.x));
-    const junctionX = Number(((a.pos.x + minTargetX) / 2).toFixed(2));
-    const okCount = group.filter((g) => g.e.state === 'ok').length;
-    const warnCount = group.filter((g) => g.e.state === 'degraded').length;
-    const downCount = group.filter((g) => g.e.state === 'down').length;
-    const trunkState = okCount > 0 ? 'ok' : (downCount > 0 ? 'down' : (warnCount > 0 ? 'degraded' : 'unknown'));
-    const spineCls = okCount > 0 ? 'ov-wire is-bus' : (downCount > 0 ? 'ov-wire is-bus-down' : 'ov-wire is-bus-idle');
-    const ys = group.map((g) => g.b.pos.y);
-    const spineMinY = Math.min(a.pos.y, ...ys);
-    const spineMaxY = Math.max(a.pos.y, ...ys);
-    // 1) 单干线：起点中点 → 收束节点
-    svg.appendChild(buildSvgEl('path', {
-      d: 'M ' + a.pos.x + ' ' + a.pos.y + ' L ' + junctionX + ' ' + a.pos.y,
-      class: wireClsOf(trunkState),
-    }));
-    // 2) 垂直母线：单色实线承载，杜绝实虚重叠
-    svg.appendChild(buildSvgEl('path', {
-      d: 'M ' + junctionX + ' ' + spineMinY + ' L ' + junctionX + ' ' + spineMaxY,
-      class: spineCls,
-    }));
-    // 3) 分支水平线：从母线独立连向每张目标卡片（仅各支路表达自身通断虚实）
-    group.forEach(({ e, b }) => {
-      svg.appendChild(buildSvgEl('path', {
-        d: 'M ' + junctionX + ' ' + b.pos.y + ' L ' + b.pos.x + ' ' + b.pos.y,
-        class: wireClsOf(e.state),
-      }));
-    });
-    junctions.push({
-      x: junctionX,
-      y: a.pos.y,
-      count: group.length,
-      okCount,
-      warnCount,
-      downCount,
-      state: downCount > 0 ? 'down' : (warnCount > 0 ? 'degraded' : (okCount > 0 ? 'ok' : 'unknown')),
-    });
-  });
-  net.appendChild(svg);
 
-  junctions.forEach((j) => {
-    const mod = ui.el('div', 'ov-junction');
-    mod.style.left = j.x + '%';
-    mod.style.top = j.y + '%';
-    if (j.okCount === 0 && j.downCount > 0) mod.classList.add('is-down');
-    else if (j.okCount === 0 && j.warnCount > 0) mod.classList.add('is-warn');
-    else if (j.okCount === 0) mod.classList.add('is-idle');
-    const tipParts = ['收束总线 · ' + j.count + ' 路分发'];
-    if (j.okCount) tipParts.push(j.okCount + ' 正常');
-    if (j.downCount) tipParts.push(j.downCount + ' 不可达');
-    if (j.warnCount) tipParts.push(j.warnCount + ' 降级');
+  // 划分左侧入站链（runtime / adapter）、中枢节点与右侧动态分组
+  const hubNode = nodes.find((n) => n.key === 'entity-hub') || nodes[0];
+  const hubX = hubNode && hubNode.pos ? hubNode.pos.x : 50;
+  const ingressNodes = nodes.filter((n) => n.key !== hubNode.key && (n.pos ? n.pos.x < hubX : false));
+  const targetNodes = nodes.filter((n) => n.key !== hubNode.key && (n.pos ? n.pos.x >= hubX : true));
+  const targetGroups = groupTopologyTargets(targetNodes);
+
+  // 入站按 X 列分组（如 SnowLuma 列 → QQ 桥 Adapter 列）
+  const ingressColsMap = new Map();
+  ingressNodes.forEach((n) => {
+    const cx = String(n.pos ? n.pos.x : 0);
+    const list = ingressColsMap.get(cx) || [];
+    list.push(n);
+    ingressColsMap.set(cx, list);
+  });
+  const ingressCols = [...ingressColsMap.entries()]
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([, list]) => list);
+
+  const stage = ui.el('div', 'ov-topo-stage');
+  const svg = buildSvgEl('svg', { class: 'ov-wires', preserveAspectRatio: 'none' });
+  stage.appendChild(svg);
+
+  // 1) 左段：入站列 + 信息中枢
+  const chainWrap = ui.el('div', 'ov-topo-chain');
+  const cardElByKey = new Map();
+  ingressCols.forEach((colNodes) => {
+    const colEl = ui.el('div', 'ov-topo-col');
+    colNodes.forEach((n) => {
+      const card = buildTopoCard(ui, n, state, services, ctx);
+      cardElByKey.set(n.key, card);
+      colEl.appendChild(card);
+    });
+    chainWrap.appendChild(colEl);
+  });
+  const hubColEl = ui.el('div', 'ov-topo-col');
+  const hubCard = buildTopoCard(ui, hubNode, state, services, ctx);
+  cardElByKey.set(hubNode.key, hubCard);
+  hubColEl.appendChild(hubCard);
+  chainWrap.appendChild(hubColEl);
+  stage.appendChild(chainWrap);
+
+  // 2) 中段：收束节点（连接模块）
+  const okTotal = targetNodes.filter((n) => n.state === 'ok').length;
+  const downTotal = targetNodes.filter((n) => n.state === 'down').length;
+  const warnTotal = targetNodes.filter((n) => n.state === 'degraded').length;
+  let junctionEl = null;
+  if (targetNodes.length > 1) {
+    const busWrap = ui.el('div', 'ov-topo-bus');
+    const mod = ui.el('div', 'ov-junction is-flow');
+    if (okTotal === 0 && downTotal > 0) mod.classList.add('is-down');
+    else if (okTotal === 0 && warnTotal > 0) mod.classList.add('is-warn');
+    else if (okTotal === 0) mod.classList.add('is-idle');
+    const tipParts = ['收束总线 · ' + targetNodes.length + ' 路分发（' + targetGroups.length + ' 组）'];
+    if (okTotal) tipParts.push(okTotal + ' 正常');
+    if (downTotal) tipParts.push(downTotal + ' 不可达');
+    if (warnTotal) tipParts.push(warnTotal + ' 降级');
     mod.title = tipParts.join(' · ');
     mod.setAttribute('aria-label', mod.title);
-    const led = ui.el('span', 'led ' + (j.okCount > 0 ? 'state-ok' : (j.downCount > 0 ? 'state-down' : 'state-unknown')));
-    mod.appendChild(led);
-    mod.appendChild(ui.el('span', 'ov-junction-count', '×' + j.count));
-    net.appendChild(mod);
-  });
+    mod.appendChild(ui.el('span', 'led ' + (okTotal > 0 ? 'state-ok' : (downTotal > 0 ? 'state-down' : 'state-unknown'))));
+    mod.appendChild(ui.el('span', 'ov-junction-count', '×' + targetNodes.length));
+    busWrap.appendChild(mod);
+    stage.appendChild(busWrap);
+    junctionEl = mod;
+  }
 
-  nodes.forEach((n) => {
-    const btn = ui.el('button', 'ov-node');
-    btn.type = 'button';
-    btn.style.left = n.pos.x + '%';
-    btn.style.top = n.pos.y + '%';
-    if (n.key === state.selectedChainKey) btn.classList.add('is-selected');
-    if (n.state === 'down') btn.classList.add('is-down');
-    else if (n.state === 'degraded') btn.classList.add('is-warn');
-    btn.setAttribute('aria-pressed', n.key === state.selectedChainKey ? 'true' : 'false');
+  // 3) 右段：动态语义分组（核心大脑 / 感知输入 / 输出执行）
+  const groupsWrap = ui.el('div', 'ov-topo-groups');
+  const groupElList = [];
+  targetGroups.forEach((g) => {
+    const box = ui.el('div', 'ov-group');
+    const gHead = ui.el('div', 'ov-group-head');
+    gHead.appendChild(ui.el('span', 'ov-group-title', g.label));
+    gHead.appendChild(ui.el('span', 'ov-group-count', String(g.items.length)));
+    box.appendChild(gHead);
 
-    const head = ui.el('div', 'ov-node-head');
-    head.appendChild(ui.el('span', 'ov-node-step', n.step));
-    head.appendChild(ui.el('span', 'led ' + stateClass(n.svc ? n.svc.state : 'down')));
-    btn.appendChild(head);
-    btn.appendChild(ui.el('div', 'ov-node-title', n.label));
-    const latStr = n.svc && n.svc.latencyMs != null ? (' · ' + Math.round(Number(n.svc.latencyMs)) + 'ms') : '';
-    btn.appendChild(ui.el('div', 'ov-node-sub', (n.svc ? stateText(n.svc.state) : '未接入') + latStr));
-
-    btn.addEventListener('click', () => {
-      state.selectedChainKey = n.key;
-      renderChainTopology(ui, state, state.lastServices || services, ctx);
+    const grid = ui.el('div', 'ov-group-grid');
+    if (g.items.length === 1) grid.classList.add('is-single');
+    g.items.forEach((n) => {
+      const card = buildTopoCard(ui, n, state, services, ctx);
+      cardElByKey.set(n.key, card);
+      grid.appendChild(card);
     });
-    net.appendChild(btn);
+    box.appendChild(grid);
+    groupsWrap.appendChild(box);
+
+    const gOk = g.items.filter((n) => n.state === 'ok').length;
+    const gDown = g.items.filter((n) => n.state === 'down').length;
+    const gWarn = g.items.filter((n) => n.state === 'degraded').length;
+    const gState = gOk > 0 ? 'ok' : (gDown > 0 ? 'down' : (gWarn > 0 ? 'degraded' : 'unknown'));
+    groupElList.push({ el: box, state: gState });
   });
-  left.appendChild(net);
+  stage.appendChild(groupsWrap);
+  left.appendChild(stage);
+
+  // 根据真实渲染坐标绘制 SVG 连线（零魔法百分比、零重叠、任意宽度严丝合缝）
+  const drawWires = () => {
+    if (!stage.isConnected) return;
+    const sRect = stage.getBoundingClientRect();
+    if (sRect.width < 10 || sRect.height < 10) return;
+    svg.setAttribute('viewBox', '0 0 ' + sRect.width.toFixed(1) + ' ' + sRect.height.toFixed(1));
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+
+    const rel = (el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        left: r.left - sRect.left,
+        right: r.right - sRect.left,
+        top: r.top - sRect.top,
+        bottom: r.bottom - sRect.top,
+        cx: r.left - sRect.left + r.width / 2,
+        cy: r.top - sRect.top + r.height / 2,
+      };
+    };
+
+    // 入站直连：仅画终点在 hubNode（含）之前的边
+    edges.forEach((e) => {
+      if (e.from === hubNode.key) return;
+      const aEl = cardElByKey.get(e.from);
+      const bEl = cardElByKey.get(e.to);
+      if (!aEl || !bEl) return;
+      const a = rel(aEl);
+      const b = rel(bEl);
+      const midX = ((a.right + b.left) / 2).toFixed(1);
+      const d = Math.abs(a.cy - b.cy) < 1
+        ? 'M ' + a.right.toFixed(1) + ' ' + a.cy.toFixed(1) + ' L ' + b.left.toFixed(1) + ' ' + b.cy.toFixed(1)
+        : 'M ' + a.right.toFixed(1) + ' ' + a.cy.toFixed(1) + ' L ' + midX + ' ' + a.cy.toFixed(1) + ' L ' + midX + ' ' + b.cy.toFixed(1) + ' L ' + b.left.toFixed(1) + ' ' + b.cy.toFixed(1);
+      svg.appendChild(buildSvgEl('path', { d, class: wireClsOf(e.state) }));
+    });
+
+    const hRect = rel(hubCard);
+    if (junctionEl && groupElList.length > 0) {
+      const jRect = rel(junctionEl);
+      const trunkState = okTotal > 0 ? 'ok' : (downTotal > 0 ? 'down' : (warnTotal > 0 ? 'degraded' : 'unknown'));
+      // 单干线：信息中枢右侧正中 → 收束节点左侧正中
+      svg.appendChild(buildSvgEl('path', {
+        d: 'M ' + hRect.right.toFixed(1) + ' ' + hRect.cy.toFixed(1) + ' L ' + jRect.left.toFixed(1) + ' ' + jRect.cy.toFixed(1),
+        class: wireClsOf(trunkState),
+      }));
+      const gRects = groupElList.map((g) => ({ ...g, r: rel(g.el) }));
+      const minGroupLeft = Math.min(...gRects.map((g) => g.r.left));
+      const spineX = ((jRect.right + minGroupLeft) / 2);
+      const spineYs = [jRect.cy, ...gRects.map((g) => g.r.cy)];
+      const minY = Math.min(...spineYs);
+      const maxY = Math.max(...spineYs);
+      // 收束节点右侧短线接入垂直母线
+      svg.appendChild(buildSvgEl('path', {
+        d: 'M ' + jRect.right.toFixed(1) + ' ' + jRect.cy.toFixed(1) + ' L ' + spineX.toFixed(1) + ' ' + jRect.cy.toFixed(1),
+        class: wireClsOf(trunkState),
+      }));
+      // 单色垂直母线（零实虚重叠）
+      const spineCls = okTotal > 0 ? 'ov-wire is-bus' : (downTotal > 0 ? 'ov-wire is-bus-down' : 'ov-wire is-bus-idle');
+      svg.appendChild(buildSvgEl('path', {
+        d: 'M ' + spineX.toFixed(1) + ' ' + minY.toFixed(1) + ' L ' + spineX.toFixed(1) + ' ' + maxY.toFixed(1),
+        class: spineCls,
+      }));
+      // 按组连接水平支路（仅各组表达自身通断）
+      gRects.forEach((g) => {
+        svg.appendChild(buildSvgEl('path', {
+          d: 'M ' + spineX.toFixed(1) + ' ' + g.r.cy.toFixed(1) + ' L ' + g.r.left.toFixed(1) + ' ' + g.r.cy.toFixed(1),
+          class: wireClsOf(g.state),
+        }));
+      });
+    } else if (groupElList.length === 1) {
+      const gRect = rel(groupElList[0].el);
+      const midX = ((hRect.right + gRect.left) / 2).toFixed(1);
+      const d = Math.abs(hRect.cy - gRect.cy) < 1
+        ? 'M ' + hRect.right.toFixed(1) + ' ' + hRect.cy.toFixed(1) + ' L ' + gRect.left.toFixed(1) + ' ' + gRect.cy.toFixed(1)
+        : 'M ' + hRect.right.toFixed(1) + ' ' + hRect.cy.toFixed(1) + ' L ' + midX + ' ' + hRect.cy.toFixed(1) + ' L ' + midX + ' ' + gRect.cy.toFixed(1) + ' L ' + gRect.left.toFixed(1) + ' ' + gRect.cy.toFixed(1);
+      svg.appendChild(buildSvgEl('path', { d, class: wireClsOf(groupElList[0].state) }));
+    }
+  };
+
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(drawWires);
+  }
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(() => {
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(drawWires);
+      else drawWires();
+    });
+    ro.observe(stage);
+    state._topoResizeObserver = ro;
+  }
 
   const downNodes = nodes.filter((n) => n.state === 'down');
   const foot = ui.el('div', 'ov-map-foot');
@@ -1264,8 +1401,10 @@ function renderChainTopology(ui, state, services, ctx) {
   metrics.appendChild(m2);
   insp.appendChild(metrics);
 
-  const detailText = (sel.svc && sel.svc.detail) || (sel.state === 'down' ? '端口未监听，可点击下方按钮尝试拉起或查看控制台日志。' : '节点在线。');
-  insp.appendChild(ui.el('div', 'ov-insp-detail', detailText));
+  const baseDetailText = (sel.svc && sel.svc.detail) || (sel.state === 'down' ? '端口未监听，可点击下方按钮尝试拉起或查看控制台日志。' : '节点在线。');
+  const showProv = sel.key === 'entity-hub' || sel.key === 'dsh-web' || sel.key === 'vivian' || sel.key === 'brain-reg';
+  const provLine = showProv ? formatBrainProvenance(state.hubStatus) : '';
+  insp.appendChild(ui.el('div', 'ov-insp-detail', provLine ? (baseDetailText + '\n' + provLine) : baseDetailText));
 
   const actRow = ui.el('div', 'ov-insp-actions');
   const inspNote = ui.el('div', 'ov-insp-detail', '');

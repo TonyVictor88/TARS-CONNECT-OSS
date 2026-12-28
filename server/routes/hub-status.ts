@@ -75,6 +75,7 @@ export interface HubStatusDeps {
     activeGrants?: number;
     routingCounts?: Partial<EntityHubRoutingCounts>;
   }>;
+  getBrainConfig?: () => Record<string, unknown> | null;
 }
 
 export function createHubStatusHandler(deps: HubStatusDeps = {}) {
@@ -204,7 +205,8 @@ export function createHubStatusHandler(deps: HubStatusDeps = {}) {
     }
     try {
       const snapshot = await collectSnapshot();
-      sendJson(res, 200, { ok: true, ...snapshot });
+      const brainConfig = deps.getBrainConfig ? deps.getBrainConfig() : null;
+      sendJson(res, 200, { ok: true, ...snapshot, ...(brainConfig ? { brainConfig } : {}) });
     } catch (err) {
       sendJson(res, 500, { ok: false, error: 'hub_status_failed', detail: String((err as Error)?.message ?? err) });
     }

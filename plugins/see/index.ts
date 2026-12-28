@@ -2243,7 +2243,28 @@ export default {
       return out;
     }
 
-    function readGlobalBrainSelection(): { provider: string; model: string; reasoningEffort: string; privateReasoningEffort: string } | null {
+    function readGlobalBrainSelection(): { provider: string; model: string; reasoningEffort: string; privateReasoningEffort: string; source?: string } | null {
+      // 1. Prefer TARS Entity-First Hub SSOT (`runtime/state/hub-brain-config.json`)
+      try {
+        const hubCfgPath = path.join(process.cwd(), 'runtime', 'state', 'hub-brain-config.json');
+        if (existsSync(hubCfgPath)) {
+          const parsed = JSON.parse(readFileSync(hubCfgPath, 'utf8').replace(/^\uFEFF/, '')) as {
+            source?: unknown;
+            selection?: { provider?: unknown; model?: unknown; reasoningEffort?: unknown; privateReasoningEffort?: unknown };
+          };
+          const sel = parsed?.selection;
+          const provider = String(sel?.provider || '').trim();
+          const model = String(sel?.model || '').trim();
+          const reasoningEffort = String(sel?.reasoningEffort || 'medium').trim().toLowerCase();
+          const privateReasoningEffort = String(sel?.privateReasoningEffort || 'high').trim().toLowerCase();
+          if (provider || model) {
+            return { provider, model, reasoningEffort, privateReasoningEffort, source: String(parsed?.source || 'hub') };
+          }
+        }
+      } catch {
+        /* fallback to legacy qq-bridge/config.json */
+      }
+      // 2. Legacy compatibility fallback
       try {
         const cfgPath = path.join(process.cwd(), 'qq-bridge', 'config.json');
         if (!existsSync(cfgPath)) return null;
@@ -2255,7 +2276,7 @@ export default {
         const reasoningEffort = String(parsed?.dsh?.reasoningEffort || 'medium').trim().toLowerCase();
         const privateReasoningEffort = String(parsed?.dsh?.privateReasoningEffort || 'high').trim().toLowerCase();
         if (!provider && !model) return null;
-        return { provider, model, reasoningEffort, privateReasoningEffort };
+        return { provider, model, reasoningEffort, privateReasoningEffort, source: 'legacy-bridge' };
       } catch {
         return null;
       }

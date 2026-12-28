@@ -8,6 +8,7 @@
  */
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 export const SERVICE_NAME = 'tars-connect-rewrite';
 
@@ -386,7 +387,7 @@ export const TARGETS: ServiceTarget[] = [
     mode: 'http',
     httpPath: '/',
     authAsOk: true,
-    note: '端口取 qq-bridge/config.json 的 dsh.baseUrl（当前 3220 = 本仓 VIVIAN 运行面 DSH；读不到才兜底 3220）；401/403=需令牌（正常），200=ok，连接拒=down',
+    note: '端口优先取信息中枢（runtime/state/hub-brain-config.json），回退 qq-bridge/config.json 的 dsh.baseUrl（当前 3220 = 本仓 VIVIAN 运行面 DSH；读不到才兜底 3220）；401/403=需令牌（正常），200=ok，连接拒=down',
   },
   {
     id: 'box',
@@ -450,49 +451,51 @@ function fallback(reason: string): DshPortInfo {
 }
 
 /**
- * 从 qq-bridge/config.json 解析 DSH 端口。任何异常一律兜底 3220（本仓运行面），不抛错。
+ * 优先从信息中枢真源（runtime/state/hub-brain-config.json）解析 DSH 端口，
+ * 缺省回退 qq-bridge/config.json，任何异常兜底 3220（本仓运行面），不抛错。
  * 结果缓存在模块级变量里，读一次就缓存。
  */
 export function resolveDshPortInfo(): DshPortInfo {
   if (dshCache) return dshCache;
-  let info: DshPortInfo;
-  try {
-    let raw = readFileSync(BRIDGE_CONFIG, 'utf8');
-    // 去 BOM（\uFEFF）
-    if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
-    const cfg = JSON.parse(raw) as { dsh?: { baseUrl?: unknown } };
-    const baseUrl = cfg?.dsh?.baseUrl;
-    if (typeof baseUrl !== 'string' || baseUrl.trim() === '') {
-      info = fallback('配置文件缺少 dsh.baseUrl');
-    } else {
-      let parsed: URL;
-      try {
-        parsed = new URL(baseUrl.trim());
-      } catch {
-        info = fallback(`dsh.baseUrl 不是合法 URL：${baseUrl}`);
-        dshCache = info;
-        return info;
+  const parseBaseUrlPort = (baseUrl: unknown, originLabel: string): DshPortInfo | null => {
+    if (typeof baseUrl !== 'string' || baseUrl.trim() === '') return null;
+    try {
+      const parsed = new URL(baseUrl.trim());
+      if (!parsed.port) return fallback(`${originLabel} dsh.baseUrl 未指定端口：${baseUrl}`);
+      const port = Number(parsed.port);
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+        return fallback(`${originLabel} dsh.baseUrl 端口非法：${parsed.port}`);
       }
-      const portText = parsed.port;
-      if (!portText) {
-        info = fallback(`dsh.baseUrl 未指定端口：${baseUrl}`);
-      } else {
-        const port = Number(portText);
-        if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-          info = fallback(`dsh.baseUrl 端口非法：${portText}`);
-        } else {
-          info = { port, resolved: true, reason: null };
-        }
-      }
+      return { port, resolved: true, reason: null };
+    } catch {
+      return fallback(`${originLabel} dsh.baseUrl 不是合法 URL：${baseUrl}`);
     }
-  } catch (err) {
-    const e = err as NodeJS.ErrnoException;
-    if (e && e.code === 'ENOENT') {
-      info = fallback('找不到 qq-bridge/config.json');
-    } else if (e && e.code === 'EACCES') {
-      info = fallback('无权限读取 qq-bridge/config.json');
-    } else {
-      info = fallback(`读取 qq-bridge/config.json 失败：${(e && e.message) || String(err)}`);
+  };
+  let info: DshPortInfo | null = null;
+  try {
+    const hubFile = join(dirname(dirname(BRIDGE_CONFIG)), 'runtime', 'state', 'hub-brain-config.json');
+    const hubRaw = readFileSync(hubFile, 'utf8').replace(/^\uFEFF/, '');
+    const hubCfg = JSON.parse(hubRaw) as { selection?: { baseUrl?: unknown } };
+    info = parseBaseUrlPort(hubCfg?.selection?.baseUrl, '信息中枢');
+  } catch {
+    info = null;
+  }
+  if (!info || !info.resolved) {
+    try {
+      let raw = readFileSync(BRIDGE_CONFIG, 'utf8');
+      if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
+      const cfg = JSON.parse(raw) as { dsh?: { baseUrl?: unknown } };
+      info = parseBaseUrlPort(cfg?.dsh?.baseUrl, 'qq-bridge/config.json')
+        ?? fallback('信息中枢与 qq-bridge/config.json 均缺少 dsh.baseUrl');
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      if (e && e.code === 'ENOENT') {
+        info = fallback('找不到信息中枢与 qq-bridge/config.json');
+      } else if (e && e.code === 'EACCES') {
+        info = fallback('无权限读取 qq-bridge/config.json');
+      } else {
+        info = fallback(`读取 DSH 配置失败：${(e && e.message) || String(err)}`);
+      }
     }
   }
   dshCache = info;

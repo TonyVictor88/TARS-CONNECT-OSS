@@ -48,6 +48,7 @@ import { createDoctorApiHandler } from './routes/doctor-api.ts';
 import { createActivityPolicyHandler } from './routes/activity-policy-api.ts';
 import { createChannelGroupsHandler } from './routes/channel-groups.ts';
 import { createHubStatusHandler } from './routes/hub-status.ts';
+import { createHubBrainModelHandler } from './routes/hub-brain-model.ts';
 import { createInboxApiHandler } from './routes/inbox-api.ts';
 import { createPluginUpdaterHandlers } from './plugins/package-updater.ts';
 import { probeAwareness } from './data/local/low-power.ts';
@@ -62,7 +63,10 @@ const handleSavesApi = createSavesApiHandler();
 const handleOnboardingApi = createOnboardingApiHandler();
 const handleUpdaterApi = createUpdaterApiHandler();
 const handleDoctorApi = createDoctorApiHandler();
-const handleHubStatus = createHubStatusHandler();
+const hubBrainModel = createHubBrainModelHandler();
+const handleHubStatus = createHubStatusHandler({
+  getBrainConfig: () => hubBrainModel.store.summary(),
+});
 const brainRegistry = new BrainRegistry({ defaultBrainId: 'openai-compat' });
 registerBuiltinBrains(brainRegistry);
 setBrainRegistry(brainRegistry);
@@ -920,6 +924,10 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
 
     if (pathname === '/api/hub/status') {
       if (await handleHubStatus(req, res, pathname)) return;
+    }
+
+    if (pathname === '/api/hub/brain-model') {
+      if (await hubBrainModel.handle(req, res, pathname)) return;
     }
 
     if (pathname === '/api/inbox/pending') {
