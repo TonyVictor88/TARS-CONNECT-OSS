@@ -1692,7 +1692,10 @@ export default {
         const r = await fetch('http://127.0.0.1:3220/api/vivian/brain-route', { signal: AbortSignal.timeout(800) });
         if (r.ok) {
           const j = (await r.json().catch(() => ({}))) as { effective?: string };
-          const eff = j.effective === 'cloud' ? 'cloud' : (j.effective === 'local' ? 'local' : null);
+          const rawEff = String(j.effective || '').toLowerCase();
+          const eff = rawEff === 'cloud' || rawEff.startsWith('cloud')
+            ? 'cloud'
+            : (rawEff === 'local' || rawEff.startsWith('local') ? 'local' : null);
           dshRouteCache = { effective: eff, ts: Date.now() };
           return eff;
         }
@@ -4300,9 +4303,9 @@ export default {
             }
 
             if (parsed.actions.length === 0) {
-              // Guard against VLM imitating prior spoken replies ("好，点..." / "我按住它顺时针转90度") without emitting [[ACTION:...]] on step 1
-              const promisedAction = /(好[，,！!]|我|帮你|来|这就|马上|先|再).{0,12}(点|按|按住|转|旋|拖|划|推|拉|退|进|播|暂停|滚|输|切|双击|右键|打开)/.test(parsed.cleanText);
-              const userWantsAct = isCorrection || /(点一下|点过去|直接点|点播放|播放|暂停|继续|双击|右键|滚|转|操作|试试|打开|往回|退|拖|按)/.test(text);
+              // Guard against VLM imitating prior spoken replies ("好，点..." / "明白，我来。先让小人去踩...") without emitting [[ACTION:...]] on step 1
+              const promisedAction = /(好[，,！!]|明白|我|帮你|来|这就|马上|先|再).{0,16}(点|去踩|踩|走|移|挪|去点|按|按住|转|旋|拖|划|推|拉|退|进|播|暂停|滚|输|切|双击|右键|打开|解开)/.test(parsed.cleanText);
+              const userWantsAct = isCorrection || /(点一下|点过去|直接点|点播放|播放|暂停|继续|双击|右键|滚|转|操作|试试|打开|往回|退|拖|按|通关|过关|解开|帮我玩|你来玩|来玩|去踩|压力板|机关|转盘|转杆|握把)/.test(text);
               if (step === 1 && cfg.mode === 'control' && wantsVisualOrAct && !didForceActionRetry && step < maxSteps && (promisedAction || userWantsAct)) {
                 didForceActionRetry = true;
                 console.log(`[see:loop] step=${step}->${step + 1} reason=missing_action_tag`);
@@ -4312,7 +4315,7 @@ export default {
                   summary: '口头答应但漏发 ACTION 标签，自动强制补发',
                   ok: true,
                 });
-                stepFeedback = '你刚才只说了口语，漏掉了 [[ACTION:{...}]] 执行标签！请立刻根据截图输出真实操作：若是播放/暂停视频可直接用 [[ACTION:{"kind":"key","key":"space","label":"播放/暂停"}]] 或精确点击视频画面 [[ACTION:{"kind":"click","x":0.5,"y":0.5,"label":"视频播放"}]] 或编号 [[ACTION:{"kind":"mark","id":1,"label":"目标"}]]。';
+                stepFeedback = '你刚才只说了口语，漏掉了 [[ACTION:{...}]] 执行标签！请立刻根据截图输出真实操作：游戏里让角色走过去直接 click 目标平台/压力板，旋转机关用 arc（填准圆心和握把半径），播放/暂停用 key space，或使用编号 mark #N。不要只说不做。';
                 await new Promise((r) => setTimeout(r, 60));
                 continue;
               }

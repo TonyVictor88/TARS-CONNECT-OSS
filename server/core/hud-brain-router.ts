@@ -91,7 +91,7 @@ export function buildHudBrainPlan(input: HudBrainPlanInput): HudBrainCandidate[]
 
   const preferCloud =
     input.routeMode === 'cloud' ||
-    (input.routeMode === 'auto' && input.dshEffective === 'cloud');
+    (input.routeMode === 'auto' && (input.dshEffective === 'cloud' || (input.thinkMode === true && onlineList.length > 0)));
 
   if (preferCloud) {
     return [...onlineList, ...localPrimary, ...localTiny];
@@ -278,7 +278,7 @@ export interface HudLatencyTierDecision {
   readonly reason: string;
 }
 
-const DEEP_PLAN_RE = /(解谜|怎么过|过关|想想|思考|分析|为什么|总结|规划|写代码|帮我找|多步|步骤|计划|排查)/;
+const DEEP_PLAN_RE = /(解谜|怎么过|过关|通关|帮我玩|你来玩|来玩|接着玩|继续玩|压力板|机关|转盘|转杆|握把|怎么走|想想|思考|分析|为什么|总结|规划|写代码|帮我找|多步|步骤|计划|排查)/;
 
 /**
  * Dual-lane latency classifier inspired by FlashCUA:
