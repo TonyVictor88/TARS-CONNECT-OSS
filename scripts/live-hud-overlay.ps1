@@ -133,6 +133,7 @@ $state = [hashtable]::Synchronized(@{
   OverlayAudioEnabled = $true
   ShowSpeakerLabel = $true
   VirtualCursorEnabled = $true
+  CursorMode = 'ai'
   FollowMode = 'orb'
   CaptionFontSize = 15
   CaptionVisible = $true
@@ -774,6 +775,7 @@ $ssePs.Runspace = $sseRunspace
                   $shared.OverlayAudioEnabled = [bool]$payload.config.overlayAudioEnabled
                   $shared.ShowSpeakerLabel = [bool]$payload.config.showSpeakerLabel
                   if ($null -ne $payload.config.virtualCursorEnabled) { $shared.VirtualCursorEnabled = [bool]$payload.config.virtualCursorEnabled }
+                  if ($payload.config.cursorMode) { $shared.CursorMode = [string]$payload.config.cursorMode }
                   if ($payload.config.followMode) { $shared.FollowMode = [string]$payload.config.followMode }
                   if ($null -ne $payload.config.captionFontSize) { $shared.CaptionFontSize = [Math]::Max(11, [Math]::Min(24, [int]$payload.config.captionFontSize)) }
                   if ($null -ne $payload.config.captionVisible) { $shared.CaptionVisible = [bool]$payload.config.captionVisible }
@@ -816,6 +818,7 @@ $ssePs.Runspace = $sseRunspace
                   $shared.OverlayAudioEnabled = [bool]$payload.config.overlayAudioEnabled
                   $shared.ShowSpeakerLabel = [bool]$payload.config.showSpeakerLabel
                   if ($null -ne $payload.config.virtualCursorEnabled) { $shared.VirtualCursorEnabled = [bool]$payload.config.virtualCursorEnabled }
+                  if ($payload.config.cursorMode) { $shared.CursorMode = [string]$payload.config.cursorMode }
                   if ($payload.config.followMode) { $shared.FollowMode = [string]$payload.config.followMode }
                   if ($null -ne $payload.config.captionFontSize) { $shared.CaptionFontSize = [Math]::Max(11, [Math]::Min(24, [int]$payload.config.captionFontSize)) }
                   if ($null -ne $payload.config.captionVisible) { $shared.CaptionVisible = [bool]$payload.config.captionVisible }
@@ -1043,7 +1046,9 @@ $uiTimer.Add_Tick({
   }
   $script:escWasDown = $escDown
 
-  if ($state.Mode -eq 'control' -and ([string]$state.AgentStatus -in @('observing', 'thinking', 'retrying')) -and ($nowUtc - $script:lastOverrideUtc).TotalMilliseconds -gt 1200) {
+  # Aggressive mouse-shake takeover ONLY when AI is borrowing the user's cursor (cursorMode='user').
+  # When cursorMode='ai', moving the user's mouse never interrupts her; use Double-Esc to interrupt.
+  if ($state.Mode -eq 'control' -and [string]$state.CursorMode -eq 'user' -and ([string]$state.AgentStatus -in @('observing', 'thinking', 'retrying')) -and ($nowUtc - $script:lastOverrideUtc).TotalMilliseconds -gt 1200) {
     $mp = New-Object TarsHudWin32+POINT
     if ([TarsHudWin32]::GetCursorPos([ref]$mp)) {
       if ($null -ne $script:lastMousePt -and ($nowUtc - $script:lastMouseSampleUtc).TotalMilliseconds -le 260) {
