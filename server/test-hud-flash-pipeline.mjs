@@ -7,6 +7,10 @@ import {
   formatElapsedBehaviorHint,
   isReadOnlyQuestion,
 } from './core/hud-brain-router.ts';
+import {
+  createStreamingTypeExtractor,
+  parseCompactHudActions,
+} from './core/hud-stream-type.ts';
 
 test('matchLocalShortcut matches safe everyday commands in Chinese and English', () => {
   const vUp = matchLocalShortcut('调大音量');
@@ -93,4 +97,43 @@ test('formatElapsedBehaviorHint emits animation wait guidance and held keys', ()
   assert.doesNotMatch(settled, /未满 900ms/);
 
   assert.equal(formatElapsedBehaviorHint(null, []), '');
+});
+
+test('parseCompactHudActions extracts compact tags and strips them from spoken text', () => {
+  const r = parseCompactHudActions('点这个按钮。<<click!0.42,0.78>>');
+  assert.equal(r.cleanText, '点这个按钮。');
+  assert.deepEqual(r.actions, [{ kind: 'click', x: 0.42, y: 0.78 }]);
+
+  const multi = parseCompactHudActions('输入并回车<<type_enter!hello world>>');
+  assert.equal(multi.cleanText, '输入并回车');
+  assert.deepEqual(multi.actions, [{ kind: 'type', text: 'hello world', submit: true }]);
+
+  const esc = parseCompactHudActions('<<escalate!puzzle>>');
+  assert.equal(esc.cleanText, '');
+  assert.deepEqual(esc.actions, [{ kind: 'escalate', reason: 'puzzle' }]);
+});
+
+test('createStreamingTypeExtractor streams split tokens without leaking closing delimiters', () => {
+  const ex = createStreamingTypeExtractor();
+  const s1 = ex.feed('好的，我来打字 <<ty');
+  assert.deepEqual(s1.typeChunks, []);
+  assert.equal(s1.done, false);
+
+  const s2 = ex.feed('pe_enter!Hel');
+  assert.deepEqual(s2.typeChunks, ['Hel']);
+  assert.equal(s2.done, false);
+
+  const s3 = ex.feed('lo >');
+  assert.deepEqual(s3.typeChunks, ['lo ']); // trailing '>' held back
+  assert.equal(s3.done, false);
+
+  const s4 = ex.feed('world>');
+  assert.deepEqual(s4.typeChunks, ['>world']);
+  assert.equal(s4.done, false);
+
+  const s5 = ex.feed('>');
+  assert.deepEqual(s5.typeChunks, []);
+  assert.equal(s5.submit, true);
+  assert.equal(s5.done, true);
+  assert.equal(ex.hasStreamed(), true);
 });

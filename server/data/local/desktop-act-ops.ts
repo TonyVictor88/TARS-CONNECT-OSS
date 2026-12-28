@@ -2,14 +2,16 @@
 // Safe, bounded, Per-Monitor DPI-aware Windows desktop Observe/Act/Verify helper.
 // Kept strictly under server/data/local/ so plugins/see/index.ts never imports child_process.
 
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { execFile, execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { LocalShortcutAction } from '../../core/hud-local-shortcuts.ts';
 
 const PS_EXE =
   process.env.TARS_PWSH || 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+const CSC_EXE = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe';
+const WPF_LIB = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\WPF';
 
 export interface ScreenRect {
   readonly left: number;
@@ -106,24 +108,66 @@ export function mapLocalToVirtualScreen(
   };
 }
 
-function resolveScript(): string {
+function resolveRepoRoot(): string {
   const selfDir = path.dirname(fileURLToPath(import.meta.url));
-  const repoRoot = process.env.TARS_REPO_ROOT
+  return process.env.TARS_REPO_ROOT
     ? path.resolve(process.env.TARS_REPO_ROOT)
     : path.resolve(selfDir, '..', '..', '..');
-  return path.join(repoRoot, 'scripts', 'desktop-act.ps1');
 }
 
-// Warm persistent JSON-line daemon (eliminates ~1.5s PowerShell/Add-Type cold start per step)
+function resolveScript(): string {
+  return path.join(resolveRepoRoot(), 'scripts', 'desktop-act.ps1');
+}
+
+function ensureNativeDaemonBinary(): string | null {
+  if (process.platform !== 'win32' || process.env.TARS_DISABLE_NATIVE_DAEMON === '1') return null;
+  const repoRoot = resolveRepoRoot();
+  const csPath = path.join(repoRoot, 'scripts', 'desktop-act-native.cs');
+  if (!existsSync(csPath)) return null;
+  const binDir = path.join(repoRoot, 'runtime', 'bin');
+  const exePath = path.join(binDir, 'tars-desktop-daemon.exe');
+  try {
+    let needBuild = !existsSync(exePath);
+    if (!needBuild) {
+      needBuild = statSync(csPath).mtimeMs > statSync(exePath).mtimeMs;
+    }
+    if (needBuild) {
+      if (!existsSync(CSC_EXE)) return null;
+      mkdirSync(binDir, { recursive: true });
+      execFileSync(CSC_EXE, [
+        '/nologo', '/optimize+', '/target:exe',
+        `/out:${exePath}`,
+        `/lib:${WPF_LIB}`,
+        '/r:System.Drawing.dll',
+        '/r:System.Windows.Forms.dll',
+        '/r:System.Web.Extensions.dll',
+        '/r:UIAutomationClient.dll',
+        '/r:UIAutomationTypes.dll',
+        '/r:WindowsBase.dll',
+        csPath,
+      ], { windowsHide: true, timeout: 15_000, stdio: 'ignore' });
+    }
+    return existsSync(exePath) ? exePath : null;
+  } catch {
+    return null;
+  }
+}
+
+// Warm persistent JSON-line daemon (prefers native compiled C# binary, falls back to PowerShell)
 interface PendingReq {
   resolve: (val: unknown) => void;
   timer: ReturnType<typeof setTimeout>;
 }
 let daemonProc: ChildProcessWithoutNullStreams | null = null;
+let daemonKind: 'native' | 'powershell' | 'none' = 'none';
 let daemonReadyPromise: Promise<boolean> | null = null;
 let daemonStdoutBuf = '';
 let daemonSeq = 0;
 const daemonPending = new Map<number, PendingReq>();
+
+export function getDesktopDaemonKind(): 'native' | 'powershell' | 'none' {
+  return daemonProc && !daemonProc.killed ? daemonKind : 'none';
+}
 
 function rejectAllPending(reason: string): void {
   for (const [, p] of daemonPending) {
@@ -136,8 +180,9 @@ function rejectAllPending(reason: string): void {
 function ensureDaemon(): Promise<boolean> {
   if (process.platform !== 'win32') return Promise.resolve(false);
   if (daemonProc && !daemonProc.killed && daemonReadyPromise) return daemonReadyPromise;
+  const nativeExe = ensureNativeDaemonBinary();
   const scriptPath = resolveScript();
-  if (!existsSync(scriptPath)) return Promise.resolve(false);
+  if (!nativeExe && !existsSync(scriptPath)) return Promise.resolve(false);
 
   daemonStdoutBuf = '';
   daemonReadyPromise = new Promise<boolean>((resolveReady) => {
@@ -150,13 +195,20 @@ function ensureDaemon(): Promise<boolean> {
     const readyTimer = setTimeout(() => finish(false), 6000);
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(
-        PS_EXE,
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', scriptPath, '-Mode', 'daemon'],
-        { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
-      );
+      if (nativeExe) {
+        daemonKind = 'native';
+        child = spawn(nativeExe, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      } else {
+        daemonKind = 'powershell';
+        child = spawn(
+          PS_EXE,
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', scriptPath, '-Mode', 'daemon'],
+          { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
+        );
+      }
     } catch {
       clearTimeout(readyTimer);
+      daemonKind = 'none';
       finish(false);
       return;
     }
@@ -714,8 +766,10 @@ export async function performDesktopClickText(
     rectHeight: sr ? Math.round(sr.height) : 0,
   }, 6500);
   if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') {
-    if (fast.value.ok) markDesktopActionExecuted(`click_text:${q}`);
-    return fast.value;
+    if (fast.value.error !== 'delegate_winrt_ps') {
+      if (fast.value.ok) markDesktopActionExecuted(`click_text:${q}`);
+      return fast.value;
+    }
   }
   if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
   const r = await runScript<DesktopActionResult & { matchedText?: string }>(['-Mode', 'click_text', '-Text', q], 7000);

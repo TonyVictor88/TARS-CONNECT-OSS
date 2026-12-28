@@ -55,6 +55,7 @@ import {
   updateTaskMemoryFromUser,
 } from '../../server/core/hud-brain-router.ts';
 import { matchLocalShortcut } from '../../server/core/hud-local-shortcuts.ts';
+import { createStreamingTypeExtractor, parseCompactHudActions } from '../../server/core/hud-stream-type.ts';
 import {
   buildDesktopToolDeclaration,
   createGeminiLiveSession,
@@ -77,6 +78,7 @@ import {
   captureScreenJpeg,
   consumePrefetchedObserve,
   getDesktopActTelemetry,
+  getDesktopDaemonKind,
   listDesktopWindows,
   mapLocalToVirtualScreen,
   markDesktopActionExecuted,
@@ -3290,6 +3292,207 @@ export default {
             discoverFastModels(fallbackBase),
             probeDshEffectiveRoute(),
           ]);
+
+          // Fast-React Direct Streaming Lane (FlashCUA compact syntax + serialized live streaming `type`):
+          // For simple single-step reactions/clicks/typing, bypass the multi-roundtrip DSH/MCP loop and
+          // talk directly to the active cloud multimodal model in ONE streaming call.
+          let escalatedFromFastDirect = false;
+          if (
+            latencyDecision.tier === 'fast_react' &&
+            !autoEscCheck.escalate &&
+            process.env.TARS_HUD_DISABLE_FAST_DIRECT !== '1' &&
+            process.env.TARS_HUD_FORCE_BUILTIN_LOOP !== '1'
+          ) {
+            const fdCand = discoverOnlineMultimodalCandidates(true)[0];
+            if (fdCand) {
+              activeTurnInflight = true;
+              try {
+                hudBus.setStatus('thinking', '快反应直通…');
+                const fdObs = wantsVisualOrAct
+                  ? (consumePrefetchedObserve({ scope: 'active', maxAgeMs: 1400 }) ?? await observeDesktop({ maxWidth: 1280, quality: 76, scope: 'active', maxMarks: 24 }).catch(() => null))
+                  : null;
+                const fdTel = getDesktopActTelemetry();
+                const fdBehav = formatElapsedBehaviorHint(fdTel.elapsedSinceLastActionMs, fdTel.heldKeys, fdTel.lastActionSummary);
+                const fdMarks = fdObs?.marks?.length
+                  ? `\nUIA编号: ${fdObs.marks.slice(0, 18).map((m) => `#${m.id}(${m.cx.toFixed(2)},${m.cy.toFixed(2)})${m.name}`).join(' ')}`
+                  : '';
+                const fdSys =
+                  '你是桌面实时快反应助手。用一句极短口语回复（无Markdown）。\n' +
+                  (cfg.mode === 'control' && isDesktopGateAllowed()
+                    ? '如需操作桌面，在句尾追加一个紧凑指令：<<click!x,y>> <<dclick!x,y>> <<rclick!x,y>> <<click_text!文本>> <<hotkey!combo>> <<key!k>> <<scroll!delta>> <<type!文本>> <<type_enter!文本>> <<wait!ms>>。坐标x,y为0..1。\n' +
+                      '若任务需要多步规划、解谜、纠错或调用QQ/记忆/代码工具，只输出 <<escalate>>。'
+                    : '当前只读模式，不要输出任何动作指令；若需调用QQ/记忆/代码工具，只输出 <<escalate>>。');
+                const fdContent: Array<Record<string, unknown>> = [
+                  {
+                    type: 'text',
+                    text: `${fdObs?.window?.title ? `[窗口:${fdObs.window.title}] ` : ''}${fdBehav ? fdBehav + '\n' : ''}${fdMarks ? fdMarks + '\n' : ''}用户说：${text}`,
+                  },
+                ];
+                if (fdObs?.imageBase64) {
+                  fdContent.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${fdObs.imageBase64}` } });
+                }
+                const fdHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+                if (fdCand.apiKey) fdHeaders.Authorization = `Bearer ${fdCand.apiKey}`;
+                const fdCtl = new AbortController();
+                const fdTimer = setTimeout(() => fdCtl.abort(), 14_000);
+                let fdRaw = '';
+                let fdSubmitAfterStream = false;
+                const typeExt = createStreamingTypeExtractor();
+                let typeChain: Promise<unknown> = Promise.resolve();
+                const canActNow = () => cfg.mode === 'control' && isDesktopGateAllowed() && hudBus.getSnapshot().generation === genBefore;
+                try {
+                  const r = await fetch(`${fdCand.base}/chat/completions`, {
+                    method: 'POST',
+                    headers: fdHeaders,
+                    body: JSON.stringify({
+                      model: fdCand.model,
+                      messages: [
+                        { role: 'system', content: fdSys },
+                        { role: 'user', content: fdContent },
+                      ],
+                      max_tokens: 320,
+                      temperature: 0.3,
+                      stream: true,
+                      reasoning_effort: 'low',
+                    }),
+                    signal: fdCtl.signal,
+                  });
+                  if (r.ok && r.body && (r.headers.get('content-type') || '').includes('text/event-stream')) {
+                    const decoder = new TextDecoder();
+                    const reader = r.body.getReader();
+                    let sseBuf = '';
+                    while (true) {
+                      if (hudBus.getSnapshot().generation !== genBefore) {
+                        fdCtl.abort();
+                        break;
+                      }
+                      const { done, value } = await reader.read();
+                      if (done) break;
+                      sseBuf += decoder.decode(value, { stream: true });
+                      const lines = sseBuf.split(/\r?\n/);
+                      sseBuf = lines.pop() ?? '';
+                      for (const line of lines) {
+                        const tr = line.trim();
+                        if (!tr.startsWith('data:')) continue;
+                        const pl = tr.slice(5).trim();
+                        if (!pl || pl === '[DONE]') continue;
+                        try {
+                          const j = JSON.parse(pl) as { choices?: Array<{ delta?: { content?: string } }> };
+                          const d = j?.choices?.[0]?.delta?.content || '';
+                          if (!d) continue;
+                          fdRaw += d;
+                          if (canActNow()) {
+                            const ts = typeExt.feed(d);
+                            for (const ch of ts.typeChunks) {
+                              typeChain = typeChain.then(() => performDesktopType(ch, { submit: false })).catch(() => null);
+                            }
+                            if (ts.submit) fdSubmitAfterStream = true;
+                          }
+                        } catch {
+                          /* ignore malformed SSE chunk */
+                        }
+                      }
+                    }
+                  }
+                } finally {
+                  clearTimeout(fdTimer);
+                }
+                await typeChain;
+                if (fdRaw && hudBus.getSnapshot().generation === genBefore) {
+                  const parsed = parseCompactHudActions(fdRaw);
+                  if (parsed.actions.some((a) => a.kind === 'escalate')) {
+                    escalatedFromFastDirect = true;
+                    hudBus.pushTrace({ step: 1, kind: 'loop', summary: '快反应自动升级 → DSH 深度规划', ok: true });
+                  } else {
+                    const execRes: Array<Record<string, unknown>> = [];
+                    if (canActNow()) {
+                      const fdRect = fdObs?.rect || null;
+                      const fdVs = fdObs?.vs || null;
+                      const fdHwnd = fdObs?.window?.hwnd || null;
+                      if (fdSubmitAfterStream) {
+                        await performDesktopKey('enter', { focusHwnd: fdHwnd });
+                        execRes.push({ kind: 'type_enter', ok: true, streamed: true });
+                      }
+                      for (const a of parsed.actions) {
+                        if (!canActNow()) break;
+                        if (a.kind === 'type') {
+                          if (!typeExt.hasStreamed()) {
+                            const dr = await performDesktopType(a.text, { submit: Boolean(a.submit), focusHwnd: fdHwnd });
+                            execRes.push({ kind: 'type', ok: Boolean(dr.ok), length: a.text.length });
+                          }
+                        } else if (a.kind === 'click' || a.kind === 'dclick' || a.kind === 'rclick') {
+                          const m = mapLocalToVirtualScreen(a.x, a.y, fdRect, fdVs);
+                          hudBus.setReticle({ kind: a.kind === 'dclick' ? 'double_click' : 'click', x: m.vsX, y: m.vsY, label: a.kind });
+                          const dr = await performDesktopClick(a.kind, m.vsX, m.vsY, { verify: true, screenRect: fdRect });
+                          execRes.push({ kind: a.kind, x: a.x, y: a.y, ok: Boolean(dr.ok), changed: dr.changed });
+                        } else if (a.kind === 'move') {
+                          const m = mapLocalToVirtualScreen(a.x, a.y, fdRect, fdVs);
+                          const dr = await performDesktopMove(m.vsX, m.vsY, { focusHwnd: fdHwnd, screenRect: fdRect });
+                          execRes.push({ kind: 'move', x: a.x, y: a.y, ok: Boolean(dr.ok) });
+                        } else if (a.kind === 'click_text') {
+                          const dr = await performDesktopClickText(a.text, { verify: true, focusHwnd: fdHwnd, screenRect: fdRect });
+                          execRes.push({ kind: 'click_text', text: a.text, ok: Boolean(dr.ok), matchedText: dr.matchedText });
+                        } else if (a.kind === 'key') {
+                          const dr = await performDesktopKey(a.key, { verify: true, focusHwnd: fdHwnd, screenRect: fdRect });
+                          execRes.push({ kind: 'key', key: a.key, ok: Boolean(dr.ok) });
+                        } else if (a.kind === 'hotkey') {
+                          const dr = await performDesktopHotkey(a.combo, { verify: true, focusHwnd: fdHwnd, screenRect: fdRect });
+                          execRes.push({ kind: 'hotkey', combo: a.combo, ok: Boolean(dr.ok) });
+                        } else if (a.kind === 'scroll') {
+                          const cm = mapLocalToVirtualScreen(0.5, 0.5, fdRect, fdVs);
+                          const dr = await performDesktopScroll(a.delta, { x: cm.vsX, y: cm.vsY, focusHwnd: fdHwnd, screenRect: fdRect });
+                          execRes.push({ kind: 'scroll', delta: a.delta, ok: Boolean(dr.ok) });
+                        } else if (a.kind === 'drag') {
+                          const m1 = mapLocalToVirtualScreen(a.x, a.y, fdRect, fdVs);
+                          const m2 = mapLocalToVirtualScreen(a.toX, a.toY, fdRect, fdVs);
+                          const dr = await performDesktopDrag(m1.vsX, m1.vsY, m2.vsX, m2.vsY, { verify: true, screenRect: fdRect });
+                          execRes.push({ kind: 'drag', ok: Boolean(dr.ok), changed: dr.changed });
+                        } else if (a.kind === 'wait') {
+                          await new Promise((resW) => setTimeout(resW, a.ms));
+                          execRes.push({ kind: 'wait', ms: a.ms, ok: true });
+                        }
+                      }
+                      if (execRes.length > 0) {
+                        markDesktopActionExecuted(`fast:${String(execRes[execRes.length - 1]?.kind || '')}`);
+                        scheduleObservePrefetch({ scope: 'active', windowHint: String(fdObs?.window?.title || ''), delayMs: 120 });
+                      }
+                    }
+                    const fdMs = Date.now() - brainStartedAt;
+                    const activePersona = loadActivePersona();
+                    const cleanFd = parsed.cleanText;
+                    let fdSub: SubtitleItem | null = null;
+                    let fdChunks: unknown[] = [];
+                    if (cleanFd) {
+                      if (cfg.autoSpeakReplies !== false) {
+                        const q = hudBus.enqueueAssistantSpeech(cleanFd, { speaker: activePersona.name });
+                        fdSub = q.subtitle;
+                        fdChunks = Array.isArray(q.chunks) ? q.chunks : [];
+                      } else {
+                        fdSub = hudBus.pushSubtitle({ role: 'assistant', speaker: activePersona.name, text: cleanFd });
+                      }
+                    }
+                    hudBus.pushTrace({ step: 1, kind: 'think', summary: `快反应直通(${getDesktopDaemonKind()}) · ${fdMs}ms · ${execRes.length}个动作`, ok: true });
+                    saveHudSession();
+                    return ctx.json(res, 200, {
+                      ok: true,
+                      brainLane: 'fast-direct',
+                      daemonKind: getDesktopDaemonKind(),
+                      brainMs: fdMs,
+                      actions: execRes,
+                      userSubtitle,
+                      assistantSubtitle: fdSub,
+                      assistantReply: cleanFd || null,
+                      speechChunks: fdChunks,
+                    });
+                  }
+                }
+              } finally {
+                activeTurnInflight = false;
+                hudBus.setStatus('idle', '');
+              }
+            }
+          }
+          void escalatedFromFastDirect;
 
           // DSH-First Mature Harness Passthrough: send DIRECTLY to DSH :3220's dedicated visible session
           // (`hud-companion-live` / "桌面自主陪伴 (HUD)") — zero qq-bridge hop!
