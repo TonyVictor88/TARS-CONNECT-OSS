@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import atexit
 import io
 import os
 import re
@@ -198,7 +199,37 @@ def _fix_device_name(raw: Any) -> str:
     return name
 
 
-def _list_audio_devices() -> dict[str, Any]:
+_PA_LOCK = threading.Lock()
+_PA_SINGLETON: Any = None
+_DEVICE_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_DEVICE_CACHE_TTL_S = 10.0
+
+
+def _get_pa_unlocked() -> Any:
+    """Return the process-wide PortAudio singleton (caller must hold _PA_LOCK).
+    Never call Pa_Terminate concurrently with active WASAPI streams on Windows —
+    doing so causes [Errno -9996] Invalid device or native Access Violations."""
+    global _PA_SINGLETON
+    if _PA_SINGLETON is None and pyaudio is not None:
+        _PA_SINGLETON = pyaudio.PyAudio()
+    return _PA_SINGLETON
+
+
+def _shutdown_pa() -> None:
+    global _PA_SINGLETON
+    with _PA_LOCK:
+        if _PA_SINGLETON is not None:
+            try:
+                _PA_SINGLETON.terminate()
+            except Exception:
+                pass
+            _PA_SINGLETON = None
+
+
+atexit.register(_shutdown_pa)
+
+
+def _list_audio_devices_unlocked(force_refresh: bool = False) -> dict[str, Any]:
     if pyaudio is None:
         return {
             "available": False,
@@ -210,83 +241,92 @@ def _list_audio_devices() -> dict[str, Any]:
             "defaultOutput": None,
             "defaultLoopback": None,
         }
-    pa = pyaudio.PyAudio()
+    now = time.time()
+    cached = _DEVICE_CACHE.get("data")
+    if not force_refresh and cached is not None and (now - float(_DEVICE_CACHE.get("ts") or 0.0)) < _DEVICE_CACHE_TTL_S:
+        return cached
+    pa = _get_pa_unlocked()
     try:
-        try:
-            wasapi = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
-            wasapi_idx = wasapi.get("index")
-            def_in_idx = wasapi.get("defaultInputDevice", -1)
-            def_out_idx = wasapi.get("defaultOutputDevice", -1)
-        except Exception:
-            wasapi_idx = None
-            def_in_idx = -1
-            def_out_idx = -1
+        wasapi = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
+        wasapi_idx = wasapi.get("index")
+        def_in_idx = wasapi.get("defaultInputDevice", -1)
+        def_out_idx = wasapi.get("defaultOutputDevice", -1)
+    except Exception:
+        wasapi_idx = None
+        def_in_idx = -1
+        def_out_idx = -1
 
-        inputs: list[dict[str, Any]] = []
-        outputs: list[dict[str, Any]] = []
-        loopbacks: list[dict[str, Any]] = []
-        seen_in: set[str] = set()
-        seen_out: set[str] = set()
+    inputs: list[dict[str, Any]] = []
+    outputs: list[dict[str, Any]] = []
+    loopbacks: list[dict[str, Any]] = []
+    seen_in: set[str] = set()
+    seen_out: set[str] = set()
 
-        for dev in pa.get_device_info_generator():
-            host_idx = dev.get("hostApi")
-            # Prefer WASAPI devices for crisp device switching & loopback matching
-            if wasapi_idx is not None and host_idx != wasapi_idx:
-                continue
-            name = _fix_device_name(dev.get("name"))
-            if not name:
-                continue
-            idx = int(dev.get("index"))
-            is_lb = bool(dev.get("isLoopbackDevice", False))
-            max_in = int(dev.get("maxInputChannels", 0))
-            max_out = int(dev.get("maxOutputChannels", 0))
-            sr = int(round(float(dev.get("defaultSampleRate", 48000))))
+    for dev in pa.get_device_info_generator():
+        host_idx = dev.get("hostApi")
+        # Prefer WASAPI devices for crisp device switching & loopback matching
+        if wasapi_idx is not None and host_idx != wasapi_idx:
+            continue
+        name = _fix_device_name(dev.get("name"))
+        if not name:
+            continue
+        idx = int(dev.get("index"))
+        is_lb = bool(dev.get("isLoopbackDevice", False))
+        max_in = int(dev.get("maxInputChannels", 0))
+        max_out = int(dev.get("maxOutputChannels", 0))
+        sr = int(round(float(dev.get("defaultSampleRate", 48000))))
 
-            if is_lb and max_in > 0:
-                loopbacks.append({
-                    "id": f"lb:{idx}",
-                    "index": idx,
-                    "name": name,
-                    "channels": max_in,
-                    "sampleRate": sr,
-                })
-            elif max_in > 0 and name not in seen_in:
-                seen_in.add(name)
-                inputs.append({
-                    "id": f"in:{idx}",
-                    "index": idx,
-                    "name": name,
-                    "channels": max_in,
-                    "sampleRate": sr,
-                    "isDefault": idx == def_in_idx,
-                })
-            if max_out > 0 and name not in seen_out:
-                seen_out.add(name)
-                outputs.append({
-                    "id": f"out:{idx}",
-                    "index": idx,
-                    "name": name,
-                    "channels": max_out,
-                    "sampleRate": sr,
-                    "isDefault": idx == def_out_idx,
-                })
+        if is_lb and max_in > 0:
+            loopbacks.append({
+                "id": f"lb:{idx}",
+                "index": idx,
+                "name": name,
+                "channels": max_in,
+                "sampleRate": sr,
+            })
+        elif max_in > 0 and name not in seen_in:
+            seen_in.add(name)
+            inputs.append({
+                "id": f"in:{idx}",
+                "index": idx,
+                "name": name,
+                "channels": max_in,
+                "sampleRate": sr,
+                "isDefault": idx == def_in_idx,
+            })
+        if max_out > 0 and name not in seen_out:
+            seen_out.add(name)
+            outputs.append({
+                "id": f"out:{idx}",
+                "index": idx,
+                "name": name,
+                "channels": max_out,
+                "sampleRate": sr,
+                "isDefault": idx == def_out_idx,
+            })
 
-        def_out_name = next((o["name"] for o in outputs if o.get("isDefault")), "")
-        def_lb = next(
-            (lb["id"] for lb in loopbacks if def_out_name and def_out_name in lb["name"]),
-            loopbacks[0]["id"] if loopbacks else None,
-        )
-        return {
-            "available": True,
-            "inputs": inputs,
-            "outputs": outputs,
-            "loopbacks": loopbacks,
-            "defaultInput": next((i["id"] for i in inputs if i.get("isDefault")), inputs[0]["id"] if inputs else None),
-            "defaultOutput": next((o["id"] for o in outputs if o.get("isDefault")), outputs[0]["id"] if outputs else None),
-            "defaultLoopback": def_lb,
-        }
-    finally:
-        pa.terminate()
+    def_out_name = next((o["name"] for o in outputs if o.get("isDefault")), "")
+    def_lb = next(
+        (lb["id"] for lb in loopbacks if def_out_name and def_out_name in lb["name"]),
+        loopbacks[0]["id"] if loopbacks else None,
+    )
+    result = {
+        "available": True,
+        "inputs": inputs,
+        "outputs": outputs,
+        "loopbacks": loopbacks,
+        "defaultInput": next((i["id"] for i in inputs if i.get("isDefault")), inputs[0]["id"] if inputs else None),
+        "defaultOutput": next((o["id"] for o in outputs if o.get("isDefault")), outputs[0]["id"] if outputs else None),
+        "defaultLoopback": def_lb,
+    }
+    _DEVICE_CACHE["ts"] = now
+    _DEVICE_CACHE["data"] = result
+    return result
+
+
+def _list_audio_devices(force_refresh: bool = False) -> dict[str, Any]:
+    with _PA_LOCK:
+        return _list_audio_devices_unlocked(force_refresh=force_refresh)
 
 
 def _parse_device_index(device_id: Optional[str]) -> Optional[int]:
@@ -526,22 +566,46 @@ class AudioCaptureWorker:
             self._thread = None
 
     def _run(self) -> None:
-        pa = pyaudio.PyAudio()
         stream = None
         try:
-            dev_idx = _parse_device_index(self.device_id)
-            if dev_idx is None:
-                devs = _list_audio_devices()
-                fallback_id = devs["defaultLoopback"] if self.is_loopback else devs["defaultInput"]
-                dev_idx = _parse_device_index(fallback_id)
-            if dev_idx is None:
-                self.last_error = "no_device_found"
-                return
-
-            info = pa.get_device_info_by_index(dev_idx)
-            sr = int(round(float(info.get("defaultSampleRate", 48000))))
-            ch = max(1, min(2, int(info.get("maxInputChannels", 1))))
-            chunk_frames = max(512, int(sr * 0.032))  # ~32ms frames
+            with _PA_LOCK:
+                pa = _get_pa_unlocked()
+                if pa is None:
+                    self.last_error = "pyaudiowpatch_not_installed"
+                    return
+                dev_idx = _parse_device_index(self.device_id)
+                info = None
+                if dev_idx is not None:
+                    try:
+                        info = pa.get_device_info_by_index(dev_idx)
+                        if int(info.get("maxInputChannels", 0)) <= 0:
+                            print(f"[sensevoice:{self.name}] Saved device [{dev_idx}] has no input channels; falling back to default")
+                            dev_idx = None
+                            info = None
+                    except Exception as exc:
+                        print(f"[sensevoice:{self.name}] Saved device [{dev_idx}] invalid ({exc}); falling back to default")
+                        dev_idx = None
+                        info = None
+                if dev_idx is None:
+                    devs = _list_audio_devices_unlocked(force_refresh=True)
+                    fallback_id = devs["defaultLoopback"] if self.is_loopback else devs["defaultInput"]
+                    dev_idx = _parse_device_index(fallback_id)
+                if dev_idx is None:
+                    self.last_error = "no_device_found"
+                    return
+                if info is None:
+                    info = pa.get_device_info_by_index(dev_idx)
+                sr = int(round(float(info.get("defaultSampleRate", 48000))))
+                ch = max(1, min(2, int(info.get("maxInputChannels", 1))))
+                chunk_frames = max(512, int(sr * 0.032))  # ~32ms frames
+                stream = pa.open(
+                    format=pyaudio.paFloat32,
+                    channels=ch,
+                    rate=sr,
+                    input=True,
+                    input_device_index=dev_idx,
+                    frames_per_buffer=chunk_frames,
+                )
 
             vad = _build_vad(
                 self.vad_model_path,
@@ -559,14 +623,6 @@ class AudioCaptureWorker:
             last_partial_text = ""
             partial_inflight = False
             vp_gate = _OptionalVoiceprintGate(self.vad_model_path)
-            stream = pa.open(
-                format=pyaudio.paFloat32,
-                channels=ch,
-                rate=sr,
-                input=True,
-                input_device_index=dev_idx,
-                frames_per_buffer=chunk_frames,
-            )
 
             speech_active = False
             last_barge_ts = 0.0
@@ -698,12 +754,12 @@ class AudioCaptureWorker:
             print(f"[sensevoice:{self.name}] Capture error: {exc}")
         finally:
             if stream is not None:
-                try:
-                    stream.stop_stream()
-                    stream.close()
-                except Exception:
-                    pass
-            pa.terminate()
+                with _PA_LOCK:
+                    try:
+                        stream.stop_stream()
+                        stream.close()
+                    except Exception:
+                        pass
             print(f"[sensevoice:{self.name}] Stopped.")
 
 
