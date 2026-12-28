@@ -3128,6 +3128,7 @@ function loadConfig() {
         recommendedPoke: true,
         recommendedHint: '这一轮说完先确认是否有新回复：若思考/回复期间有新消息到达，先用 qq_get_unread_messages 读取并判断——该接话/行动的继续思考并处理。无需再调 qq_wait_for_messages 硬等，直接调 qq_finish_turn(decision="acted"|"no_action", throughSeq=读到的水位) 正常收尾即可；收尾后服务端会自动维持观察窗口（默认 2 分钟，可配 1~5 分钟），期间有新消息会立刻唤醒你接话，无新消息则静默待命。只有要改下一次唤醒条件/潜水时长才用 qq_set_wake_config。潜水时长推荐 5~120 分钟，普通消息概率 0.05；@/名字/关键词/提问唤醒建议保持开启。需要等特定某人/某几人时，可额外设置 triggers.speakerIds。',
         batchWindowMs: 8000,
+        postReplyCooldownMs: 45000,
         maxWakePerMinute: 1,
         maxWakePerHour: 12,
         noActionLimit: 3,
@@ -22772,7 +22773,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
           // wake：数值与字符串数组归一化
           if (body.wake && typeof body.wake === 'object') {
             merged.wake = { ...(current.wake ?? {}), ...body.wake };
-            for (const k of ['sleepMinMs', 'sleepMaxMs', 'recommendedSleepMinMs', 'recommendedSleepMaxMs', 'recommendedProbability', 'batchWindowMs', 'maxWakePerMinute', 'maxWakePerHour', 'noActionLimit', 'maxWakeConfigReminders', 'preSleepWaitMs']) {
+            for (const k of ['sleepMinMs', 'sleepMaxMs', 'recommendedSleepMinMs', 'recommendedSleepMaxMs', 'recommendedProbability', 'batchWindowMs', 'postReplyCooldownMs', 'maxWakePerMinute', 'maxWakePerHour', 'noActionLimit', 'maxWakeConfigReminders', 'preSleepWaitMs']) {
               if (merged.wake[k] !== undefined) {
                 const n = Number(merged.wake[k]);
                 merged.wake[k] = Number.isFinite(n) ? n : current.wake?.[k] ?? 0;
@@ -42406,7 +42407,17 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
         return `speaker:${senderLabel}`;
       }
     }
-    if (Number(tr.probability) > 0 && Math.random() < Number(tr.probability)) return 'probability';
+    if (Number(tr.probability) > 0) {
+      const cooldownRaw = cfg.socialV2?.wake?.postReplyCooldownMs;
+      const cooldownMs = cooldownRaw === undefined || cooldownRaw === null ? 45000 : Math.max(0, Number(cooldownRaw) || 0);
+      const lastReplyAt = Number(st?.lastAiReplyAt) || 0;
+      const elapsedSinceReply = lastReplyAt > 0 ? Date.now() - lastReplyAt : Infinity;
+      if (cooldownMs > 0 && elapsedSinceReply < cooldownMs) {
+        log(`[reserved2] 跳过概率唤醒 ${key}：发言后冷却中（剩余 ${Math.ceil((cooldownMs - elapsedSinceReply) / 1000)}s）`);
+        return null;
+      }
+      if (Math.random() < Number(tr.probability)) return 'probability';
+    }
     return null;
   }
 
