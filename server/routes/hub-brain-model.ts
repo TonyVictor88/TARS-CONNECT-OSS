@@ -104,6 +104,20 @@ export function createHubBrainModelHandler(deps: HubBrainApiDeps = {}) {
           });
           return true;
         }
+        const sel = result.state.selection;
+        if (sel?.provider && sel?.model) {
+          const dshBase = (sel.baseUrl || 'http://127.0.0.1:3220').replace(/\/+$/, '');
+          void fetch(`${dshBase}/api/vivian/hud-sync-model`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              provider: sel.provider,
+              model: sel.model,
+              reasoningEffort: sel.privateReasoningEffort || sel.reasoningEffort || 'high',
+            }),
+            signal: AbortSignal.timeout(4000),
+          }).catch(() => {});
+        }
         sendJson(res, 200, {
           ok: true,
           changed: result.changed,
