@@ -54,7 +54,7 @@ export interface LiveHudConfig {
   readonly loopbackListening: boolean;
   readonly fastBrainEndpoint: string;
   readonly fastBrainModel: string;
-  readonly brainRouteMode: 'auto' | 'local' | 'cloud';
+  readonly brainRouteMode: 'auto' | 'local' | 'local-only' | 'cloud';
   readonly cuaBackend: CuaBackendId;
   readonly cuaEndpoint: string;
   readonly attachWatchContext: boolean;
@@ -554,10 +554,10 @@ export function sanitizeLiveHudConfig(
     'fastBrainModel' in input && input.fastBrainModel !== undefined
       ? String(input.fastBrainModel || '').trim().slice(0, 80)
       : base.fastBrainModel;
-  let brainRouteMode: 'auto' | 'local' | 'cloud' = base.brainRouteMode || 'auto';
+  let brainRouteMode: 'auto' | 'local' | 'local-only' | 'cloud' = base.brainRouteMode || 'auto';
   if ('brainRouteMode' in input && input.brainRouteMode !== undefined) {
     const bm = String(input.brainRouteMode || '').trim().toLowerCase();
-    if (bm === 'auto' || bm === 'local' || bm === 'cloud') brainRouteMode = bm;
+    if (bm === 'auto' || bm === 'local' || bm === 'local-only' || bm === 'cloud') brainRouteMode = bm;
   }
   let cuaBackend: CuaBackendId = base.cuaBackend;
   if ('cuaBackend' in input && input.cuaBackend !== undefined) {

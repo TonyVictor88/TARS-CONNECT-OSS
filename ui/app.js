@@ -3610,6 +3610,21 @@ async function mountPage(enter) {
   renderLamps();
   const body = $('page-body');
   if (!body) return;
+  // CP-04: Invoke optional idempotent unmount hook on previous page (only cleans browser subscriptions;
+  // never stops backend tasks explicitly started by the user).
+  if (state.pageRoot && state.pageModuleId) {
+    const prevId = state.pageModuleId;
+    const prevRoot = state.pageRoot;
+    state.pageRoot = null;
+    state.pageModuleId = null;
+    void loadUi(prevId)
+      .then((prevMod) => {
+        if (prevMod && typeof prevMod.default === 'object' && typeof prevMod.default.unmount === 'function') {
+          prevMod.default.unmount(makeCtx({ id: prevId }), prevRoot);
+        }
+      })
+      .catch(() => { /* ignore optional unmount failure */ });
+  }
   body.replaceChildren();
   ensurePrompt(body, m);
   if (state.routeNotice) showRouteNotice(state.routeNotice);
@@ -3668,6 +3683,7 @@ async function mountPage(enter) {
     state.pageRoot = null; // 兜底/失败态：patchPage 不接管
   } else if (node) {
     state.pageRoot = node;
+    state.pageModuleId = m.id;
   }
   if (node) body.appendChild(node);
   // 空态标记：render 抛错，或页面根节点内出现统一空态盒 `.empty-state`，都视为空态，供后续修复判定。

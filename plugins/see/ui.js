@@ -460,8 +460,8 @@ function buildObsViewModel(watchData, shotsData, uiState) {
     title = '自主陪伴进行中';
     detail = sourceName ? `${sourceName} · ${BACKEND_LABEL[backendId]}` : BACKEND_LABEL[backendId];
   } else {
-    title = '预览就绪';
-    detail = '可先点「截一帧预检」确认画面与字幕框';
+    title = '待预览';
+    detail = '请先选择来源并点「截一帧预检」确认画面与字幕框';
   }
 
   const activeId = resolveActiveId(w, u);
@@ -2686,6 +2686,17 @@ export default {
     return root;
   },
 
+  unmount(_ctx, host) {
+    // CP-04: Cleanup browser-side EventSource/timers/listeners only; user-started background tasks keep running.
+    const st = host && host.__seeState;
+    if (!st) return;
+    stopPolling(st);
+    stopLumineStream(st);
+    stopHudStream(st);
+    unbindLumineHotkeys(st);
+    if (st.livePreview) st.livePreview.stop();
+  },
+
   async update(ctx, host) {
     ctxRef = ctx;
     const st = host && host.__seeState;
@@ -3319,7 +3330,7 @@ function buildLiveHudDock(ui, ctx, state) {
 
   /* --- 轻量执行轨迹折叠栏（看屏 / 思考 / 动作 / 复核 / 重试） --- */
   const traceDetails = ui.el('details');
-  traceDetails.open = true;
+  traceDetails.open = false;
   traceDetails.style.cssText = 'border:1px solid var(--line);background:var(--bg);padding:6px 10px;';
   const traceSummary = ui.el('summary', null, '执行轨迹（0）');
   traceSummary.style.cssText = 'cursor:pointer;font-family:var(--font-mono);font-size:11px;color:var(--fg-2);user-select:none;list-style:none;';
@@ -3849,6 +3860,32 @@ function buildLiveHudDock(ui, ctx, state) {
 
   const interruptBtn = pseudoButton(ui, '打断', 'see-obs-btn is-danger', () => { void doHudInterrupt(); });
   interruptBtn.setAttribute('data-tars-tip', '立即中止当前播报与准星动作（≤600ms，热键 Alt+Shift+X）');
+  const stopAllBtn = pseudoButton(ui, '停止全部', 'see-obs-btn is-danger', async () => {
+    setNote(msgEl, null, '正在逐项停止全部自主子系统…');
+    const res = await postWithWriteGate(ctx, {
+      pluginId: 'see', family: 'see', action: 'hud-stop-all',
+      url: '/api/see/hud/stop-all', body: { reason: 'ui_stop_all' }, buttonEl: stopAllBtn, timeoutMs: 12_000,
+    });
+    if (!res.ok) {
+      setNote(msgEl, false, `停止全部失败：${String(res.error || '请求未确认')}`);
+      return;
+    }
+    const r = (res.data && res.data.receipts) || {};
+    const fmt = (k, lbl) => {
+      const item = r[k];
+      if (!item) return `${lbl}:未知`;
+      return `${lbl}:${item.ok ? '已停' : `未确认(${item.detail || 'err'})`}`;
+    };
+    const summary = [
+      fmt('turnInterrupted', '回合'),
+      fmt('dshCancelled', 'DSH'),
+      fmt('liveStreamStopped', '实时流'),
+      fmt('lumineEstop', '急停'),
+      fmt('heldKeysReleased', '按键'),
+    ].join(' · ');
+    setNote(msgEl, res.data && res.data.partial !== true, summary);
+  });
+  stopAllBtn.setAttribute('data-tars-tip', '一键停止回合、DSH 忙碌任务、实时视频流、急停与释放按键，并逐项汇报回执');
 
   const drawer = ui.el('div', 'see-hud-drawer');
   drawer.hidden = true;
@@ -3891,7 +3928,7 @@ function buildLiveHudDock(ui, ctx, state) {
   asrQuickStopBtn.style.display = 'none';
   asrQuickStopBtn.setAttribute('data-tars-tip', '停止本地 SenseVoice 语音识别服务 (:6006)');
 
-  ctrlRow.append(asrQuickToggleBtn, asrQuickStopBtn, duplexBtn, overlayBtn, liveStreamBtn, lockBtn, loopbackBtn, voiceToggleBtn, interruptBtn, settingsBtn);
+  ctrlRow.append(asrQuickToggleBtn, asrQuickStopBtn, duplexBtn, overlayBtn, liveStreamBtn, lockBtn, loopbackBtn, voiceToggleBtn, interruptBtn, stopAllBtn, settingsBtn);
 
   const advRow = ui.el('div');
   advRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
@@ -3965,7 +4002,8 @@ function buildLiveHudDock(ui, ctx, state) {
   brainRouteSelect.style.cssText = 'height:24px;padding:0 20px 0 6px;border:1px solid var(--line-strong);background:var(--surface);color:var(--fg);font-family:var(--font-mono);font-size:11px;';
   [
     ['auto', '自动跟随 DSH (推荐)'],
-    ['local', '本地优先 (:8080)'],
+    ['local', '本地优先（可回退在线）'],
+    ['local-only', '仅本地（禁止回退云端）'],
     ['cloud', '强制在线多模态'],
   ].forEach(([v, lbl]) => {
     const o = ui.el('option', null, lbl);
@@ -4218,7 +4256,8 @@ function buildLiveHudDock(ui, ctx, state) {
   });
   sendRow.append(inp, pseudoButton(ui, '发送', 'see-obs-btn is-primary', sendNow));
 
-  wrap.append(head, ctrlRow, drawer, feed, traceDetails, sendRow, msgEl, audioEl);
+  // CP-10: Place collapsible settings drawer BELOW sendRow so expanding settings never pushes Send off-screen.
+  wrap.append(head, ctrlRow, feed, sendRow, traceDetails, drawer, msgEl, audioEl);
 
   void loadAudioDevices();
 

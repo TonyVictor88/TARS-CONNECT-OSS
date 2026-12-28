@@ -2,7 +2,7 @@
 // Pure System 1 / System 2 brain routing & escalation policy for Live HUD (`plugins/see`).
 // Zero I/O, zero global state, fully unit-testable.
 
-export type HudBrainRouteMode = 'auto' | 'local' | 'cloud';
+export type HudBrainRouteMode = 'auto' | 'local' | 'local-only' | 'cloud';
 
 export interface HudBrainCandidate {
   readonly lane: 'local-primary' | 'online-multimodal' | 'local-tiny';
@@ -36,7 +36,7 @@ export interface HudBrainPlanInput {
 
 export function normalizeHudBrainRouteMode(raw: unknown, fallback: HudBrainRouteMode = 'auto'): HudBrainRouteMode {
   const s = String(raw || '').trim().toLowerCase();
-  if (s === 'auto' || s === 'local' || s === 'cloud') return s;
+  if (s === 'auto' || s === 'local' || s === 'local-only' || s === 'cloud') return s;
   return fallback;
 }
 
@@ -88,6 +88,11 @@ export function buildHudBrainPlan(input: HudBrainPlanInput): HudBrainCandidate[]
       maxTokens: 220,
       label: `小脑 ${input.tinyModel}`,
     });
+  }
+
+  if (input.routeMode === 'local-only') {
+    // Strict local-only mode: NEVER append or fall back to online/cloud candidates.
+    return [...localPrimary, ...localTiny];
   }
 
   const forceCloudForHardTask =

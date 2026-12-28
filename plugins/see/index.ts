@@ -2734,6 +2734,69 @@ export default {
       });
     }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
 
+    // One-click explicit "Stop All" across every autonomous subsystem with independent receipts.
+    ctx.addRoute('POST', '/api/see/hud/stop-all', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-stop-all', 'hud-interrupt', 'interrupt'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const reason = typeof body?.reason === 'string' ? body.reason : 'user_stop_all';
+          const receipts: Record<string, { ok: boolean; detail?: string }> = {};
+          try {
+            hudBus.interrupt(reason);
+            lastInterruptTs = Date.now();
+            cleanupHudActiveExecution();
+            receipts.turnInterrupted = { ok: true };
+          } catch (e) {
+            receipts.turnInterrupted = { ok: false, detail: String((e as Error)?.message || e) };
+          }
+          try {
+            const dshRes = await fetch('http://127.0.0.1:3220/api/vivian/hud-cancel', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+              signal: AbortSignal.timeout(3000),
+            });
+            receipts.dshCancelled = { ok: dshRes.ok, detail: dshRes.ok ? 'ok' : `http_${dshRes.status}` };
+          } catch {
+            receipts.dshCancelled = { ok: false, detail: 'unreachable' };
+          }
+          try {
+            const ls = stopLiveStream(reason);
+            receipts.liveStreamStopped = { ok: !ls.running, detail: ls.state };
+          } catch (e) {
+            receipts.liveStreamStopped = { ok: false, detail: String((e as Error)?.message || e) };
+          }
+          try {
+            if (lumine.getStatus().effectiveActive) {
+              const er = await lumine.emergencyStop(reason);
+              receipts.lumineEstop = { ok: er.ok !== false };
+            } else {
+              receipts.lumineEstop = { ok: true, detail: 'not_active' };
+            }
+          } catch (e) {
+            receipts.lumineEstop = { ok: false, detail: String((e as Error)?.message || e) };
+          }
+          try {
+            const rk = await releaseAllDesktopHeldKeys();
+            receipts.heldKeysReleased = { ok: Boolean(rk.ok), detail: `released=${rk.released ?? 0}` };
+          } catch (e) {
+            receipts.heldKeysReleased = { ok: false, detail: String((e as Error)?.message || e) };
+          }
+          const allOk = Object.values(receipts).every((r) => r.ok);
+          hudBus.pushTrace({
+            step: 1,
+            kind: 'loop',
+            summary: allOk ? '一键停止全部：各子系统已确认停止' : '一键停止全部：部分子系统未确认',
+            ok: allOk,
+          });
+          ctx.json(res, 200, { ok: allOk, partial: !allOk, receipts });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 12_000, delegateTokenGate: true });
+
     ctx.addRoute('POST', '/api/see/hud/reticle', async (req, res) => {
       await handleWrite(req, res, {
         pluginId: 'see',
@@ -3230,15 +3293,56 @@ export default {
             }
             if (!doVerify) await new Promise((r) => setTimeout(r, 60));
           }
+          let inlineFrame: Record<string, unknown> | null = null;
           if (!aborted && results.length > 0) {
             markDesktopActionExecuted(String(results[results.length - 1]?.kind || 'batch'));
-            scheduleObservePrefetch({
-              scope: (lastToolObs?.scope as 'active' | 'window' | 'screen' | 'full') || 'active',
-              windowHint: String(lastToolObs?.window?.title || ''),
-              delayMs: 140,
-            });
+            if (body?.returnFrame === true) {
+              await new Promise((r) => setTimeout(r, 120));
+              const postObs = await observeDesktop({
+                maxWidth: 1280,
+                quality: 80,
+                scope: (lastToolObs?.scope as 'active' | 'window' | 'screen' | 'full') || 'active',
+                windowHint: String(lastToolObs?.window?.title || '') || undefined,
+                maxMarks: 24,
+              }).catch(() => null);
+              if (postObs && postObs.ok && postObs.imageBase64 && postObs.rect && postObs.vs) {
+                const pf = hudFrames.register({
+                  scope: postObs.scope || 'active',
+                  rect: postObs.rect,
+                  fullRect: postObs.fullRect || postObs.rect,
+                  vs: postObs.vs,
+                  width: postObs.width || postObs.rect.width,
+                  height: postObs.height || postObs.rect.height,
+                  hwnd: postObs.window?.hwnd ?? null,
+                  windowTitle: postObs.window?.title || '',
+                });
+                lastToolObs = { ...postObs, rect: postObs.rect, fullRect: postObs.fullRect || postObs.rect, imageBase64: undefined };
+                hudObserveCountSinceCompact += 1;
+                if (hudObserveCountSinceCompact >= 8) scheduleIdleAotCompact(true);
+                inlineFrame = {
+                  frameId: pf.frameId,
+                  width: postObs.width,
+                  height: postObs.height,
+                  mime: postObs.mime || 'image/jpeg',
+                  imageBase64: postObs.imageBase64,
+                };
+              }
+            } else {
+              scheduleObservePrefetch({
+                scope: (lastToolObs?.scope as 'active' | 'window' | 'screen' | 'full') || 'active',
+                windowHint: String(lastToolObs?.window?.title || ''),
+                delayMs: 140,
+              });
+            }
           }
-          ctx.json(res, 200, { ok: !aborted, aborted, frameId: boundFrame?.frameId || null, coordSpace, results });
+          ctx.json(res, 200, {
+            ok: !aborted,
+            aborted,
+            frameId: inlineFrame ? inlineFrame.frameId : (boundFrame?.frameId || null),
+            coordSpace,
+            results,
+            ...(inlineFrame ? { postFrame: inlineFrame } : {}),
+          });
         },
       });
     }, { readOnly: false, timeoutMs: 25_000, delegateTokenGate: true });

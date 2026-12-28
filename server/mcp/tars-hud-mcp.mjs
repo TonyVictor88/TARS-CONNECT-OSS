@@ -81,12 +81,17 @@ const TOOLS = [
   {
     name: 'hud_act',
     description:
-      'Execute 1 to 6 chained mouse or keyboard desktop actions in the active window (requires Live HUD "control" mode + allowDesktop gate). ' +
+      'Execute 1 to 6 chained mouse or keyboard desktop actions in ONE call (prefer batching predictable sequences like [click, wait(600), drag, wait(400), click] to cut round-trip latency!). ' +
+      'Set returnFrame=true to receive an inline post-action screenshot immediately in the same response (saves an entire extra hud_observe turn!). ' +
       'Coordinates x/y/cx/cy/toX/toY accept [0.0..1.0] floats or [0..1000] integer grids relative to frameId (or the latest full hud_observe image). ' +
       'Supports click, click_text (WinRT OCR word-span centering), dclick (open desktop icons), rclick, move, mark (by UIA id), arc (circular wheel/crank rotation), drag, key, hold_key, key_down, key_up, release_all, focus_window, hotkey (ctrl+l/c/v/z/s...), type (Unicode text), scroll, wait.',
     inputSchema: {
       type: 'object',
       properties: {
+        returnFrame: {
+          type: 'boolean',
+          description: 'When true, captures and returns a post-action JPEG frame inline with a fresh frameId to skip the next hud_observe round-trip.',
+        },
         frameId: {
           type: 'string',
           description: 'Optional immutable frameId returned by hud_observe / hud_ground to guarantee zero coordinate drift across zoomed or switched windows.',
@@ -270,12 +275,19 @@ async function handleToolCall(name, args) {
     }
     const res = await postTars('/api/see/hud/tool-act', 'hud-mode', {
       actions,
+      ...(args?.returnFrame === true ? { returnFrame: true } : {}),
       ...(typeof args?.frameId === 'string' && args.frameId.trim() ? { frameId: args.frameId.trim() } : {}),
       ...(typeof args?.coordSpace === 'string' ? { coordSpace: args.coordSpace } : {}),
     }, 25_000);
+    const postFrame = res.postFrame && res.postFrame.imageBase64 ? res.postFrame : null;
+    const summaryObj = postFrame ? { ...res, postFrame: { frameId: postFrame.frameId, width: postFrame.width, height: postFrame.height } } : res;
+    const content = [{ type: 'text', text: JSON.stringify(summaryObj) }];
+    if (postFrame) {
+      content.push({ type: 'image', mimeType: postFrame.mime || 'image/jpeg', data: postFrame.imageBase64 });
+    }
     return {
       isError: res.ok === false,
-      content: [{ type: 'text', text: JSON.stringify(res) }],
+      content,
     };
   }
 
