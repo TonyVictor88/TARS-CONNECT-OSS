@@ -33,6 +33,7 @@ export const NATIVE_SERVICE_BAR_PLUGINS = new Set([
   'tts',
   'bridge',
   'guardian',
+  'see',
 ]);
 
 export const UPDATE_POLICY_TEXT = Object.freeze({

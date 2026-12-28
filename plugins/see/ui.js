@@ -3856,11 +3856,11 @@ function buildLiveHudDock(ui, ctx, state) {
   }
 
   const asrQuickToggleBtn = pseudoButton(ui, '启动 ASR', 'see-obs-btn is-primary', () => {
-    void runAsrService(audioDevState.asrReachable ? 'restart' : 'start');
+    void runAsrService(audioDevState.asrReachable ? 'restart' : 'start', asrQuickToggleBtn);
   });
   asrQuickToggleBtn.setAttribute('data-tars-tip', '一键启动或重启本地 SenseVoice 语音识别服务 (:6006)');
   const asrQuickStopBtn = pseudoButton(ui, '停 ASR', 'see-obs-btn is-danger', () => {
-    void runAsrService('stop');
+    void runAsrService('stop', asrQuickStopBtn);
   });
   asrQuickStopBtn.style.display = 'none';
   asrQuickStopBtn.setAttribute('data-tars-tip', '停止本地 SenseVoice 语音识别服务 (:6006)');
@@ -3967,7 +3967,7 @@ function buildLiveHudDock(ui, ctx, state) {
   devTitle.style.cssText = 'font-family:var(--font-mono);font-size:11.5px;color:var(--led-hi);';
   const devStatus = ui.el('span', null, '探测中…');
   devStatus.style.cssText = 'font-family:var(--font-mono);font-size:11px;color:var(--fg-2);';
-  async function runAsrService(action) {
+  async function runAsrService(action, btnEl) {
     const labelMap = { start: '启动', stop: '停止', restart: '重启' };
     const lbl = labelMap[action] || action;
     devStatus.textContent = `正在${lbl} :6006…`;
@@ -3975,7 +3975,11 @@ function buildLiveHudDock(ui, ctx, state) {
     setNote(msgEl, null, `正在${lbl} SenseVoice 语音识别 (:6006)…`);
     const res = await postWithWriteGate(ctx, {
       pluginId: 'see', family: 'see', action: 'hud-asr-service',
-      url: '/api/see/hud/asr-service', body: { action }, timeoutMs: 22_000,
+      url: '/api/see/hud/asr-service', body: { action },
+      buttonEl: btnEl || asrQuickToggleBtn,
+      lockKey: 'see-hud-asr-service',
+      busyText: `${lbl}中…`,
+      timeoutMs: 22_000,
     });
     if (!res.ok) {
       const detail = (res.data && (res.data.detail || res.data.error)) || res.detail || res.error || `语音引擎${lbl}失败`;
@@ -3986,13 +3990,10 @@ function buildLiveHudDock(ui, ctx, state) {
     }
     await loadAudioDevices();
   }
-  const asrStartBtn = pseudoButton(ui, '启动', 'see-obs-btn is-primary', () => { void runAsrService('start'); });
-  const asrStopBtn = pseudoButton(ui, '停止', 'see-obs-btn is-danger', () => { void runAsrService('stop'); });
-  const asrRestartBtn = pseudoButton(ui, '重启', 'see-obs-btn is-warn', () => { void runAsrService('restart'); });
   const devRefreshBtn = pseudoButton(ui, '刷新设备', 'see-obs-btn is-ghost', () => { void loadAudioDevices(); });
   const devRight = ui.el('span');
   devRight.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;';
-  devRight.append(devStatus, asrStartBtn, asrStopBtn, asrRestartBtn, devRefreshBtn);
+  devRight.append(devStatus, devRefreshBtn);
   devHead.append(devTitle, devRight);
 
   const makeDevSelect = (labelTxt, onChange) => {
