@@ -2826,12 +2826,13 @@ export default {
       }
       void releaseAllDesktopHeldKeys().catch(() => {});
     };
-    const scheduleIdleAotCompact = (): void => {
-      if (hudObserveCountSinceCompact < 6) return;
+    const scheduleIdleAotCompact = (urgent = false): void => {
+      if (hudObserveCountSinceCompact < 3) return;
       if (aotCompactTimer) clearTimeout(aotCompactTimer);
+      const delayMs = urgent || hudObserveCountSinceCompact >= 8 ? 400 : 1200;
       aotCompactTimer = setTimeout(() => {
         aotCompactTimer = null;
-        if (activeTurnInflight || hudObserveCountSinceCompact < 6) return;
+        if (activeTurnInflight || hudObserveCountSinceCompact < 3) return;
         const countSnapshot = hudObserveCountSinceCompact;
         void fetch('http://127.0.0.1:3220/api/vivian/hud-compact', {
           method: 'POST',
@@ -2844,12 +2845,12 @@ export default {
               const j = (await r.json().catch(() => ({}))) as { skipped?: string };
               if (!j.skipped) {
                 hudObserveCountSinceCompact = 0;
-                hudBus.pushTrace({ step: 1, kind: 'loop', summary: `DSH 空闲期 AOT 压缩完成（${countSnapshot} 帧后）`, ok: true });
+                hudBus.pushTrace({ step: 1, kind: 'loop', summary: `DSH 流式压缩完成（${countSnapshot} 帧后）`, ok: true });
               }
             }
           })
           .catch(() => {});
-      }, 3500);
+      }, delayMs);
       aotCompactTimer.unref?.();
     };
 
@@ -2893,8 +2894,10 @@ export default {
           if (!obs || !obs.ok) {
             return ctx.json(res, 502, { ok: false, error: obs?.error || 'observe_failed' });
           }
-          lastToolObs = obs;
+          // Retain geometry/marks for subsequent tool-act without hoarding stale base64 frames in RAM
+          lastToolObs = { ...obs, imageBase64: undefined };
           if (obs.imageBase64) recordFrame(obs.imageBase64, windowHint);
+          if (hudObserveCountSinceCompact >= 8) scheduleIdleAotCompact(true);
           const winShort = String(obs.window?.title || '').slice(0, 32);
           const actTel = getDesktopActTelemetry();
           const behaviorHint = formatElapsedBehaviorHint(actTel.elapsedSinceLastActionMs, actTel.heldKeys, actTel.lastActionSummary);
@@ -4197,7 +4200,11 @@ export default {
                 if (obs && obs.ok) {
                   lastObs = obs;
                   warmObsCache = { obs, scope: effScope, windowHint: effHint, ts: Date.now() };
-                  if (obs.imageBase64) recordFrame(obs.imageBase64, effHint);
+                  if (obs.imageBase64) {
+                    recordFrame(obs.imageBase64, effHint);
+                    hudObserveCountSinceCompact += 1;
+                    if (hudObserveCountSinceCompact >= 8) scheduleIdleAotCompact(true);
+                  }
                   if (Array.isArray(obs.screens) && obs.screens.length > 0) {
                     lastObservedScreens = [...obs.screens];
                   }
