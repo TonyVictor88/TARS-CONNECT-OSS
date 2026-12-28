@@ -115,7 +115,8 @@ test('hud redesign: minimal geometric diamond, hover controls, deep black captio
   assert.match(ov, /<RotateTransform Angle="45"\/>/);
   assert.match(ov, /x:Name="GeoCore"/);
   assert.doesNotMatch(ov, /x:Name="EyeOutline"/);
-  assert.match(ov, /x:Name="ControlCrosshair"/);
+  assert.doesNotMatch(ov, /x:Name="ControlCrosshair"/);
+  assert.match(ov, /companion\s*=\s*\[System\.Windows\.Media\.Geometry\]::Parse\('M 14,6 L 22,14 L 14,22 L 6,14 Z'\)/);
   assert.match(ov, /\$isHovering = \$orbWin\.IsMouseOver/);
   assert.match(ov, /Background="#F704060A"/);
   assert.doesNotMatch(ov, /\$idleSec -lt 25\.0/);

@@ -201,24 +201,17 @@ $orbXaml = @"
           <RotateTransform x:Name="GeoRotate" Angle="0"/>
         </Canvas.RenderTransform>
         <Path x:Name="GeoCore"
-              Data="M 14,5 L 23,14 L 14,23 L 5,14 Z"
+              Data="M 14,6 L 22,14 L 14,22 L 6,14 Z"
               Stroke="#58c4dc"
               StrokeThickness="1.8"
-              Fill="#4458c4dc"
+              Fill="#58c4dc"
               RenderTransformOrigin="0.5,0.5">
           <Path.RenderTransform>
             <ScaleTransform x:Name="GeoScale" ScaleX="1" ScaleY="1"/>
           </Path.RenderTransform>
         </Path>
-        <!-- Crisp corner ticks shown in control / acting / retrying states -->
-        <Canvas x:Name="ControlCrosshair" Width="28" Height="28" Visibility="Collapsed">
-          <Line x:Name="TickTop" X1="14" Y1="0" X2="14" Y2="4" Stroke="#e3b341" StrokeThickness="1.6"/>
-          <Line x:Name="TickBot" X1="14" Y1="24" X2="14" Y2="28" Stroke="#e3b341" StrokeThickness="1.6"/>
-          <Line x:Name="TickLeft" X1="0" Y1="14" X2="4" Y2="14" Stroke="#e3b341" StrokeThickness="1.6"/>
-          <Line x:Name="TickRight" X1="24" Y1="14" X2="28" Y2="14" Stroke="#e3b341" StrokeThickness="1.6"/>
-        </Canvas>
       </Canvas>
-      <Rectangle x:Name="LedDot" Width="5" Height="5" Fill="#3fb950" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,4" IsHitTestVisible="False"/>
+      <Rectangle x:Name="LedDot" Width="4" Height="4" Fill="#3fb950" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,4" IsHitTestVisible="False" Visibility="Collapsed"/>
     </Grid>
     <!-- Hover-only floating pill (hidden by default; appears beside the diamond on mouse hover) -->
     <Border x:Name="OrbCard"
@@ -376,24 +369,19 @@ $diamondGlow = $orbWin.FindName('DiamondGlow')
 $geoCore = $orbWin.FindName('GeoCore')
 $geoRotate = $orbWin.FindName('GeoRotate')
 $geoScale = $orbWin.FindName('GeoScale')
-$controlCrosshair = $orbWin.FindName('ControlCrosshair')
-$tickTop = $orbWin.FindName('TickTop')
-$tickBot = $orbWin.FindName('TickBot')
-$tickLeft = $orbWin.FindName('TickLeft')
-$tickRight = $orbWin.FindName('TickRight')
 $ledDot = $orbWin.FindName('LedDot')
 
-# Pure single-shape geometric cores coordinated with outer rotated diamond state colors (zero literal eye)
+# Pure single-shape geometric cores (default: clean diamond + diamond; zero decorative lines)
 $geoMap = @{
-  offline   = [System.Windows.Media.Geometry]::Parse('M 6,14 L 22,14')
+  offline   = [System.Windows.Media.Geometry]::Parse('M 8,14 L 20,14')
   passive   = [System.Windows.Media.Geometry]::Parse('M 14,9 A 5,5 0 1 1 13.99,9 Z')
   companion = [System.Windows.Media.Geometry]::Parse('M 14,6 L 22,14 L 14,22 L 6,14 Z')
-  control   = [System.Windows.Media.Geometry]::Parse('M 9,9 L 19,9 L 19,19 L 9,19 Z')
-  observing = [System.Windows.Media.Geometry]::Parse('M 14,4 L 24,14 L 14,24 L 4,14 Z')
+  control   = [System.Windows.Media.Geometry]::Parse('M 14,4 L 24,14 L 14,24 L 4,14 Z')
+  observing = [System.Windows.Media.Geometry]::Parse('M 14,4.5 L 23.5,14 L 14,23.5 L 4.5,14 Z')
   thinking  = [System.Windows.Media.Geometry]::Parse('M 14,5 L 22,9.5 L 22,18.5 L 14,23 L 6,18.5 L 6,9.5 Z')
-  acting    = [System.Windows.Media.Geometry]::Parse('M 14,5 L 23,14 L 14,23 L 5,14 Z')
-  retrying  = [System.Windows.Media.Geometry]::Parse('M 14,5 L 23,21 L 5,21 Z')
-  speaking  = [System.Windows.Media.Geometry]::Parse('M 14,4 L 24,14 L 14,24 L 4,14 Z')
+  acting    = [System.Windows.Media.Geometry]::Parse('M 14,4.5 L 23.5,14 L 14,23.5 L 4.5,14 Z')
+  retrying  = [System.Windows.Media.Geometry]::Parse('M 14,5.5 L 23,20.5 L 5,20.5 Z')
+  speaking  = [System.Windows.Media.Geometry]::Parse('M 14,5 L 23,14 L 14,23 L 5,14 Z')
 }
 $script:lastGeoKey = ''
 $script:lastGlowHex = ''
@@ -1157,18 +1145,8 @@ $uiTimer.Add_Tick({
       'retrying'  { 0.90 }
       default     { 0.72 }
     }
-    if ($visualState -in @('observing', 'passive', 'offline')) {
+    if ($visualState -in @('observing', 'passive', 'offline', 'control')) {
       $geoCore.Fill = [System.Windows.Media.Brushes]::Transparent
-    }
-  }
-  if ($controlCrosshair) {
-    $showTicks = ($visualState -in @('control', 'acting', 'retrying')) -or ($state.Mode -eq 'control' -and $visualState -in @('observing', 'thinking'))
-    $controlCrosshair.Visibility = if ($showTicks) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-    if ($showTicks) {
-      foreach ($ln in @($tickTop, $tickBot, $tickLeft, $tickRight)) {
-        if ($ln) { $ln.Stroke = $glowBrush }
-      }
-      $controlCrosshair.Opacity = if ($visualState -in @('acting', 'retrying')) { 1.0 } else { 0.75 }
     }
   }
 
