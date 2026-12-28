@@ -156,13 +156,13 @@ $state = [hashtable]::Synchronized(@{
   ReticleDirty = $false
 })
 
-# ==================== Window A: Rotated-Diamond Eye Emblem + Compact Control Bar ====================
+# ==================== Window A: Large Minimal Geometric Diamond + Hover-Only Floating Controls ====================
 $orbXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="TARS ORB"
-        Width="316"
-        Height="68"
+        Width="310"
+        Height="92"
         WindowStyle="None"
         WindowStartupLocation="Manual"
         AllowsTransparency="True"
@@ -171,80 +171,82 @@ $orbXaml = @"
         ShowInTaskbar="False"
         ResizeMode="NoResize">
   <Grid x:Name="OrbDragBar" Background="Transparent" Cursor="SizeAll">
-    <!-- Right docked compact obsidian status & button bar -->
-    <Border x:Name="OrbCard"
-            Margin="34,17,8,17"
-            Height="34"
-            CornerRadius="3"
-            BorderBrush="#7758c4dc"
-            BorderThickness="1"
-            Background="#F504060A"
-            Padding="22,3,7,3">
-      <Border.Effect>
-        <DropShadowEffect x:Name="OrbGlow" BlurRadius="10" ShadowDepth="0" Color="#58c4dc" Opacity="0.24"/>
-      </Border.Effect>
-      <Grid>
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="Auto"/>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Grid.Column="0">
-          <Border x:Name="ModePill" Padding="5,1,5,1" CornerRadius="2" BorderBrush="#5558c4dc" BorderThickness="1" Background="#1A58c4dc">
-            <TextBlock x:Name="ModeText" Text="只读" FontFamily="Microsoft YaHei UI" FontSize="10" FontWeight="SemiBold" Foreground="#c8eef8"/>
-          </Border>
-        </StackPanel>
-        <TextBlock x:Name="OrbStatus" Grid.Column="1" Text="" FontFamily="Microsoft YaHei UI" FontSize="10" Foreground="#e3b341" Margin="6,0,4,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-        <StackPanel Orientation="Horizontal" Grid.Column="2" VerticalAlignment="Center">
-          <Button x:Name="BtnStop" Content="停" ToolTip="打断 (Alt+Shift+X / Esc×2)" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,3,0" Background="#28f85149" Foreground="#ff9a95" BorderBrush="#77f85149" BorderThickness="1" Cursor="Hand"/>
-          <Button x:Name="BtnInput" Content="说" ToolTip="输入对话 (Alt+Shift+Space)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#1A58c4dc" Foreground="#c8f2fc" BorderBrush="#5558c4dc" BorderThickness="1" Cursor="Hand"/>
-          <Button x:Name="BtnLock" Content="锁" ToolTip="切换穿透锁 (Alt+Shift+L)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#18ffffff" Foreground="#d4e8f4" BorderBrush="#40ffffff" BorderThickness="1" Cursor="Hand"/>
-          <Button x:Name="BtnClose" Content="×" ToolTip="关闭浮窗" FontFamily="Consolas" FontSize="11.5" Padding="4,0,4,1" Background="Transparent" Foreground="#a8c2d2" BorderBrush="Transparent" BorderThickness="0" Cursor="Hand"/>
-        </StackPanel>
-      </Grid>
-    </Border>
-    <!-- Left rotated 45° Diamond Emblem housing the upright Virtual Eye & Companion Mode Icon -->
-    <Grid Width="42" Height="42" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="10,0,0,0">
+    <!-- Left large 45°-rotated geometric Diamond Emblem (always visible, zero docked side card) -->
+    <Grid x:Name="DiamondHitZone" Width="76" Height="76" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" Background="Transparent">
       <Border x:Name="DiamondFrame"
-              Width="40" Height="40"
-              CornerRadius="4"
+              Width="52" Height="52"
+              CornerRadius="5"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
               Background="#FA04060A"
               BorderBrush="#CC58c4dc"
-              BorderThickness="1.5"
+              BorderThickness="1.8"
               RenderTransformOrigin="0.5,0.5">
         <Border.RenderTransform>
           <RotateTransform Angle="45"/>
         </Border.RenderTransform>
         <Border.Effect>
-          <DropShadowEffect x:Name="DiamondGlow" BlurRadius="12" ShadowDepth="0" Color="#58c4dc" Opacity="0.35"/>
+          <DropShadowEffect x:Name="DiamondGlow" BlurRadius="14" ShadowDepth="0" Color="#58c4dc" Opacity="0.38"/>
         </Border.Effect>
         <Border x:Name="DiamondInner"
-                Width="30" Height="30"
-                CornerRadius="2"
+                Width="38" Height="38"
+                CornerRadius="3"
                 BorderBrush="#6658c4dc"
-                BorderThickness="0.8"
+                BorderThickness="0.9"
                 Background="Transparent"/>
       </Border>
-      <!-- Upright vector eye icon centered inside the rotated diamond -->
-      <Canvas x:Name="EyeIcon" Width="26" Height="26" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
-        <Path x:Name="EyeOutline"
-              Data="M 3,13 Q 13,5 23,13 Q 13,21 3,13 Z"
+      <!-- Single simple geometric core shape (NO literal eye) -->
+      <Canvas x:Name="GeoCanvas" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
+        <Canvas.RenderTransform>
+          <RotateTransform x:Name="GeoRotate" Angle="0"/>
+        </Canvas.RenderTransform>
+        <Path x:Name="GeoCore"
+              Data="M 14,5 L 23,14 L 14,23 L 5,14 Z"
               Stroke="#58c4dc"
-              StrokeThickness="1.4"
-              Fill="#2208121B"/>
-        <Ellipse x:Name="EyeIris" Width="8" Height="8" Canvas.Left="9" Canvas.Top="9" Stroke="#58c4dc" StrokeThickness="1.1" Fill="#3358c4dc"/>
-        <Ellipse x:Name="EyePupil" Width="4" Height="4" Canvas.Left="11" Canvas.Top="11" Fill="#d6f7ff"/>
-        <!-- Crosshair ticks shown in active control mode -->
-        <Canvas x:Name="ControlCrosshair" Width="26" Height="26" Visibility="Collapsed">
-          <Line x:Name="TickTop" X1="13" Y1="2" X2="13" Y2="6" Stroke="#e3b341" StrokeThickness="1.3"/>
-          <Line x:Name="TickBot" X1="13" Y1="20" X2="13" Y2="24" Stroke="#e3b341" StrokeThickness="1.3"/>
-          <Line x:Name="TickLeft" X1="0" Y1="13" X2="3.5" Y2="13" Stroke="#e3b341" StrokeThickness="1.3"/>
-          <Line x:Name="TickRight" X1="22.5" Y1="13" X2="26" Y2="13" Stroke="#e3b341" StrokeThickness="1.3"/>
+              StrokeThickness="1.8"
+              Fill="#4458c4dc"
+              RenderTransformOrigin="0.5,0.5">
+          <Path.RenderTransform>
+            <ScaleTransform x:Name="GeoScale" ScaleX="1" ScaleY="1"/>
+          </Path.RenderTransform>
+        </Path>
+        <!-- Crisp corner ticks shown in control / acting / retrying states -->
+        <Canvas x:Name="ControlCrosshair" Width="28" Height="28" Visibility="Collapsed">
+          <Line x:Name="TickTop" X1="14" Y1="0" X2="14" Y2="4" Stroke="#e3b341" StrokeThickness="1.6"/>
+          <Line x:Name="TickBot" X1="14" Y1="24" X2="14" Y2="28" Stroke="#e3b341" StrokeThickness="1.6"/>
+          <Line x:Name="TickLeft" X1="0" Y1="14" X2="4" Y2="14" Stroke="#e3b341" StrokeThickness="1.6"/>
+          <Line x:Name="TickRight" X1="24" Y1="14" X2="28" Y2="14" Stroke="#e3b341" StrokeThickness="1.6"/>
         </Canvas>
       </Canvas>
+      <Rectangle x:Name="LedDot" Width="5" Height="5" Fill="#3fb950" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,4" IsHitTestVisible="False"/>
     </Grid>
-    <!-- Tiny LED corner dot retained for state color compatibility -->
-    <Rectangle x:Name="LedDot" Width="5" Height="5" Fill="#3fb950" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="28.5,0,0,7" IsHitTestVisible="False"/>
+    <!-- Hover-only floating pill (hidden by default; appears beside the diamond on mouse hover) -->
+    <Border x:Name="OrbCard"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Center"
+            Margin="90,0,0,0"
+            Height="32"
+            CornerRadius="4"
+            BorderBrush="#6658c4dc"
+            BorderThickness="1"
+            Background="#EE04060A"
+            Padding="7,3,7,3"
+            Visibility="Collapsed"
+            Opacity="0">
+      <Border.Effect>
+        <DropShadowEffect x:Name="OrbGlow" BlurRadius="10" ShadowDepth="0" Color="#000000" Opacity="0.55"/>
+      </Border.Effect>
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Border x:Name="ModePill" Padding="5,1,5,1" CornerRadius="2" BorderBrush="#5558c4dc" BorderThickness="1" Background="#1A58c4dc" Margin="0,0,5,0">
+          <TextBlock x:Name="ModeText" Text="只读" FontFamily="Microsoft YaHei UI" FontSize="10" FontWeight="SemiBold" Foreground="#c8eef8"/>
+        </Border>
+        <TextBlock x:Name="OrbStatus" Text="" MaxWidth="66" FontFamily="Microsoft YaHei UI" FontSize="9.5" Foreground="#e3b341" Margin="0,0,5,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        <Button x:Name="BtnStop" Content="停" ToolTip="打断 (Alt+Shift+X / Esc×2)" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,3,0" Background="#28f85149" Foreground="#ff9a95" BorderBrush="#77f85149" BorderThickness="1" Cursor="Hand"/>
+        <Button x:Name="BtnInput" Content="说" ToolTip="输入对话 (Alt+Shift+Space)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#1A58c4dc" Foreground="#c8f2fc" BorderBrush="#5558c4dc" BorderThickness="1" Cursor="Hand"/>
+        <Button x:Name="BtnLock" Content="锁" ToolTip="切换穿透锁 (Alt+Shift+L)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#18ffffff" Foreground="#d4e8f4" BorderBrush="#40ffffff" BorderThickness="1" Cursor="Hand"/>
+        <Button x:Name="BtnClose" Content="×" ToolTip="关闭浮窗" FontFamily="Consolas" FontSize="11.5" Padding="4,0,4,1" Background="Transparent" Foreground="#a8c2d2" BorderBrush="Transparent" BorderThickness="0" Cursor="Hand"/>
+      </StackPanel>
+    </Border>
   </Grid>
 </Window>
 "@
@@ -367,12 +369,13 @@ $orbWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader
 $orbCard = $orbWin.FindName('OrbCard')
 $orbGlow = $orbWin.FindName('OrbGlow')
 $orbDragBar = $orbWin.FindName('OrbDragBar')
+$diamondHitZone = $orbWin.FindName('DiamondHitZone')
 $diamondFrame = $orbWin.FindName('DiamondFrame')
 $diamondInner = $orbWin.FindName('DiamondInner')
 $diamondGlow = $orbWin.FindName('DiamondGlow')
-$eyeOutline = $orbWin.FindName('EyeOutline')
-$eyeIris = $orbWin.FindName('EyeIris')
-$eyePupil = $orbWin.FindName('EyePupil')
+$geoCore = $orbWin.FindName('GeoCore')
+$geoRotate = $orbWin.FindName('GeoRotate')
+$geoScale = $orbWin.FindName('GeoScale')
 $controlCrosshair = $orbWin.FindName('ControlCrosshair')
 $tickTop = $orbWin.FindName('TickTop')
 $tickBot = $orbWin.FindName('TickBot')
@@ -380,23 +383,25 @@ $tickLeft = $orbWin.FindName('TickLeft')
 $tickRight = $orbWin.FindName('TickRight')
 $ledDot = $orbWin.FindName('LedDot')
 
-# Pre-parsed eye expression geometries coordinated with the outer rotated diamond state colors
-$eyeGeomMap = @{
-  offline   = [System.Windows.Media.Geometry]::Parse('M 4,13 Q 13,15.5 22,13')
-  passive   = [System.Windows.Media.Geometry]::Parse('M 4,13 Q 13,9.5 22,13 Q 13,16.5 4,13 Z')
-  companion = [System.Windows.Media.Geometry]::Parse('M 3,13 Q 13,5 23,13 Q 13,21 3,13 Z')
-  blink     = [System.Windows.Media.Geometry]::Parse('M 3.5,13.5 Q 13,14.5 22.5,13.5')
-  control   = [System.Windows.Media.Geometry]::Parse('M 3,13 Q 13,6.5 23,13 Q 13,19.5 3,13 Z')
-  observing = [System.Windows.Media.Geometry]::Parse('M 2.5,13 Q 13,3.2 23.5,13 Q 13,22.8 2.5,13 Z')
-  thinking  = [System.Windows.Media.Geometry]::Parse('M 3,13 Q 13,7.5 23,13 Q 13,18.5 3,13 Z')
-  acting    = [System.Windows.Media.Geometry]::Parse('M 3,13 Q 13,6.2 23,13 Q 13,19.8 3,13 Z')
-  retrying  = [System.Windows.Media.Geometry]::Parse('M 3,11.5 Q 13,5.8 23,13.5 Q 13,19.2 3,11.5 Z')
-  speaking  = [System.Windows.Media.Geometry]::Parse('M 3.5,14.5 Q 13,6.5 22.5,14.5')
+# Pure single-shape geometric cores coordinated with outer rotated diamond state colors (zero literal eye)
+$geoMap = @{
+  offline   = [System.Windows.Media.Geometry]::Parse('M 6,14 L 22,14')
+  passive   = [System.Windows.Media.Geometry]::Parse('M 14,9 A 5,5 0 1 1 13.99,9 Z')
+  companion = [System.Windows.Media.Geometry]::Parse('M 14,6 L 22,14 L 14,22 L 6,14 Z')
+  control   = [System.Windows.Media.Geometry]::Parse('M 9,9 L 19,9 L 19,19 L 9,19 Z')
+  observing = [System.Windows.Media.Geometry]::Parse('M 14,4 L 24,14 L 14,24 L 4,14 Z')
+  thinking  = [System.Windows.Media.Geometry]::Parse('M 14,5 L 22,9.5 L 22,18.5 L 14,23 L 6,18.5 L 6,9.5 Z')
+  acting    = [System.Windows.Media.Geometry]::Parse('M 14,5 L 23,14 L 14,23 L 5,14 Z')
+  retrying  = [System.Windows.Media.Geometry]::Parse('M 14,5 L 23,21 L 5,21 Z')
+  speaking  = [System.Windows.Media.Geometry]::Parse('M 14,4 L 24,14 L 14,24 L 4,14 Z')
 }
-$script:lastEyeKey = ''
+$script:lastGeoKey = ''
 $script:lastGlowHex = ''
 $script:cachedGlowBrush = $null
 $script:cachedGlowColor = $null
+$script:hoverUntilUtc = [DateTime]::MinValue
+$orbWin.Add_MouseEnter({ $script:hoverUntilUtc = [DateTime]::UtcNow.AddMilliseconds(450) })
+$orbWin.Add_MouseMove({ $script:hoverUntilUtc = [DateTime]::UtcNow.AddMilliseconds(450) })
 $modeText = $orbWin.FindName('ModeText')
 $orbStatus = $orbWin.FindName('OrbStatus')
 $btnStop = $orbWin.FindName('BtnStop')
@@ -1123,6 +1128,7 @@ $uiTimer.Add_Tick({
   $glowBrush = $script:cachedGlowBrush
   $glowColor = $script:cachedGlowColor
 
+  # Coordinated outer rotated diamond color + single minimal geometric core shape & motion
   $orbGlow.Color = $glowColor
   $orbCard.BorderBrush = $glowBrush
   if ($diamondFrame) { $diamondFrame.BorderBrush = $glowBrush }
@@ -1135,19 +1141,25 @@ $uiTimer.Add_Tick({
     }
   }
   if ($diamondGlow) { $diamondGlow.Color = $glowColor }
-  if ($eyeOutline) { $eyeOutline.Stroke = $glowBrush }
-  if ($eyeIris) {
-    $eyeIris.Stroke = $glowBrush
-    $eyeIris.Fill = $glowBrush
-    $eyeIris.Opacity = switch ($visualState) {
-      'offline'  { 0.0 }
-      'speaking' { 0.0 }
-      'passive'  { 0.35 }
-      default    { 0.45 }
+  if ($geoCore) {
+    if ($script:lastGeoKey -ne $visualState -and $geoMap.ContainsKey($visualState)) {
+      $script:lastGeoKey = $visualState
+      $geoCore.Data = $geoMap[$visualState]
     }
-  }
-  if ($eyePupil) {
-    $eyePupil.Fill = if ($visualState -eq 'retrying') { $glowBrush } else { $brushText }
+    $geoCore.Stroke = $glowBrush
+    $geoCore.Fill = $glowBrush
+    $geoCore.Opacity = switch ($visualState) {
+      'offline'   { 0.65 }
+      'passive'   { 0.35 }
+      'observing' { 0.55 }
+      'thinking'  { 0.55 }
+      'acting'    { 0.95 }
+      'retrying'  { 0.90 }
+      default     { 0.72 }
+    }
+    if ($visualState -in @('observing', 'passive', 'offline')) {
+      $geoCore.Fill = [System.Windows.Media.Brushes]::Transparent
+    }
   }
   if ($controlCrosshair) {
     $showTicks = ($visualState -in @('control', 'acting', 'retrying')) -or ($state.Mode -eq 'control' -and $visualState -in @('observing', 'thinking'))
@@ -1156,86 +1168,76 @@ $uiTimer.Add_Tick({
       foreach ($ln in @($tickTop, $tickBot, $tickLeft, $tickRight)) {
         if ($ln) { $ln.Stroke = $glowBrush }
       }
-      $controlCrosshair.Opacity = if ($visualState -in @('acting', 'retrying')) { 1.0 } else { 0.72 }
+      $controlCrosshair.Opacity = if ($visualState -in @('acting', 'retrying')) { 1.0 } else { 0.75 }
     }
   }
 
-  # Gentle natural blink in idle companion/control states (150ms every ~5.5s)
-  $blinkPhase = ($nowUtc.Ticks / 10000.0) % 5500.0
-  $isBlinking = ($visualState -in @('companion', 'control')) -and ($blinkPhase -gt 5340.0)
-  $eyeKey = if ($isBlinking) { 'blink' } else { $visualState }
-  if ($eyeOutline -and $script:lastEyeKey -ne $eyeKey -and $eyeGeomMap.ContainsKey($eyeKey)) {
-    $script:lastEyeKey = $eyeKey
-    $eyeOutline.Data = $eyeGeomMap[$eyeKey]
-  }
-  $hidePupil = $isBlinking -or ($visualState -in @('offline', 'speaking'))
-  if ($eyePupil) { $eyePupil.Visibility = if ($hidePupil) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible } }
-  if ($eyeIris) {
-    $eyeIris.Visibility = if ($hidePupil) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
+  # Hover-only floating pill visibility (no docked side box when idle!)
+  $isHovering = $orbWin.IsMouseOver -or ($nowUtc -lt $script:hoverUntilUtc) -or [bool]$state.InputOpen
+  if ($isHovering) {
+    if ($orbCard.Visibility -ne [System.Windows.Visibility]::Visible) {
+      $orbCard.Visibility = [System.Windows.Visibility]::Visible
+    }
+    $orbCard.Opacity = 1.0
+  } else {
+    $orbCard.Opacity = 0.0
+    if ($orbCard.Visibility -ne [System.Windows.Visibility]::Collapsed) {
+      $orbCard.Visibility = [System.Windows.Visibility]::Collapsed
+    }
   }
 
-  # Pupil gaze & diamond glow animation per state
+  # Pure geometric breathing & rotation choreography per state
   $periodDiv = switch ($visualState) {
     'acting'   { 950000.0 }
     'retrying' { 700000.0 }
-    'speaking' { 1700000.0 }
+    'speaking' { 1500000.0 }
     default    { 2200000.0 }
   }
   $wave = 0.5 + 0.5 * [Math]::Sin($nowUtc.Ticks / $periodDiv)
+  if ($geoScale) {
+    $sVal = switch ($visualState) {
+      'speaking'  { 0.85 + ($wave * 0.28) }
+      'acting'    { 0.88 + ($wave * 0.20) }
+      'retrying'  { 0.90 + ($wave * 0.22) }
+      'observing' { 0.92 + ($wave * 0.14) }
+      'thinking'  { 0.90 + ($wave * 0.16) }
+      'companion' { 0.94 + ($wave * 0.10) }
+      'control'   { 0.95 + ($wave * 0.08) }
+      default     { 1.0 }
+    }
+    $geoScale.ScaleX = $sVal
+    $geoScale.ScaleY = $sVal
+  }
+  if ($geoRotate) {
+    $deg = switch ($visualState) {
+      'thinking'  { (($nowUtc.Ticks / 350000.0) % 360.0) }
+      'observing' { [Math]::Sin($nowUtc.Ticks / 2400000.0) * 45.0 }
+      default     { 0.0 }
+    }
+    $geoRotate.Angle = $deg
+  }
 
   if ($agentBusy -or $isSpeakingNow) {
-    $orbGlow.BlurRadius = 6.0 + ($wave * 10.0)
-    $orbGlow.Opacity = 0.25 + ($wave * 0.65)
     if ($diamondGlow) {
-      $diamondGlow.BlurRadius = 10.0 + ($wave * 13.0)
-      $diamondGlow.Opacity = 0.35 + ($wave * 0.60)
-    }
-    if ($eyePupil -and -not $hidePupil) {
-      $pxOff = 0.0; $pyOff = 0.0
-      switch ($visualState) {
-        'observing' { $pxOff = [Math]::Sin($nowUtc.Ticks / 1600000.0) * 2.6; $pyOff = 0.0 }
-        'thinking'  { $pxOff = [Math]::Sin($nowUtc.Ticks / 3200000.0) * 1.4; $pyOff = -1.1 + [Math]::Cos($nowUtc.Ticks / 3200000.0) * 0.5 }
-        'acting'    { $pxOff = 0.0; $pyOff = 0.0 }
-        'retrying'  { $pxOff = [Math]::Sin($nowUtc.Ticks / 900000.0) * 1.5; $pyOff = -0.6 }
-      }
-      [System.Windows.Controls.Canvas]::SetLeft($eyePupil, 11.0 + $pxOff)
-      [System.Windows.Controls.Canvas]::SetTop($eyePupil, 11.0 + $pyOff)
-      if ($eyeIris) {
-        [System.Windows.Controls.Canvas]::SetLeft($eyeIris, 9.0 + ($pxOff * 0.7))
-        [System.Windows.Controls.Canvas]::SetTop($eyeIris, 9.0 + ($pyOff * 0.7))
-      }
+      $diamondGlow.BlurRadius = 11.0 + ($wave * 15.0)
+      $diamondGlow.Opacity = 0.35 + ($wave * 0.62)
     }
     $ledDot.Fill = $glowBrush
     $ledDot.Opacity = 0.45 + ($wave * 0.55)
   } else {
-    $orbGlow.BlurRadius = if ($visualState -eq 'passive') { 4.0 } else { 6.0 }
-    $orbGlow.Opacity = switch ($visualState) {
-      'offline' { 0.14 }
-      'passive' { 0.12 }
-      'control' { 0.28 }
-      default   { 0.18 }
-    }
     if ($diamondGlow) {
       $diamondGlow.BlurRadius = switch ($visualState) {
         'offline' { 6.0 }
         'passive' { 6.0 }
-        'control' { 12.0 }
-        default   { 9.0 }
+        'control' { 14.0 }
+        default   { 11.0 }
       }
       $diamondGlow.Opacity = switch ($visualState) {
         'offline' { 0.18 }
-        'passive' { 0.16 }
-        'control' { 0.48 }
-        default   { 0.30 }
+        'passive' { 0.18 }
+        'control' { 0.50 }
+        default   { 0.34 }
       }
-    }
-    if ($eyePupil -and -not $hidePupil) {
-      [System.Windows.Controls.Canvas]::SetLeft($eyePupil, 11.0)
-      [System.Windows.Controls.Canvas]::SetTop($eyePupil, 11.0)
-    }
-    if ($eyeIris -and -not $hidePupil) {
-      [System.Windows.Controls.Canvas]::SetLeft($eyeIris, 9.0)
-      [System.Windows.Controls.Canvas]::SetTop($eyeIris, 9.0)
     }
     $ledDot.Fill = $glowBrush
     $ledDot.Opacity = if ($visualState -eq 'offline') { 0.7 } else { 1.0 }

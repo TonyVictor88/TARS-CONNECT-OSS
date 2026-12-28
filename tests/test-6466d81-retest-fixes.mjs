@@ -110,12 +110,13 @@ test('28-11 & HUD-02: fast-direct supports non-streaming JSON + fallback & built
   assert.match(see, /const isRepeatedSideEffect = Boolean\(stepSig && stepSig === lastSideEffectSig && !explicitDone\);/);
 });
 
-test('hud redesign: rotated diamond-eye, deep black caption, adjustable font, agent lifetime & long-horizon cloud guard', () => {
+test('hud redesign: minimal geometric diamond, hover controls, deep black caption, adjustable font, agent lifetime & long-horizon cloud guard', () => {
   const ov = read('scripts/live-hud-overlay.ps1');
   assert.match(ov, /<RotateTransform Angle="45"\/>/);
-  assert.match(ov, /x:Name="EyeOutline"/);
-  assert.match(ov, /x:Name="EyePupil"/);
+  assert.match(ov, /x:Name="GeoCore"/);
+  assert.doesNotMatch(ov, /x:Name="EyeOutline"/);
   assert.match(ov, /x:Name="ControlCrosshair"/);
+  assert.match(ov, /\$isHovering = \$orbWin\.IsMouseOver/);
   assert.match(ov, /Background="#F704060A"/);
   assert.doesNotMatch(ov, /\$idleSec -lt 25\.0/);
 
