@@ -157,12 +157,12 @@ $state = [hashtable]::Synchronized(@{
   ReticleDirty = $false
 })
 
-# ==================== Window A: Large Minimal Geometric Diamond + Hover-Only Floating Controls ====================
+# ==================== Window A: Compact 92x92 Minimal Geometric Diamond ====================
 $orbXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="TARS ORB"
-        Width="310"
+        Width="92"
         Height="92"
         WindowStyle="None"
         WindowStartupLocation="Manual"
@@ -172,8 +172,7 @@ $orbXaml = @"
         ShowInTaskbar="False"
         ResizeMode="NoResize">
   <Grid x:Name="OrbDragBar" Background="Transparent" Cursor="SizeAll">
-    <!-- Left large 45°-rotated geometric Diamond Emblem (always visible, zero docked side card) -->
-    <Grid x:Name="DiamondHitZone" Width="76" Height="76" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" Background="Transparent">
+    <Grid x:Name="DiamondHitZone" Width="76" Height="76" HorizontalAlignment="Center" VerticalAlignment="Center" Background="Transparent">
       <Border x:Name="DiamondFrame"
               Width="52" Height="52"
               CornerRadius="5"
@@ -217,34 +216,46 @@ $orbXaml = @"
       </Canvas>
       <Rectangle x:Name="LedDot" Width="4" Height="4" Fill="#3fb950" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,4" IsHitTestVisible="False" Visibility="Collapsed"/>
     </Grid>
-    <!-- Hover-only floating pill (hidden by default; appears beside the diamond on mouse hover) -->
-    <Border x:Name="OrbCard"
-            HorizontalAlignment="Left"
-            VerticalAlignment="Center"
-            Margin="90,0,0,0"
-            Height="32"
-            CornerRadius="4"
-            BorderBrush="#6658c4dc"
-            BorderThickness="1"
-            Background="#EE04060A"
-            Padding="7,3,7,3"
-            Visibility="Collapsed"
-            Opacity="0">
-      <Border.Effect>
-        <DropShadowEffect x:Name="OrbGlow" BlurRadius="10" ShadowDepth="0" Color="#000000" Opacity="0.55"/>
-      </Border.Effect>
-      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <Border x:Name="ModePill" Padding="5,1,5,1" CornerRadius="2" BorderBrush="#5558c4dc" BorderThickness="1" Background="#1A58c4dc" Margin="0,0,5,0">
-          <TextBlock x:Name="ModeText" Text="只读" FontFamily="Microsoft YaHei UI" FontSize="10" FontWeight="SemiBold" Foreground="#c8eef8"/>
-        </Border>
-        <TextBlock x:Name="OrbStatus" Text="" MaxWidth="66" FontFamily="Microsoft YaHei UI" FontSize="9.5" Foreground="#e3b341" Margin="0,0,5,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-        <Button x:Name="BtnStop" Content="停" ToolTip="打断 (Alt+Shift+X / Esc×2)" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,3,0" Background="#28f85149" Foreground="#ff9a95" BorderBrush="#77f85149" BorderThickness="1" Cursor="Hand"/>
-        <Button x:Name="BtnInput" Content="说" ToolTip="输入对话 (Alt+Shift+Space)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#1A58c4dc" Foreground="#c8f2fc" BorderBrush="#5558c4dc" BorderThickness="1" Cursor="Hand"/>
-        <Button x:Name="BtnLock" Content="锁" ToolTip="切换穿透锁 (Alt+Shift+L)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#18ffffff" Foreground="#d4e8f4" BorderBrush="#40ffffff" BorderThickness="1" Cursor="Hand"/>
-        <Button x:Name="BtnClose" Content="×" ToolTip="关闭浮窗" FontFamily="Consolas" FontSize="11.5" Padding="4,0,4,1" Background="Transparent" Foreground="#a8c2d2" BorderBrush="Transparent" BorderThickness="0" Cursor="Hand"/>
-      </StackPanel>
-    </Border>
   </Grid>
+</Window>
+"@
+
+# ==================== Window A2: Dynamic Edge-Aware Hover Control Pill ====================
+$menuXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="TARS ORB MENU"
+        SizeToContent="WidthAndHeight"
+        WindowStyle="None"
+        WindowStartupLocation="Manual"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        Visibility="Collapsed">
+  <Border x:Name="OrbCard"
+          Height="32"
+          CornerRadius="4"
+          BorderBrush="#6658c4dc"
+          BorderThickness="1"
+          Background="#EE04060A"
+          Padding="7,3,7,3"
+          Margin="4">
+    <Border.Effect>
+      <DropShadowEffect x:Name="OrbGlow" BlurRadius="10" ShadowDepth="0" Color="#000000" Opacity="0.55"/>
+    </Border.Effect>
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+      <Border x:Name="ModePill" Padding="5,1,5,1" CornerRadius="2" BorderBrush="#5558c4dc" BorderThickness="1" Background="#1A58c4dc" Margin="0,0,5,0">
+        <TextBlock x:Name="ModeText" Text="只读" FontFamily="Microsoft YaHei UI" FontSize="10" FontWeight="SemiBold" Foreground="#c8eef8"/>
+      </Border>
+      <TextBlock x:Name="OrbStatus" Text="" MaxWidth="80" FontFamily="Microsoft YaHei UI" FontSize="9.5" Foreground="#e3b341" Margin="0,0,5,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+      <Button x:Name="BtnStop" Content="停" ToolTip="打断 (Alt+Shift+X / Esc×2)" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,3,0" Background="#28f85149" Foreground="#ff9a95" BorderBrush="#77f85149" BorderThickness="1" Cursor="Hand"/>
+      <Button x:Name="BtnInput" Content="说" ToolTip="输入对话 (Alt+Shift+Space)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#1A58c4dc" Foreground="#c8f2fc" BorderBrush="#5558c4dc" BorderThickness="1" Cursor="Hand"/>
+      <Button x:Name="BtnLock" Content="锁" ToolTip="切换穿透锁 (Alt+Shift+L)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#18ffffff" Foreground="#d4e8f4" BorderBrush="#40ffffff" BorderThickness="1" Cursor="Hand"/>
+      <Button x:Name="BtnClose" Content="×" ToolTip="关闭浮窗" FontFamily="Consolas" FontSize="11.5" Padding="4,0,4,1" Background="Transparent" Foreground="#a8c2d2" BorderBrush="Transparent" BorderThickness="0" Cursor="Hand"/>
+    </StackPanel>
+  </Border>
 </Window>
 "@
 
@@ -363,8 +374,9 @@ $reticleXaml = @"
 "@
 
 $orbWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$orbXaml)))
-$orbCard = $orbWin.FindName('OrbCard')
-$orbGlow = $orbWin.FindName('OrbGlow')
+$menuWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$menuXaml)))
+$orbCard = $menuWin.FindName('OrbCard')
+$orbGlow = $menuWin.FindName('OrbGlow')
 $orbDragBar = $orbWin.FindName('OrbDragBar')
 $diamondHitZone = $orbWin.FindName('DiamondHitZone')
 $diamondFrame = $orbWin.FindName('DiamondFrame')
@@ -395,14 +407,54 @@ $script:lastGlowHex = ''
 $script:cachedGlowBrush = $null
 $script:cachedGlowColor = $null
 $script:hoverUntilUtc = [DateTime]::MinValue
+$script:menuHwndRef = [IntPtr]::Zero
 $orbWin.Add_MouseEnter({ $script:hoverUntilUtc = [DateTime]::UtcNow.AddMilliseconds(450) })
 $orbWin.Add_MouseMove({ $script:hoverUntilUtc = [DateTime]::UtcNow.AddMilliseconds(450) })
-$modeText = $orbWin.FindName('ModeText')
-$orbStatus = $orbWin.FindName('OrbStatus')
-$btnStop = $orbWin.FindName('BtnStop')
-$btnInput = $orbWin.FindName('BtnInput')
-$btnLock = $orbWin.FindName('BtnLock')
-$btnClose = $orbWin.FindName('BtnClose')
+$menuWin.Add_MouseEnter({ $script:hoverUntilUtc = [DateTime]::UtcNow.AddMilliseconds(450) })
+$menuWin.Add_MouseMove({ $script:hoverUntilUtc = [DateTime]::UtcNow.AddMilliseconds(450) })
+$modeText = $menuWin.FindName('ModeText')
+$orbStatus = $menuWin.FindName('OrbStatus')
+$btnStop = $menuWin.FindName('BtnStop')
+$btnInput = $menuWin.FindName('BtnInput')
+$btnLock = $menuWin.FindName('BtnLock')
+$btnClose = $menuWin.FindName('BtnClose')
+
+function Position-MenuPopover {
+  try {
+    $menuWin.UpdateLayout()
+    $mw = if ($menuWin.ActualWidth -gt 40) { $menuWin.ActualWidth } else { 220.0 }
+    $mh = if ($menuWin.ActualHeight -gt 20) { $menuWin.ActualHeight } else { 40.0 }
+    $emX = $orbWin.Left + ($orbWin.Width / 2.0)
+    $emY = $orbWin.Top + ($orbWin.Height / 2.0)
+    $ptWin = New-Object System.Drawing.Point([int][Math]::Round($emX), [int][Math]::Round($emY))
+    $scr = [System.Windows.Forms.Screen]::FromPoint($ptWin)
+    if ($scr) {
+      $waL = [double]$scr.WorkingArea.Left; $waT = [double]$scr.WorkingArea.Top
+      $waR = [double]$scr.WorkingArea.Right; $waB = [double]$scr.WorkingArea.Bottom
+    } else {
+      $waL = [System.Windows.SystemParameters]::VirtualScreenLeft
+      $waT = [System.Windows.SystemParameters]::VirtualScreenTop
+      $waR = $waL + [System.Windows.SystemParameters]::VirtualScreenWidth
+      $waB = $waT + [System.Windows.SystemParameters]::VirtualScreenHeight
+    }
+    $gap = 6.0
+    if (($orbWin.Left + $orbWin.Width + $gap + $mw) -le ($waR - 4.0)) {
+      $ml = $orbWin.Left + $orbWin.Width + $gap
+      $mt = $emY - ($mh / 2.0)
+    } elseif (($orbWin.Left - $gap - $mw) -ge ($waL + 4.0)) {
+      $ml = $orbWin.Left - $gap - $mw
+      $mt = $emY - ($mh / 2.0)
+    } elseif (($orbWin.Top + $orbWin.Height + $gap + $mh) -le ($waB - 4.0)) {
+      $ml = $emX - ($mw / 2.0)
+      $mt = $orbWin.Top + $orbWin.Height + $gap
+    } else {
+      $ml = $emX - ($mw / 2.0)
+      $mt = $orbWin.Top - $gap - $mh
+    }
+    $menuWin.Left = [Math]::Max($waL + 4.0, [Math]::Min($waR - $mw - 4.0, $ml))
+    $menuWin.Top = [Math]::Max($waT + 4.0, [Math]::Min($waB - $mh - 4.0, $mt))
+  } catch { }
+}
 
 $captionWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$captionXaml)))
 $capBorder = $captionWin.FindName('CapBorder')
@@ -1015,6 +1067,12 @@ $captionWin.Add_SourceInitialized({
   [TarsHudWin32]::PinTopMost($script:capHwndRef)
 })
 
+$menuWin.Add_SourceInitialized({
+  $script:menuHwndRef = (New-Object System.Windows.Interop.WindowInteropHelper($menuWin)).Handle
+  [TarsHudWin32]::ExcludeFromCapture($script:menuHwndRef)
+  [TarsHudWin32]::PinTopMost($script:menuHwndRef)
+})
+
 $inputWin.Add_SourceInitialized({
   $ih = (New-Object System.Windows.Interop.WindowInteropHelper($inputWin)).Handle
   [TarsHudWin32]::ExcludeFromCapture($ih)
@@ -1188,17 +1246,20 @@ $uiTimer.Add_Tick({
     }
   }
 
-  # Hover-only floating pill visibility (no docked side box when idle!)
-  $isHovering = $orbWin.IsMouseOver -or ($nowUtc -lt $script:hoverUntilUtc) -or [bool]$state.InputOpen
+  # Hover-only floating pill (auto-flips left/right/below/above so it NEVER clips off-screen!)
+  $isHovering = ($orbWin.Visibility -eq [System.Windows.Visibility]::Visible) -and ($orbWin.IsMouseOver -or $menuWin.IsMouseOver -or ($nowUtc -lt $script:hoverUntilUtc) -or [bool]$state.InputOpen)
   if ($isHovering) {
-    if ($orbCard.Visibility -ne [System.Windows.Visibility]::Visible) {
-      $orbCard.Visibility = [System.Windows.Visibility]::Visible
+    Position-MenuPopover
+    if ($menuWin.Visibility -ne [System.Windows.Visibility]::Visible) {
+      $menuWin.Visibility = [System.Windows.Visibility]::Visible
+      Position-MenuPopover
+      if ($script:menuHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:menuHwndRef) }
     }
-    $orbCard.Opacity = 1.0
+    $menuWin.Opacity = 1.0
   } else {
-    $orbCard.Opacity = 0.0
-    if ($orbCard.Visibility -ne [System.Windows.Visibility]::Collapsed) {
-      $orbCard.Visibility = [System.Windows.Visibility]::Collapsed
+    $menuWin.Opacity = 0.0
+    if ($menuWin.Visibility -ne [System.Windows.Visibility]::Collapsed) {
+      $menuWin.Visibility = [System.Windows.Visibility]::Collapsed
     }
   }
 
@@ -1376,6 +1437,7 @@ $uiTimer.Add_Tick({
   if (($nowUtc - $script:lastTopMostPinUtc).TotalMilliseconds -ge 400) {
     $script:lastTopMostPinUtc = $nowUtc
     if ($script:orbHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:orbHwndRef) }
+    if ($menuWin.Visibility -eq [System.Windows.Visibility]::Visible -and $script:menuHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:menuHwndRef) }
     if ($showCap -and $script:capHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:capHwndRef) }
     if ($retWin.Visibility -eq [System.Windows.Visibility]::Visible -and $script:retHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:retHwndRef) }
   }
@@ -1604,6 +1666,7 @@ $orbWin.Add_Closed({
       try { [void][TarsHudWin32]::UnregisterHotKey($script:orbHwndRef, $hk) } catch { }
     }
   }
+  try { $menuWin.Close() } catch { }
   try { $captionWin.Close() } catch { }
   try { $inputWin.Close() } catch { }
   try { $retWin.Close() } catch { }
@@ -1617,6 +1680,8 @@ $orbWin.Add_Closed({
 
 $retWin.Show()
 $retWin.Visibility = [System.Windows.Visibility]::Collapsed
+$menuWin.Show()
+$menuWin.Visibility = [System.Windows.Visibility]::Collapsed
 $inputWin.Show()
 $inputWin.Visibility = [System.Windows.Visibility]::Collapsed
 $captionWin.Show()
