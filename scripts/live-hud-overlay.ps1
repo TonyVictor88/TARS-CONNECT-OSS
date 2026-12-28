@@ -199,7 +199,10 @@ $orbXaml = @"
       <!-- Single simple geometric core shape (NO literal eye) -->
       <Canvas x:Name="GeoCanvas" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
         <Canvas.RenderTransform>
-          <RotateTransform x:Name="GeoRotate" Angle="0"/>
+          <TransformGroup>
+            <RotateTransform x:Name="GeoRotate" Angle="0"/>
+            <TranslateTransform x:Name="GeoTranslate" X="0" Y="0"/>
+          </TransformGroup>
         </Canvas.RenderTransform>
         <Path x:Name="GeoCore"
               Data="M 14,6 L 22,14 L 14,22 L 6,14 Z"
@@ -369,7 +372,10 @@ $diamondInner = $orbWin.FindName('DiamondInner')
 $diamondGlow = $orbWin.FindName('DiamondGlow')
 $geoCore = $orbWin.FindName('GeoCore')
 $geoRotate = $orbWin.FindName('GeoRotate')
+$geoTranslate = $orbWin.FindName('GeoTranslate')
 $geoScale = $orbWin.FindName('GeoScale')
+$script:geoLookX = 0.0
+$script:geoLookY = 0.0
 $ledDot = $orbWin.FindName('LedDot')
 
 # Pure single-shape geometric cores (default: clean diamond + diamond; zero decorative lines)
@@ -491,14 +497,32 @@ $cursorBadge.Child = $cursorLabel
 
 # Initial placement: restore saved Orb position (clamped to current VirtualScreen) or default bottom-right
 $work = [System.Windows.SystemParameters]::WorkArea
-$defaultOrbLeft = $work.Right - $orbWin.Width - 28
-$defaultOrbTop = $work.Bottom - $orbWin.Height - 22
+# Center the diamond emblem (center offset x=46 inside 310px window) at the top-center of the active screen
+$defaultOrbLeft = $work.Left + ($work.Width / 2.0) - 46.0
+$defaultOrbTop = $work.Top + 14.0
 $posRepoRoot = Split-Path -Parent $PSScriptRoot
 $posFile = Join-Path $posRepoRoot 'user-data\live-hud-pos.json'
 $script:posResetSeq = 0L
 $script:lastPosCheckUtc = [DateTime]::MinValue
 $script:aiCaptionAnchor = ''
 $script:dodgeSlot = 0
+$script:userDraggedOrb = $false
+$script:lastFollowScreen = ''
+
+function Center-OrbOnPoint([double]$screenX, [double]$screenY) {
+  try {
+    $ptWin = New-Object System.Drawing.Point([int][Math]::Round($screenX), [int][Math]::Round($screenY))
+    $scr = [System.Windows.Forms.Screen]::FromPoint($ptWin)
+    if ($null -eq $scr) { return }
+    if ($script:lastFollowScreen -eq $scr.DeviceName) { return }
+    $script:lastFollowScreen = $scr.DeviceName
+    $wa = $scr.WorkingArea
+    $clamped = Clamp-OrbPosition ($wa.Left + ($wa.Width / 2.0) - 46.0) ($wa.Top + 14.0)
+    $orbWin.Left = $clamped.left
+    $orbWin.Top = $clamped.top
+    if ($state.InputOpen) { Position-InputPopover }
+  } catch { }
+}
 
 function Clamp-OrbPosition([double]$x, [double]$y) {
   $vsL = [System.Windows.SystemParameters]::VirtualScreenLeft
@@ -539,6 +563,7 @@ if (Test-Path $posFile) {
       $clamped = Clamp-OrbPosition ([double]$savedPos.left) ([double]$savedPos.top)
       $orbWin.Left = $clamped.left
       $orbWin.Top = $clamped.top
+      $script:userDraggedOrb = $true
     }
   } catch { }
 }
@@ -694,8 +719,12 @@ function Submit-Utterance {
 # Wire Orb drag & button events (Orb NEVER resizes, always draggable!)
 $orbDragBar.Add_MouseLeftButtonDown({
   if (-not $state.ClickThrough) {
+    $prevL = $orbWin.Left; $prevT = $orbWin.Top
     try { $orbWin.DragMove() } catch { }
-    Save-OrbPosition
+    if ([Math]::Abs($orbWin.Left - $prevL) -gt 2.0 -or [Math]::Abs($orbWin.Top - $prevT) -gt 2.0) {
+      $script:userDraggedOrb = $true
+      Save-OrbPosition
+    }
     if ($state.InputOpen) { Position-InputPopover }
   }
 })
@@ -1018,6 +1047,8 @@ $uiTimer.Add_Tick({
           $script:posResetSeq = [long]$pf.seq
           $orbWin.Left = $defaultOrbLeft
           $orbWin.Top = $defaultOrbTop
+          $script:userDraggedOrb = $false
+          $script:lastFollowScreen = ''
           $script:aiCaptionAnchor = ''
           if ($state.InputOpen) { Position-InputPopover }
           Remove-Item -Path $posFile -Force -ErrorAction SilentlyContinue
@@ -1200,6 +1231,26 @@ $uiTimer.Add_Tick({
       default     { 0.0 }
     }
     $geoRotate.Angle = $deg
+  }
+  # Subtle directional gaze: inner geometric core glides toward AI virtual cursor (clamped to +-4.5px)
+  if ($geoTranslate) {
+    $wantGX = 0.0; $wantGY = 0.0
+    if ($vcActive) {
+      $emX = $orbWin.Left + 46.0
+      $emY = $orbWin.Top + ($orbWin.Height / 2.0)
+      $dx = ($retWin.Left + $vcCurX) - $emX
+      $dy = ($retWin.Top + $vcCurY) - $emY
+      $dist = [Math]::Sqrt($dx * $dx + $dy * $dy)
+      if ($dist -gt 4.0) {
+        $mag = [Math]::Min(4.5, $dist / 90.0)
+        $wantGX = ($dx / $dist) * $mag
+        $wantGY = ($dy / $dist) * $mag
+      }
+    }
+    $script:geoLookX = $script:geoLookX + ($wantGX - $script:geoLookX) * 0.25
+    $script:geoLookY = $script:geoLookY + ($wantGY - $script:geoLookY) * 0.25
+    $geoTranslate.X = [Math]::Round($script:geoLookX, 2)
+    $geoTranslate.Y = [Math]::Round($script:geoLookY, 2)
   }
 
   if ($agentBusy -or $isSpeakingNow) {
@@ -1393,6 +1444,9 @@ $uiTimer.Add_Tick({
       if ($state.VirtualCursorEnabled -and $vcLastSeq -ne [int]$state.CursorSeq) {
         $script:vcLastSeq = [int]$state.CursorSeq
         $script:vcTargetX = $rx; $script:vcTargetY = $ry
+        if (-not $script:userDraggedOrb) {
+          Center-OrbOnPoint ($retWin.Left + $rx) ($retWin.Top + $ry)
+        }
         $script:vcIsControl = -not $isDrawOnly
         $script:vcActiveUntil = $nowUtc.AddSeconds(2.6)
         $script:vcOpacity = 1.0
