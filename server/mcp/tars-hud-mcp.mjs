@@ -204,7 +204,6 @@ async function handleToolCall(name, args) {
       `mode=${res.mode} gateAllowed=${res.desktopGateAllowed} scope=${res.scope} ` +
       `window="${res.window?.title || ''}" size=${res.width}x${res.height}` +
       (extra.length ? ` ${extra.join(' ')}` : '') +
-      (res.appPlaybook ? `\n${res.appPlaybook}` : '') +
       (res.behaviorHint ? `\n${res.behaviorHint}` : '') +
       (res.pendingSupplements?.length ? `\nUser live supplements: ${res.pendingSupplements.join(' ; ')}` : '') +
       marksSummary;

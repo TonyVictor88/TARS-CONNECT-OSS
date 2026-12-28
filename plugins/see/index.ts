@@ -55,7 +55,6 @@ import {
   updateTaskMemoryFromUser,
 } from '../../server/core/hud-brain-router.ts';
 import { matchLocalShortcut } from '../../server/core/hud-local-shortcuts.ts';
-import { resolveAppPlaybook } from '../../server/core/hud-app-playbooks.ts';
 import {
   buildDesktopToolDeclaration,
   createGeminiLiveSession,
@@ -2788,7 +2787,6 @@ export default {
           if (obs.imageBase64) recordFrame(obs.imageBase64, windowHint);
           const winShort = String(obs.window?.title || '').slice(0, 32);
           const actTel = getDesktopActTelemetry();
-          const playbook = resolveAppPlaybook(String(obs.window?.title || ''));
           const behaviorHint = formatElapsedBehaviorHint(actTel.elapsedSinceLastActionMs, actTel.heldKeys, actTel.lastActionSummary);
           hudBus.pushTrace({
             step: 1,
@@ -2813,7 +2811,6 @@ export default {
             prefetched: Boolean(prefetchedObs),
             elapsedSinceLastActionMs: actTel.elapsedSinceLastActionMs,
             heldKeys: actTel.heldKeys,
-            appPlaybook: playbook ? playbook.hint : '',
             behaviorHint,
             pendingSupplements: supp,
           });
@@ -3306,12 +3303,10 @@ export default {
               ? '键鼠操控模式（已授权调用 hud_act 执行 click/click_text/dclick/rclick/move/arc/drag/key/key_down/key_up/release_all/focus_window/hotkey/type/scroll/wait）'
               : '伴随只读模式（仅看屏与语音交流，勿调用 hud_act）';
             const dshTel = getDesktopActTelemetry();
-            const dshPlaybook = resolveAppPlaybook(String(lastToolObs?.window?.title || ''));
             const dshBehaviorHint = formatElapsedBehaviorHint(dshTel.elapsedSinceLastActionMs, dshTel.heldKeys, dshTel.lastActionSummary);
             const tierLabel = latencyDecision.tier === 'deep_plan' ? '深度规划' : '快反应·低延迟';
             const dshPrompt =
               `[桌面自主陪伴 · ${modeDesc} · ${tierLabel}]\n` +
-              (dshPlaybook ? `${dshPlaybook.hint}\n` : '') +
               (dshBehaviorHint ? `${dshBehaviorHint}\n` : '') +
               `用户通过桌面悬浮窗语音对你说：「${text}」\n` +
               `请直接使用你的原生 MCP 工具完成任务：\n` +

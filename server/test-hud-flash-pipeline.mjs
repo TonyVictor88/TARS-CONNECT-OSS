@@ -2,7 +2,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { matchLocalShortcut } from './core/hud-local-shortcuts.ts';
-import { resolveAppPlaybook } from './core/hud-app-playbooks.ts';
 import {
   classifyHudLatencyTier,
   formatElapsedBehaviorHint,
@@ -81,15 +80,6 @@ test('isReadOnlyQuestion separates lock-free Q* questions from A* actions', () =
   assert.equal(isReadOnlyQuestion('帮我点一下确定'), false);
   assert.equal(isReadOnlyQuestion('帮我看看并关掉弹窗'), false);
   assert.equal(isReadOnlyQuestion('往下滚一点'), false);
-});
-
-test('resolveAppPlaybook matches known games/apps and returns null otherwise', () => {
-  assert.equal(resolveAppPlaybook('Monument Valley')?.appId, 'monument-valley');
-  assert.equal(resolveAppPlaybook('Google Chrome')?.appId, 'browser');
-  assert.equal(resolveAppPlaybook('app.ts - Visual Studio Code')?.appId, 'ide');
-  assert.equal(resolveAppPlaybook('Bilibili - 播放器')?.appId, 'video');
-  assert.equal(resolveAppPlaybook('文件资源管理器')?.appId, 'explorer');
-  assert.equal(resolveAppPlaybook('Some Unknown Canvas App'), null);
 });
 
 test('formatElapsedBehaviorHint emits animation wait guidance and held keys', () => {
