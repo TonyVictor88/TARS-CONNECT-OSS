@@ -166,8 +166,8 @@ export function classifyUserInterruptIntent(text: string): UserInterruptIntent {
   const s = String(text || '').trim();
   if (!s) return 'supplement';
   if (
-    /^(停|停下|停止|住手|别动|别点了|别点|别说了|闭嘴|打断|取消|算了|先停|等等|stop|cancel|halt)[。！!.,，\s]*$/i.test(s) ||
-    /(住手|别动|别点了|停下来|先停一下|打断一下|立刻停|马上停|停止操作)/i.test(s)
+    /^(停|停下|停止|住手|别动|别点了|别点|别说了|闭嘴|打断|取消|算了|先停|等等|暂停|stop|cancel|halt)[。！!.,，\s]*$/i.test(s) ||
+    /(住手|别动|别点了|别点|别操作|不要动|不要点|不要操作|先别动|先别点|先别急|别急着|停掉|全部停|全停|停下来|先停一下|先停吧|停吧|快停|先暂停|暂停一下|暂停|打断一下|立刻停|马上停|停止操作)/i.test(s)
   ) {
     return 'stop';
   }

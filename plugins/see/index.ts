@@ -2704,6 +2704,8 @@ export default {
         handler: async ({ body }) => {
           const reason = typeof body?.reason === 'string' ? body.reason : 'hud_barge_in';
           const result = hudBus.interrupt(reason);
+          lastInterruptTs = Date.now();
+          cancelDshHudSession();
           cleanupHudActiveExecution();
           let estopTriggered = false;
           if (lumine.getStatus().effectiveActive) {
@@ -2815,6 +2817,15 @@ export default {
       Object.assign(hudTaskMemory, createHudTaskMemory());
       lastToolObs = null;
       hudObserveCountSinceCompact = 0;
+    };
+    let lastInterruptTs = 0;
+    const cancelDshHudSession = (): void => {
+      void fetch('http://127.0.0.1:3220/api/vivian/hud-cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+        signal: AbortSignal.timeout(4000),
+      }).catch(() => {});
     };
     const cleanupHudActiveExecution = (): void => {
       stopFramePipeline();
@@ -2959,10 +2970,20 @@ export default {
           if (rawActs.length === 0) {
             return ctx.json(res, 400, { ok: false, error: 'actions_empty' });
           }
+          if (Date.now() - lastInterruptTs < 3000) {
+            return ctx.json(res, 409, { ok: false, error: 'interrupted_by_user', hint: '用户刚刚喊停，请立刻停止鼠标操作并汇报当前状态。' });
+          }
           const genAtStart = hudBus.getSnapshot().generation;
           const capRect: ScreenRect | null = lastToolObs?.rect || null;
           const capVs: ScreenRect | null = lastToolObs?.vs || null;
           const focusHwnd = lastToolObs?.window?.hwnd || null;
+          const needsCoords = rawActs.some((a) => {
+            const k = String((a as Record<string, unknown>)?.kind || '').trim().toLowerCase();
+            return k === 'click' || k === 'dclick' || k === 'rclick' || k === 'move' || k === 'drag' || k === 'arc' || k === 'mark';
+          });
+          if (needsCoords && (!capRect || !capVs || capVs.width <= 0 || capVs.height <= 0)) {
+            return ctx.json(res, 409, { ok: false, error: 'observe_required_before_act', hint: '请先调用 tool-observe 看屏后再执行鼠标操作，避免多屏坐标失准。' });
+          }
           const results: Array<Record<string, unknown>> = [];
           let aborted = false;
 
@@ -3264,6 +3285,9 @@ export default {
           const intent = classifyUserInterruptIntent(text);
           if (intent === 'stop') {
             hudBus.interrupt('partial_stop_intent');
+            lastInterruptTs = Date.now();
+            cancelDshHudSession();
+            cleanupHudActiveExecution();
             cleanupHudActiveExecution();
             return ctx.json(res, 200, { ok: true, interrupted: true, intentKind: 'stop' });
           }
@@ -3321,6 +3345,8 @@ export default {
           updateTaskMemoryFromUser(hudTaskMemory, text, intentKind);
           if (intentKind === 'stop') {
             hudBus.interrupt('user_stop_intent');
+            lastInterruptTs = Date.now();
+            cancelDshHudSession();
             cleanupHudActiveExecution();
             const stopSub = hudBus.pushSubtitle({ role: 'assistant', speaker: loadActivePersona().name, text: '好，先停下。' });
             saveHudSession();
