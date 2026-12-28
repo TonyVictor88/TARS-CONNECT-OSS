@@ -1874,16 +1874,16 @@ export default {
       const repoRoot = process.cwd();
       const parentDir = path.dirname(repoRoot);
       const scriptPath = path.join(repoRoot, 'scripts', 'sensevoice-server.py');
-      // Prefer python.exe over pythonw.exe: Node spawn(..., { windowsHide: true }) already hides
-      // the console window cleanly, whereas pythonw.exe sets sys.stdout/stderr=None and crashes uvicorn.
+      // Prefer pythonw.exe (GUI subsystem: zero Windows Terminal popup even with detached:true!).
+      // sensevoice-server.py guards sys.stdout/stderr=None and sets use_colors=False so uvicorn never crashes.
       const pyCandidates = [
         process.env.TARS_ASR_PYTHON,
-        path.join(repoRoot, '.venv', 'Scripts', 'python.exe'),
-        path.join(parentDir, 'voice-lab', 'tools', 'asr-venv', 'Scripts', 'python.exe'),
         path.join(repoRoot, '.venv', 'Scripts', 'pythonw.exe'),
         path.join(parentDir, 'voice-lab', 'tools', 'asr-venv', 'Scripts', 'pythonw.exe'),
+        path.join(repoRoot, '.venv', 'Scripts', 'python.exe'),
+        path.join(parentDir, 'voice-lab', 'tools', 'asr-venv', 'Scripts', 'python.exe'),
       ].filter((p): p is string => Boolean(p && existsSync(p)));
-      const pythonBin = pyCandidates[0] || 'python';
+      const pythonBin = pyCandidates[0] || 'pythonw';
       const modelCandidates = [
         process.env.TARS_ASR_MODEL_DIR,
         path.join(parentDir, 'voice-lab', 'models', 'sensevoice-int8', 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17'),
@@ -1996,10 +1996,14 @@ export default {
       } catch {
         logFd = null;
       }
+      // On Windows, libuv ignores windowsHide when detached:true for console-subsystem python.exe
+      // (causing Windows Terminal to pop up). Only detach GUI-subsystem pythonw.exe; keep python.exe
+      // attached with windowsHide:true so CREATE_NO_WINDOW takes effect.
+      const isGuiPy = process.platform !== 'win32' || /pythonw\.exe$/i.test(rt.pythonBin);
       const child = spawn(rt.pythonBin, args, {
         env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' },
         stdio: logFd !== null ? ['ignore', logFd, logFd] : 'ignore',
-        detached: true,
+        detached: isGuiPy,
         windowsHide: true,
       });
       if (logFd !== null) {
@@ -2014,7 +2018,7 @@ export default {
         earlyExitCode = code ?? -1;
         if (ownedAsrProc === child) ownedAsrProc = null;
       });
-      child.unref();
+      if (isGuiPy) child.unref();
       ownedAsrProc = child;
 
       const readTailLog = (): string => {
