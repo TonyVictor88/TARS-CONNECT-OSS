@@ -236,10 +236,10 @@ $orbXaml = @"
         <Ellipse x:Name="EyePupil" Width="4" Height="4" Canvas.Left="11" Canvas.Top="11" Fill="#d6f7ff"/>
         <!-- Crosshair ticks shown in active control mode -->
         <Canvas x:Name="ControlCrosshair" Width="26" Height="26" Visibility="Collapsed">
-          <Line X1="13" Y1="2" X2="13" Y2="6" Stroke="#e3b341" StrokeThickness="1.3"/>
-          <Line X1="13" Y1="20" X2="13" Y2="24" Stroke="#e3b341" StrokeThickness="1.3"/>
-          <Line X1="0" Y1="13" X2="3.5" Y2="13" Stroke="#e3b341" StrokeThickness="1.3"/>
-          <Line X1="22.5" Y1="13" X2="26" Y2="13" Stroke="#e3b341" StrokeThickness="1.3"/>
+          <Line x:Name="TickTop" X1="13" Y1="2" X2="13" Y2="6" Stroke="#e3b341" StrokeThickness="1.3"/>
+          <Line x:Name="TickBot" X1="13" Y1="20" X2="13" Y2="24" Stroke="#e3b341" StrokeThickness="1.3"/>
+          <Line x:Name="TickLeft" X1="0" Y1="13" X2="3.5" Y2="13" Stroke="#e3b341" StrokeThickness="1.3"/>
+          <Line x:Name="TickRight" X1="22.5" Y1="13" X2="26" Y2="13" Stroke="#e3b341" StrokeThickness="1.3"/>
         </Canvas>
       </Canvas>
     </Grid>
@@ -374,7 +374,29 @@ $eyeOutline = $orbWin.FindName('EyeOutline')
 $eyeIris = $orbWin.FindName('EyeIris')
 $eyePupil = $orbWin.FindName('EyePupil')
 $controlCrosshair = $orbWin.FindName('ControlCrosshair')
+$tickTop = $orbWin.FindName('TickTop')
+$tickBot = $orbWin.FindName('TickBot')
+$tickLeft = $orbWin.FindName('TickLeft')
+$tickRight = $orbWin.FindName('TickRight')
 $ledDot = $orbWin.FindName('LedDot')
+
+# Pre-parsed eye expression geometries coordinated with the outer rotated diamond state colors
+$eyeGeomMap = @{
+  offline   = [System.Windows.Media.Geometry]::Parse('M 4,13 Q 13,15.5 22,13')
+  passive   = [System.Windows.Media.Geometry]::Parse('M 4,13 Q 13,9.5 22,13 Q 13,16.5 4,13 Z')
+  companion = [System.Windows.Media.Geometry]::Parse('M 3,13 Q 13,5 23,13 Q 13,21 3,13 Z')
+  blink     = [System.Windows.Media.Geometry]::Parse('M 3.5,13.5 Q 13,14.5 22.5,13.5')
+  control   = [System.Windows.Media.Geometry]::Parse('M 3,13 Q 13,6.5 23,13 Q 13,19.5 3,13 Z')
+  observing = [System.Windows.Media.Geometry]::Parse('M 2.5,13 Q 13,3.2 23.5,13 Q 13,22.8 2.5,13 Z')
+  thinking  = [System.Windows.Media.Geometry]::Parse('M 3,13 Q 13,7.5 23,13 Q 13,18.5 3,13 Z')
+  acting    = [System.Windows.Media.Geometry]::Parse('M 3,13 Q 13,6.2 23,13 Q 13,19.8 3,13 Z')
+  retrying  = [System.Windows.Media.Geometry]::Parse('M 3,11.5 Q 13,5.8 23,13.5 Q 13,19.2 3,11.5 Z')
+  speaking  = [System.Windows.Media.Geometry]::Parse('M 3.5,14.5 Q 13,6.5 22.5,14.5')
+}
+$script:lastEyeKey = ''
+$script:lastGlowHex = ''
+$script:cachedGlowBrush = $null
+$script:cachedGlowColor = $null
 $modeText = $orbWin.FindName('ModeText')
 $orbStatus = $orbWin.FindName('OrbStatus')
 $btnStop = $orbWin.FindName('BtnStop')
@@ -1061,60 +1083,162 @@ $uiTimer.Add_Tick({
     $btnLock.Content = if ($ct) { '解' } else { '锁' }
     $btnLock.Foreground = if ($ct) { $brushWarn } else { $brushDim }
   }
-  # State-synced fluorescent breathing glow on the instrument Status Badge border + LED
-  $glowColorHex = if (-not $state.SseConnected) { '#f85149' } else {
+  # Coordinated outer rotated diamond color + inner eye shape, expression & pupil choreography
+  $visualState = if (-not $state.SseConnected) {
+    'offline'
+  } elseif ($agentBusy) {
     switch ([string]$state.AgentStatus) {
-      'observing' { '#58c4dc' }
-      'thinking'  { '#3fb950' }
-      'acting'    { '#e3b341' }
-      'retrying'  { '#f85149' }
-      default {
-        if ($isSpeakingNow) { '#58c4dc' }
-        elseif ($state.Mode -eq 'control') { '#e3b341' }
-        else { '#58c4dc' }
-      }
+      'observing' { 'observing' }
+      'thinking'  { 'thinking' }
+      'acting'    { 'acting' }
+      'retrying'  { 'retrying' }
+      default     { 'thinking' }
     }
+  } elseif ($isSpeakingNow) {
+    'speaking'
+  } elseif ($state.Mode -eq 'control') {
+    'control'
+  } elseif ($state.Mode -eq 'passive') {
+    'passive'
+  } else {
+    'companion'
   }
-  $glowBrush = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($glowColorHex)
-  $glowColor = ([System.Windows.Media.ColorConverter]::ConvertFromString($glowColorHex))
+
+  $glowColorHex = switch ($visualState) {
+    'offline'   { '#f85149' }
+    'passive'   { '#6c8596' }
+    'observing' { '#58c4dc' }
+    'thinking'  { '#3fb950' }
+    'acting'    { '#e3b341' }
+    'retrying'  { '#f85149' }
+    'speaking'  { '#7de2f8' }
+    'control'   { '#e3b341' }
+    default     { '#58c4dc' }
+  }
+  if ($script:lastGlowHex -ne $glowColorHex -or $null -eq $script:cachedGlowBrush) {
+    $script:lastGlowHex = $glowColorHex
+    $script:cachedGlowBrush = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($glowColorHex)
+    $script:cachedGlowColor = [System.Windows.Media.ColorConverter]::ConvertFromString($glowColorHex)
+  }
+  $glowBrush = $script:cachedGlowBrush
+  $glowColor = $script:cachedGlowColor
+
   $orbGlow.Color = $glowColor
   $orbCard.BorderBrush = $glowBrush
   if ($diamondFrame) { $diamondFrame.BorderBrush = $glowBrush }
-  if ($diamondInner) { $diamondInner.BorderBrush = $glowBrush }
+  if ($diamondInner) {
+    $diamondInner.BorderBrush = $glowBrush
+    $diamondInner.Opacity = switch ($visualState) {
+      'offline' { 0.25 }
+      'passive' { 0.35 }
+      default   { 0.65 }
+    }
+  }
   if ($diamondGlow) { $diamondGlow.Color = $glowColor }
   if ($eyeOutline) { $eyeOutline.Stroke = $glowBrush }
-  if ($eyeIris) { $eyeIris.Stroke = $glowBrush }
-  if ($controlCrosshair) {
-    $controlCrosshair.Visibility = if ($state.Mode -eq 'control') { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+  if ($eyeIris) {
+    $eyeIris.Stroke = $glowBrush
+    $eyeIris.Fill = $glowBrush
+    $eyeIris.Opacity = switch ($visualState) {
+      'offline'  { 0.0 }
+      'speaking' { 0.0 }
+      'passive'  { 0.35 }
+      default    { 0.45 }
+    }
   }
+  if ($eyePupil) {
+    $eyePupil.Fill = if ($visualState -eq 'retrying') { $glowBrush } else { $brushText }
+  }
+  if ($controlCrosshair) {
+    $showTicks = ($visualState -in @('control', 'acting', 'retrying')) -or ($state.Mode -eq 'control' -and $visualState -in @('observing', 'thinking'))
+    $controlCrosshair.Visibility = if ($showTicks) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    if ($showTicks) {
+      foreach ($ln in @($tickTop, $tickBot, $tickLeft, $tickRight)) {
+        if ($ln) { $ln.Stroke = $glowBrush }
+      }
+      $controlCrosshair.Opacity = if ($visualState -in @('acting', 'retrying')) { 1.0 } else { 0.72 }
+    }
+  }
+
+  # Gentle natural blink in idle companion/control states (150ms every ~5.5s)
+  $blinkPhase = ($nowUtc.Ticks / 10000.0) % 5500.0
+  $isBlinking = ($visualState -in @('companion', 'control')) -and ($blinkPhase -gt 5340.0)
+  $eyeKey = if ($isBlinking) { 'blink' } else { $visualState }
+  if ($eyeOutline -and $script:lastEyeKey -ne $eyeKey -and $eyeGeomMap.ContainsKey($eyeKey)) {
+    $script:lastEyeKey = $eyeKey
+    $eyeOutline.Data = $eyeGeomMap[$eyeKey]
+  }
+  $hidePupil = $isBlinking -or ($visualState -in @('offline', 'speaking'))
+  if ($eyePupil) { $eyePupil.Visibility = if ($hidePupil) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible } }
+  if ($eyeIris) {
+    $eyeIris.Visibility = if ($hidePupil) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
+  }
+
+  # Pupil gaze & diamond glow animation per state
+  $periodDiv = switch ($visualState) {
+    'acting'   { 950000.0 }
+    'retrying' { 700000.0 }
+    'speaking' { 1700000.0 }
+    default    { 2200000.0 }
+  }
+  $wave = 0.5 + 0.5 * [Math]::Sin($nowUtc.Ticks / $periodDiv)
+
   if ($agentBusy -or $isSpeakingNow) {
-    $periodDiv = if ([string]$state.AgentStatus -in @('acting', 'retrying')) { 1100000.0 } else { 2200000.0 }
-    $wave = 0.5 + 0.5 * [Math]::Sin($nowUtc.Ticks / $periodDiv)
     $orbGlow.BlurRadius = 6.0 + ($wave * 10.0)
     $orbGlow.Opacity = 0.25 + ($wave * 0.65)
     if ($diamondGlow) {
-      $diamondGlow.BlurRadius = 10.0 + ($wave * 12.0)
-      $diamondGlow.Opacity = 0.35 + ($wave * 0.55)
+      $diamondGlow.BlurRadius = 10.0 + ($wave * 13.0)
+      $diamondGlow.Opacity = 0.35 + ($wave * 0.60)
     }
-    if ($eyePupil) {
-      $scanX = [Math]::Sin($nowUtc.Ticks / 1900000.0) * 1.8
-      [System.Windows.Controls.Canvas]::SetLeft($eyePupil, 11.0 + $scanX)
-      [System.Windows.Controls.Canvas]::SetTop($eyePupil, 11.0)
+    if ($eyePupil -and -not $hidePupil) {
+      $pxOff = 0.0; $pyOff = 0.0
+      switch ($visualState) {
+        'observing' { $pxOff = [Math]::Sin($nowUtc.Ticks / 1600000.0) * 2.6; $pyOff = 0.0 }
+        'thinking'  { $pxOff = [Math]::Sin($nowUtc.Ticks / 3200000.0) * 1.4; $pyOff = -1.1 + [Math]::Cos($nowUtc.Ticks / 3200000.0) * 0.5 }
+        'acting'    { $pxOff = 0.0; $pyOff = 0.0 }
+        'retrying'  { $pxOff = [Math]::Sin($nowUtc.Ticks / 900000.0) * 1.5; $pyOff = -0.6 }
+      }
+      [System.Windows.Controls.Canvas]::SetLeft($eyePupil, 11.0 + $pxOff)
+      [System.Windows.Controls.Canvas]::SetTop($eyePupil, 11.0 + $pyOff)
+      if ($eyeIris) {
+        [System.Windows.Controls.Canvas]::SetLeft($eyeIris, 9.0 + ($pxOff * 0.7))
+        [System.Windows.Controls.Canvas]::SetTop($eyeIris, 9.0 + ($pyOff * 0.7))
+      }
     }
     $ledDot.Fill = $glowBrush
     $ledDot.Opacity = 0.45 + ($wave * 0.55)
   } else {
-    $orbGlow.BlurRadius = 5.0
-    $orbGlow.Opacity = if ($state.Mode -eq 'control') { 0.28 } else { 0.16 }
-    if ($diamondGlow) {
-      $diamondGlow.BlurRadius = if ($state.Mode -eq 'control') { 12.0 } else { 9.0 }
-      $diamondGlow.Opacity = if ($state.Mode -eq 'control') { 0.45 } else { 0.28 }
+    $orbGlow.BlurRadius = if ($visualState -eq 'passive') { 4.0 } else { 6.0 }
+    $orbGlow.Opacity = switch ($visualState) {
+      'offline' { 0.14 }
+      'passive' { 0.12 }
+      'control' { 0.28 }
+      default   { 0.18 }
     }
-    if ($eyePupil) {
+    if ($diamondGlow) {
+      $diamondGlow.BlurRadius = switch ($visualState) {
+        'offline' { 6.0 }
+        'passive' { 6.0 }
+        'control' { 12.0 }
+        default   { 9.0 }
+      }
+      $diamondGlow.Opacity = switch ($visualState) {
+        'offline' { 0.18 }
+        'passive' { 0.16 }
+        'control' { 0.48 }
+        default   { 0.30 }
+      }
+    }
+    if ($eyePupil -and -not $hidePupil) {
       [System.Windows.Controls.Canvas]::SetLeft($eyePupil, 11.0)
       [System.Windows.Controls.Canvas]::SetTop($eyePupil, 11.0)
     }
-    $ledDot.Opacity = 1.0
+    if ($eyeIris -and -not $hidePupil) {
+      [System.Windows.Controls.Canvas]::SetLeft($eyeIris, 9.0)
+      [System.Windows.Controls.Canvas]::SetTop($eyeIris, 9.0)
+    }
+    $ledDot.Fill = $glowBrush
+    $ledDot.Opacity = if ($visualState -eq 'offline') { 0.7 } else { 1.0 }
   }
   $btnStop.Visibility = if ($agentBusy -or $isSpeakingNow) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
 
