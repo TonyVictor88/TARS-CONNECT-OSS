@@ -83,7 +83,7 @@ const TOOLS = [
     description:
       'Execute 1 to 6 chained mouse or keyboard desktop actions in the active window (requires Live HUD "control" mode + allowDesktop gate). ' +
       'Coordinates x/y/cx/cy/toX/toY are normalized [0.0, 1.0] relative to the last hud_observe image. ' +
-      'Supports click, dclick (open desktop icons), rclick, mark (by UIA id), arc (circular wheel/crank rotation), drag, key (a-z/0-9/f1-f12/space/enter/esc/arrows/shift), hotkey (ctrl+l/c/v/z/s...), type (Unicode text), scroll, wait.',
+      'Supports click, click_text (WinRT OCR word-span centering), dclick (open desktop icons), rclick, move, mark (by UIA id), arc (circular wheel/crank rotation), drag, key, hold_key, key_down, key_up, release_all, focus_window, hotkey (ctrl+l/c/v/z/s...), type (Unicode text), scroll, wait.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -96,7 +96,7 @@ const TOOLS = [
             properties: {
               kind: {
                 type: 'string',
-                enum: ['click', 'dclick', 'rclick', 'move', 'mark', 'arc', 'drag', 'key', 'hold_key', 'hotkey', 'type', 'scroll', 'wait'],
+                enum: ['click', 'click_text', 'dclick', 'rclick', 'move', 'mark', 'arc', 'drag', 'key', 'hold_key', 'key_down', 'key_up', 'release_all', 'focus_window', 'hotkey', 'type', 'scroll', 'wait'],
               },
               x: { type: 'number', description: 'Normalized X [0..1] for click/dclick/rclick/drag start' },
               y: { type: 'number', description: 'Normalized Y [0..1] for click/dclick/rclick/drag start' },
@@ -108,9 +108,10 @@ const TOOLS = [
               radius: { type: 'number', description: 'Arc radius fraction of window height (e.g. 0.06)' },
               startDeg: { type: 'number', description: 'Start angle in degrees (0=right, 90=down, 180=left, -90=up)' },
               sweepDeg: { type: 'number', description: 'Sweep degrees (+90=clockwise, -90=counter-clockwise)' },
-              key: { type: 'string', description: 'Single key name for kind="key"' },
+              key: { type: 'string', description: 'Single key name for kind="key"/"hold_key"/"key_down"/"key_up"' },
               combo: { type: 'string', description: 'Safe hotkey combo for kind="hotkey" (e.g. ctrl+l)' },
-              text: { type: 'string', description: 'Text to type for kind="type"' },
+              text: { type: 'string', description: 'Text to type for kind="type" or visible label to click for kind="click_text"' },
+              windowHint: { type: 'string', description: 'Window title substring for kind="focus_window"' },
               submit: { type: 'boolean', description: 'Press Enter after typing' },
               delta: { type: 'number', description: 'Scroll wheel delta (negative=down, positive=up)' },
               ms: { type: 'integer', description: 'Duration in milliseconds (50..2500) for kind="wait" or kind="hold_key"' },
@@ -195,9 +196,16 @@ async function handleToolCall(name, args) {
     const marksSummary = Array.isArray(res.marks) && res.marks.length > 0
       ? `\nClickable UIA marks:\n${res.marks.slice(0, 38).map((m) => `#${m.id} ${m.type}:${m.name}`).join('\n')}`
       : '\nNo UIA buttons detected (canvas/game/custom UI). Use normalized [0.0..1.0] coordinates from the 0.1-0.9 edge ruler.';
+    const extra = [];
+    if (res.elapsedSinceLastActionMs != null) extra.push(`elapsedMs=${res.elapsedSinceLastActionMs}`);
+    if (Array.isArray(res.heldKeys) && res.heldKeys.length > 0) extra.push(`heldKeys=${res.heldKeys.join(',')}`);
+    if (res.prefetched) extra.push('prefetched=true');
     const meta =
       `mode=${res.mode} gateAllowed=${res.desktopGateAllowed} scope=${res.scope} ` +
       `window="${res.window?.title || ''}" size=${res.width}x${res.height}` +
+      (extra.length ? ` ${extra.join(' ')}` : '') +
+      (res.appPlaybook ? `\n${res.appPlaybook}` : '') +
+      (res.behaviorHint ? `\n${res.behaviorHint}` : '') +
       (res.pendingSupplements?.length ? `\nUser live supplements: ${res.pendingSupplements.join(' ; ')}` : '') +
       marksSummary;
     const content = [{ type: 'text', text: meta }];

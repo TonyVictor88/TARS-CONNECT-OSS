@@ -6,6 +6,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { LocalShortcutAction } from '../../core/hud-local-shortcuts.ts';
 
 const PS_EXE =
   process.env.TARS_PWSH || 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
@@ -454,6 +455,7 @@ const ALLOWED_KEYS = new Set([
   'left', 'up', 'right', 'down',
   'pageup', 'pagedown', 'home', 'end',
   'shift', 'ctrl', 'alt',
+  'volume_up', 'volume_down', 'volume_mute',
   '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
   'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
   'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
@@ -488,7 +490,7 @@ export async function performDesktopKey(
 
 const ALLOWED_HOTKEYS = new Set([
   'ctrl+l', 'ctrl+t', 'ctrl+w', 'ctrl+f', 'ctrl+a', 'ctrl+c', 'ctrl+v', 'ctrl+x', 'ctrl+z', 'ctrl+y', 'ctrl+s', 'ctrl+r',
-  'ctrl+shift+t', 'ctrl+tab', 'ctrl+shift+tab', 'alt+left', 'alt+right', 'alt+tab', 'win+d',
+  'ctrl+shift+t', 'ctrl+tab', 'ctrl+shift+tab', 'alt+left', 'alt+right', 'alt+tab', 'win+d', 'win+m',
 ]);
 
 export async function performDesktopHotkey(
@@ -666,4 +668,248 @@ export async function listDesktopWindows(): Promise<{ ok: boolean; windows?: Arr
   const fast = await callDaemon<{ ok: boolean; windows?: Array<{ hwnd: number; title: string; foreground: boolean; rect: ScreenRect }>; error?: string }>({ mode: 'windows' }, 4500);
   if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
   return runScript<{ ok: boolean; windows?: Array<{ hwnd: number; title: string; foreground: boolean; rect: ScreenRect }>; error?: string }>(['-Mode', 'windows'], 5000);
+}
+
+// ==================== Warm Telemetry, Held Keys & Pipelined Prefetch ====================
+
+let lastActionAtMs = 0;
+let lastActionSummary = '';
+const heldKeys = new Set<string>();
+const heldKeyTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+export function markDesktopActionExecuted(summary: string): void {
+  lastActionAtMs = Date.now();
+  lastActionSummary = String(summary || '').trim().slice(0, 64);
+}
+
+export function getDesktopActTelemetry(): {
+  lastActionAtMs: number;
+  elapsedSinceLastActionMs: number | null;
+  lastActionSummary: string;
+  heldKeys: string[];
+} {
+  return {
+    lastActionAtMs,
+    elapsedSinceLastActionMs: lastActionAtMs > 0 ? Math.max(0, Date.now() - lastActionAtMs) : null,
+    lastActionSummary,
+    heldKeys: [...heldKeys],
+  };
+}
+
+export async function performDesktopClickText(
+  text: string,
+  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null },
+): Promise<DesktopActionResult & { matchedText?: string }> {
+  const q = String(text || '').trim().slice(0, 80);
+  if (!q) return { ok: false, error: 'ocr_text_empty' };
+  const sr = opts?.screenRect;
+  const fast = await callDaemon<DesktopActionResult & { matchedText?: string }>({
+    mode: 'click_text',
+    text: q,
+    focusHwnd: opts?.focusHwnd || 0,
+    verifyDiff: Boolean(opts?.verify),
+    rectLeft: sr ? Math.round(sr.left) : 0,
+    rectTop: sr ? Math.round(sr.top) : 0,
+    rectWidth: sr ? Math.round(sr.width) : 0,
+    rectHeight: sr ? Math.round(sr.height) : 0,
+  }, 6500);
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') {
+    if (fast.value.ok) markDesktopActionExecuted(`click_text:${q}`);
+    return fast.value;
+  }
+  if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
+  const r = await runScript<DesktopActionResult & { matchedText?: string }>(['-Mode', 'click_text', '-Text', q], 7000);
+  if (r.ok) markDesktopActionExecuted(`click_text:${q}`);
+  return r;
+}
+
+export async function performDesktopKeyDown(
+  key: string,
+  opts?: { focusHwnd?: number | null },
+): Promise<DesktopActionResult> {
+  const k = String(key || '').trim().toLowerCase();
+  if (!ALLOWED_KEYS.has(k)) return { ok: false, error: `key_not_allowed:${k}` };
+  const fast = await callDaemon<DesktopActionResult>({
+    mode: 'key_down',
+    key: k,
+    focusHwnd: opts?.focusHwnd || 0,
+  }, 3500);
+  const res = fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean'
+    ? fast.value
+    : await runScript<DesktopActionResult>(['-Mode', 'key_down', '-Key', k], 4000);
+  if (res.ok) {
+    heldKeys.add(k);
+    markDesktopActionExecuted(`key_down:${k}`);
+    const prev = heldKeyTimers.get(k);
+    if (prev) clearTimeout(prev);
+    // Safety auto-release after 8s so a crashed turn can never leave a key stuck
+    const t = setTimeout(() => {
+      void performDesktopKeyUp(k).catch(() => {});
+    }, 8000);
+    t.unref?.();
+    heldKeyTimers.set(k, t);
+  }
+  return res;
+}
+
+export async function performDesktopKeyUp(
+  key: string,
+  opts?: { focusHwnd?: number | null },
+): Promise<DesktopActionResult> {
+  const k = String(key || '').trim().toLowerCase();
+  if (!ALLOWED_KEYS.has(k)) return { ok: false, error: `key_not_allowed:${k}` };
+  const t = heldKeyTimers.get(k);
+  if (t) {
+    clearTimeout(t);
+    heldKeyTimers.delete(k);
+  }
+  heldKeys.delete(k);
+  const fast = await callDaemon<DesktopActionResult>({
+    mode: 'key_up',
+    key: k,
+    focusHwnd: opts?.focusHwnd || 0,
+  }, 3500);
+  const res = fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean'
+    ? fast.value
+    : await runScript<DesktopActionResult>(['-Mode', 'key_up', '-Key', k], 4000);
+  if (res.ok) markDesktopActionExecuted(`key_up:${k}`);
+  return res;
+}
+
+export async function releaseAllDesktopHeldKeys(): Promise<{ ok: boolean; released?: number; error?: string }> {
+  for (const [, t] of heldKeyTimers) clearTimeout(t);
+  heldKeyTimers.clear();
+  heldKeys.clear();
+  const fast = await callDaemon<{ ok: boolean; released?: number; error?: string }>({ mode: 'release_all' }, 3000);
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  return runScript<{ ok: boolean; released?: number; error?: string }>(['-Mode', 'release_all'], 3500);
+}
+
+export async function performDesktopFocusWindow(
+  hintOrHwnd: string | number,
+): Promise<{ ok: boolean; hwnd?: number; title?: string; focused?: boolean; elapsedMs?: number; error?: string }> {
+  const payload = typeof hintOrHwnd === 'number' && Number.isFinite(hintOrHwnd) && hintOrHwnd > 0
+    ? { mode: 'focus_window', focusHwnd: Math.round(hintOrHwnd) }
+    : { mode: 'focus_window', windowHint: String(hintOrHwnd || '').trim().slice(0, 80) };
+  const fast = await callDaemon<{ ok: boolean; hwnd?: number; title?: string; focused?: boolean; elapsedMs?: number; error?: string }>(payload, 3500);
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  const args = ['-Mode', 'focus_window'];
+  if ('focusHwnd' in payload && payload.focusHwnd) args.push('-FocusHwnd', String(payload.focusHwnd));
+  if ('windowHint' in payload && payload.windowHint) args.push('-WindowHint', payload.windowHint);
+  return runScript<{ ok: boolean; hwnd?: number; title?: string; focused?: boolean; elapsedMs?: number; error?: string }>(args, 4000);
+}
+
+export async function performLocalShortcutAction(
+  action: LocalShortcutAction,
+): Promise<DesktopActionResult> {
+  if (action.kind === 'hotkey') {
+    const r = await performDesktopHotkey(action.combo);
+    if (r.ok) markDesktopActionExecuted(`shortcut:${action.combo}`);
+    return r;
+  }
+  if (action.kind === 'key') {
+    const r = await performDesktopKey(action.key);
+    if (r.ok) markDesktopActionExecuted(`shortcut:${action.key}`);
+    return r;
+  }
+  if (action.kind === 'scroll') {
+    const r = await performDesktopScroll(action.delta, 0.5, 0.5);
+    if (r.ok) markDesktopActionExecuted(`shortcut:scroll:${action.delta}`);
+    return r;
+  }
+  if (action.kind === 'open_app') {
+    const fast = await callDaemon<DesktopActionResult>({ mode: 'open_app', text: action.app }, 3000);
+    const res = fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean'
+      ? fast.value
+      : await runScript<DesktopActionResult>(['-Mode', 'open_app', '-Text', action.app], 3500);
+    if (res.ok) markDesktopActionExecuted(`shortcut:open:${action.app}`);
+    return res;
+  }
+  if (action.kind === 'open_uri') {
+    const fast = await callDaemon<DesktopActionResult>({ mode: 'open_uri', text: action.uri }, 3000);
+    const res = fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean'
+      ? fast.value
+      : await runScript<DesktopActionResult>(['-Mode', 'open_uri', '-Text', action.uri], 3500);
+    if (res.ok) markDesktopActionExecuted(`shortcut:uri:${action.uri}`);
+    return res;
+  }
+  return { ok: false, error: 'unsupported_shortcut_action' };
+}
+
+// Pipelined Prefetch Cache (FlashCUA: overlap next frame capture with LLM thinking/decode)
+interface PrefetchEntry {
+  scope: 'active' | 'window' | 'screen' | 'full';
+  windowHint: string;
+  capturedAt: number;
+  result: ScreenCaptureResult;
+}
+
+let prefetchedObserve: PrefetchEntry | null = null;
+let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+let prefetchInflight = false;
+
+export function scheduleObservePrefetch(opts?: {
+  scope?: 'active' | 'window' | 'screen' | 'full';
+  windowHint?: string;
+  delayMs?: number;
+}): void {
+  const scope = opts?.scope || 'active';
+  const windowHint = String(opts?.windowHint || '').trim();
+  const delayMs = Math.max(0, Math.min(800, Math.round(opts?.delayMs ?? 120)));
+  if (prefetchTimer) {
+    clearTimeout(prefetchTimer);
+    prefetchTimer = null;
+  }
+  prefetchTimer = setTimeout(() => {
+    prefetchTimer = null;
+    if (prefetchInflight) return;
+    prefetchInflight = true;
+    void observeDesktop({
+      maxWidth: 1600,
+      quality: 88,
+      scope,
+      windowHint: windowHint || undefined,
+      maxMarks: 42,
+    })
+      .then((res) => {
+        if (res && res.ok) {
+          prefetchedObserve = {
+            scope,
+            windowHint,
+            capturedAt: Date.now(),
+            result: res,
+          };
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        prefetchInflight = false;
+      });
+  }, delayMs);
+  prefetchTimer.unref?.();
+}
+
+export function consumePrefetchedObserve(opts?: {
+  scope?: 'active' | 'window' | 'screen' | 'full';
+  windowHint?: string;
+  maxAgeMs?: number;
+}): ScreenCaptureResult | null {
+  const entry = prefetchedObserve;
+  if (!entry) return null;
+  const maxAgeMs = Math.max(200, Math.min(3000, Math.round(opts?.maxAgeMs ?? 1400)));
+  const age = Date.now() - entry.capturedAt;
+  if (age > maxAgeMs) {
+    prefetchedObserve = null;
+    return null;
+  }
+  if (lastActionAtMs > 0 && entry.capturedAt <= lastActionAtMs) {
+    prefetchedObserve = null;
+    return null;
+  }
+  const wantScope = opts?.scope || 'active';
+  const wantHint = String(opts?.windowHint || '').trim();
+  if (entry.scope !== wantScope) return null;
+  if (wantHint && entry.windowHint && entry.windowHint !== wantHint) return null;
+  prefetchedObserve = null;
+  return entry.result;
 }

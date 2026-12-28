@@ -260,3 +260,112 @@ export function formatTaskMemoryForPrompt(mem: HudTaskMemory, nowMs = Date.now()
   }
   return lines.join('\n');
 }
+
+export type HudLatencyTier = 'instant_shortcut' | 'fast_react' | 'deep_plan';
+
+export interface HudLatencyTierInput {
+  readonly mode: 'companion' | 'control' | 'passive';
+  readonly isCorrection: boolean;
+  readonly isMultiStep: boolean;
+  readonly consecutiveNoChange: number;
+  readonly shortcutMatched: boolean;
+}
+
+export interface HudLatencyTierDecision {
+  readonly tier: HudLatencyTier;
+  readonly reasoningEffort: 'off' | 'low' | 'high';
+  readonly maxTokens: number;
+  readonly reason: string;
+}
+
+const DEEP_PLAN_RE = /(解谜|怎么过|过关|想想|思考|分析|为什么|总结|规划|写代码|帮我找|多步|步骤|计划|排查)/;
+
+/**
+ * Dual-lane latency classifier inspired by FlashCUA:
+ *   - instant_shortcut : deterministic local Win32 command (<20ms, zero LLM)
+ *   - fast_react       : simple single-step click/scroll/type/chat (low effort, compact output)
+ *   - deep_plan        : puzzle/correction/multi-step/stuck retry (high effort, 10K budget)
+ */
+export function classifyHudLatencyTier(
+  text: string,
+  opts: HudLatencyTierInput,
+): HudLatencyTierDecision {
+  if (opts.shortcutMatched) {
+    return {
+      tier: 'instant_shortcut',
+      reasoningEffort: 'off',
+      maxTokens: 0,
+      reason: 'local_shortcut',
+    };
+  }
+  const s = String(text || '').trim();
+  if (opts.consecutiveNoChange >= 2) {
+    return {
+      tier: 'deep_plan',
+      reasoningEffort: 'high',
+      maxTokens: 10240,
+      reason: 'stuck_retry_escalation',
+    };
+  }
+  if (opts.isCorrection) {
+    return {
+      tier: 'deep_plan',
+      reasoningEffort: 'high',
+      maxTokens: 10240,
+      reason: 'user_correction',
+    };
+  }
+  if (opts.isMultiStep || DEEP_PLAN_RE.test(s)) {
+    return {
+      tier: 'deep_plan',
+      reasoningEffort: 'high',
+      maxTokens: 10240,
+      reason: 'complex_or_multistep',
+    };
+  }
+  return {
+    tier: 'fast_react',
+    reasoningEffort: 'low',
+    maxTokens: opts.mode === 'control' ? 420 : 320,
+    reason: 'reactive_turn',
+  };
+}
+
+const READONLY_QA_RE = /(这是什么|那是什么|干嘛的|干什么的|什么意思|帮我看看|上面写的什么|写了啥|报错是什么|什么报错|解释一下|读一下|念一下|看到什么|画面里有什么)/;
+const ACTION_VERB_RE = /(帮我点|点一下|点击|双击|右键|拖到|拖动|按住|按下|输入|打字|往下滚|往上滚|转一下|旋转|打开|关掉|关闭|删除|提交|发送|帮我过|继续走)/;
+
+/**
+ * Dual-lane Q* detector (QwenDive v0.2): pure screen Q&A can run concurrently on a
+ * lock-free read-only lane while the exclusive A* actuator lane continues operating.
+ */
+export function isReadOnlyQuestion(text: string): boolean {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  if (ACTION_VERB_RE.test(s)) return false;
+  return READONLY_QA_RE.test(s);
+}
+
+/**
+ * FlashCUA behavior prompting: gives the VLM exact elapsed wall-clock time since the
+ * previous action plus currently held keys so it waits for OS/game animations instead
+ * of panic-retrying.
+ */
+export function formatElapsedBehaviorHint(
+  elapsedMs: number | null,
+  heldKeys: ReadonlyArray<string>,
+  lastActionSummary?: string,
+): string {
+  const parts: string[] = [];
+  if (elapsedMs !== null && Number.isFinite(elapsedMs) && elapsedMs >= 0) {
+    const ms = Math.round(elapsedMs);
+    const summaryPart = lastActionSummary ? `（${lastActionSummary.slice(0, 48)}）` : '';
+    parts.push(`距上次动作已过 ${ms}ms${summaryPart}。`);
+    if (ms < 900) {
+      parts.push('若预期动画/界面切换尚未出现且未满 900ms，优先调用 wait 等待而非重复点击。');
+    }
+  }
+  if (Array.isArray(heldKeys) && heldKeys.length > 0) {
+    parts.push(`当前按住未释放的键：${heldKeys.join(', ')}（停止或完成后请调 release_all/key_up 释放）。`);
+  }
+  return parts.join(' ');
+}

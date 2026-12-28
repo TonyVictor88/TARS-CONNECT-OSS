@@ -16,7 +16,7 @@
 #   type    : Unicode text input via SendInput KEYEVENTF_UNICODE (never touches clipboard)
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('daemon', 'observe', 'capture', 'windows', 'move', 'hold_key', 'click', 'dclick', 'rclick', 'drag', 'arc', 'invoke', 'key', 'hotkey', 'scroll', 'type')]
+  [ValidateSet('daemon', 'observe', 'capture', 'windows', 'move', 'hold_key', 'key_down', 'key_up', 'release_all', 'focus_window', 'click_text', 'open_app', 'open_uri', 'click', 'dclick', 'rclick', 'drag', 'arc', 'invoke', 'key', 'hotkey', 'scroll', 'type')]
   [string]$Mode,
   [double]$X = 0.5,
   [double]$Y = 0.5,
@@ -259,6 +259,116 @@ public static class TarsActWin {
       top = [int]$sc.Bounds.Top
       width = [int]$sc.Bounds.Width
       height = [int]$sc.Bounds.Height
+    }
+  }
+
+  $script:HeldKeys = New-Object 'System.Collections.Generic.HashSet[int]'
+  function Release-AllHeldKeys {
+    if ($null -eq $script:HeldKeys) { return 0 }
+    $count = $script:HeldKeys.Count
+    foreach ($vk in @($script:HeldKeys)) {
+      try { [TarsActWin]::SendVk([uint16]$vk, $true) } catch {}
+    }
+    $script:HeldKeys.Clear()
+    return $count
+  }
+
+  function Await-WinRtOp($winRtOp, [Type]$resultType) {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $asTaskMethod = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+      $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    })[0]
+    $generic = $asTaskMethod.MakeGenericMethod($resultType)
+    $netTask = $generic.Invoke($null, @($winRtOp))
+    $netTask.Wait(4000) | Out-Null
+    return $netTask.Result
+  }
+
+  function Invoke-WinRtOcrFindText([System.Drawing.Bitmap]$bmp, [string]$target) {
+    $q = $target.Trim().ToLowerInvariant()
+    if (-not $q) { return @{ ok = $false; error = 'ocr_text_empty' } }
+    try {
+      [void][Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+      [void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime]
+      [void][Windows.Graphics.Imaging.SoftwareBitmap, Windows.Foundation, ContentType=WindowsRuntime]
+      [void][Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Foundation, ContentType=WindowsRuntime]
+      [void][Windows.Storage.Streams.DataWriter, Windows.Foundation, ContentType=WindowsRuntime]
+      [void][Windows.Globalization.Language, Windows.Foundation, ContentType=WindowsRuntime]
+    } catch {
+      return @{ ok = $false; error = 'winrt_ocr_unavailable' }
+    }
+    try {
+      $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+      if ($null -eq $engine) {
+        $lang = New-Object Windows.Globalization.Language('zh-Hans-CN')
+        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+      }
+      if ($null -eq $engine) {
+        $lang = New-Object Windows.Globalization.Language('en-US')
+        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+      }
+      if ($null -eq $engine) { return @{ ok = $false; error = 'winrt_ocr_no_language' } }
+
+      $ms = New-Object System.IO.MemoryStream
+      try {
+        $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+        $bytes = $ms.ToArray()
+      } finally {
+        $ms.Dispose()
+      }
+      $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+      $dw = New-Object Windows.Storage.Streams.DataWriter($ras)
+      $dw.WriteBytes($bytes)
+      [void](Await-WinRtOp ($dw.StoreAsync()) ([uint32]))
+      [void]($dw.FlushAsync())
+      $ras.Seek(0)
+      $decoder = Await-WinRtOp ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+      $softBmp = Await-WinRtOp ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+      $ocrRes = Await-WinRtOp ($engine.RecognizeAsync($softBmp)) ([Windows.Media.Ocr.OcrResult])
+      $dw.DetachStream() | Out-Null
+      $dw.Dispose()
+      $ras.Dispose()
+
+      $best = $null
+      $bestScore = 0
+      foreach ($line in $ocrRes.Lines) {
+        $lt = ([string]$line.Text).Trim()
+        if (-not $lt) { continue }
+        $ll = $lt.ToLowerInvariant()
+        # Try single-word exact/substring match first for tightest center
+        foreach ($w in $line.Words) {
+          $wt = ([string]$w.Text).Trim().ToLowerInvariant()
+          if ($wt -eq $q -or ($wt.Length -ge 2 -and $wt.Contains($q))) {
+            $sc = if ($wt -eq $q) { 100 } else { 80 }
+            if ($sc -gt $bestScore) {
+              $bestScore = $sc
+              $r = $w.BoundingRect
+              $best = @{ text = [string]$w.Text; x = ($r.X + $r.Width / 2.0); y = ($r.Y + $r.Height / 2.0) }
+            }
+          }
+        }
+        # Full-line or stripped-space span match (handles Chinese spaced OCR words)
+        $llNoSp = $ll -replace '\s+', ''
+        $qNoSp = $q -replace '\s+', ''
+        if ($llNoSp.Contains($qNoSp) -and $bestScore -lt 70) {
+          $minX = [double]::MaxValue; $minY = [double]::MaxValue; $maxX = 0.0; $maxY = 0.0
+          foreach ($w in $line.Words) {
+            $r = $w.BoundingRect
+            if ($r.X -lt $minX) { $minX = $r.X }
+            if ($r.Y -lt $minY) { $minY = $r.Y }
+            if (($r.X + $r.Width) -gt $maxX) { $maxX = $r.X + $r.Width }
+            if (($r.Y + $r.Height) -gt $maxY) { $maxY = $r.Y + $r.Height }
+          }
+          if ($maxX -gt $minX -and $maxY -gt $minY) {
+            $bestScore = if ($llNoSp -eq $qNoSp) { 75 } else { 60 }
+            $best = @{ text = $lt; x = ($minX + $maxX) / 2.0; y = ($minY + $maxY) / 2.0 }
+          }
+        }
+      }
+      if ($null -eq $best) { return @{ ok = $false; error = 'ocr_text_not_found' } }
+      return @{ ok = $true; matchedText = $best.text; x = $best.x; y = $best.y }
+    } catch {
+      return @{ ok = $false; error = "winrt_ocr_failed: $($_.Exception.Message)" }
     }
   }
 
@@ -671,13 +781,98 @@ public static class TarsActWin {
     }
   }
 
-  # ==================== KEY / HOLD_KEY ====================
-  if ($Mode -eq 'key' -or $Mode -eq 'hold_key') {
+  # ==================== KEY / HOLD_KEY / KEY_DOWN / KEY_UP / RELEASE_ALL ====================
+  if ($Mode -eq 'release_all') {
+    $released = Release-AllHeldKeys
+    return @{ ok = $true; mode = 'release_all'; released = $released }
+  }
+  if ($Mode -eq 'focus_window') {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $targetHwnd = [IntPtr]::Zero
+    if ($FocusHwnd -gt 0) {
+      $targetHwnd = [IntPtr]$FocusHwnd
+    } elseif (-not [string]::IsNullOrWhiteSpace($WindowHint)) {
+      $targetHwnd = [TarsActWin]::FindWindowByHint($WindowHint)
+    }
+    if ($targetHwnd -eq [IntPtr]::Zero) {
+      return @{ ok = $false; mode = 'focus_window'; error = 'window_not_found' }
+    }
+    $okFocus = [TarsActWin]::BringToFront($targetHwnd)
+    $sb = New-Object System.Text.StringBuilder 256
+    [void][TarsActWin]::GetWindowText($targetHwnd, $sb, 256)
+    $sw.Stop()
+    return @{ ok = $true; mode = 'focus_window'; hwnd = [int64]$targetHwnd; title = $sb.ToString(); focused = [bool]$okFocus; elapsedMs = [int]$sw.ElapsedMilliseconds }
+  }
+  if ($Mode -eq 'open_app') {
+    $allowedApps = @('calc.exe', 'notepad.exe', 'explorer.exe')
+    $app = $Text.Trim().ToLowerInvariant()
+    if ($allowedApps -notcontains $app) {
+      return @{ ok = $false; mode = 'open_app'; error = "shortcut_not_allowed: $app" }
+    }
+    Start-Process -FilePath $app | Out-Null
+    return @{ ok = $true; mode = 'open_app'; app = $app }
+  }
+  if ($Mode -eq 'open_uri') {
+    $allowedUris = @('ms-settings:', 'ms-settings:sound', 'ms-settings:display', 'ms-settings:network')
+    $uri = $Text.Trim().ToLowerInvariant()
+    if ($allowedUris -notcontains $uri) {
+      return @{ ok = $false; mode = 'open_uri'; error = "shortcut_not_allowed: $uri" }
+    }
+    Start-Process -FilePath $uri | Out-Null
+    return @{ ok = $true; mode = 'open_uri'; uri = $uri }
+  }
+  if ($Mode -eq 'click_text') {
+    $capRect = Get-CaptureBoundsForDiff
+    if ($null -eq $capRect -or $capRect.Width -le 0 -or $capRect.Height -le 0) {
+      return @{ ok = $false; mode = 'click_text'; error = 'invalid_capture_bounds' }
+    }
+    $bmp = New-Object System.Drawing.Bitmap([int]$capRect.Width, [int]$capRect.Height)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+      $g.CopyFromScreen([int]$capRect.Left, [int]$capRect.Top, 0, 0, $bmp.Size)
+    } finally {
+      $g.Dispose()
+    }
+    try {
+      $found = Invoke-WinRtOcrFindText $bmp $Text
+    } finally {
+      $bmp.Dispose()
+    }
+    if (-not $found.ok) {
+      return @{ ok = $false; mode = 'click_text'; error = [string]$found.error }
+    }
+    $cpx = [int][Math]::Round($capRect.Left + [double]$found.x)
+    $cpy = [int][Math]::Round($capRect.Top + [double]$found.y)
+    $cnx = [Math]::Max(0.0, [Math]::Min(1.0, ($cpx - $vs.Left) / [double][Math]::Max(1, $vs.Width - 1)))
+    $cny = [Math]::Max(0.0, [Math]::Min(1.0, ($cpy - $vs.Top) / [double][Math]::Max(1, $vs.Height - 1)))
+    $orig = New-Object TarsActWin+POINT
+    $hasOrig = [TarsActWin]::GetCursorPos([ref]$orig)
+    [TarsActWin]::SendMouseAbs($cpx, $cpy, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_MOVE, 0)
+    Start-Sleep -Milliseconds 30
+    [TarsActWin]::SendMouseAbs($cpx, $cpy, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_LEFTDOWN, 0)
+    Start-Sleep -Milliseconds 40
+    [TarsActWin]::SendMouseAbs($cpx, $cpy, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_LEFTUP, 0)
+    if ($hasOrig) {
+      Start-Sleep -Milliseconds 45
+      [void][TarsActWin]::SetCursorPos($orig.X, $orig.Y)
+    }
+    $res = @{ ok = $true; mode = 'click_text'; matchedText = [string]$found.matchedText; px = $cpx; py = $cpy; x = $cnx; y = $cny }
+    if ($VerifyDiff -and $null -ne $diffRect -and $null -ne $preFull) {
+      Start-Sleep -Milliseconds 260
+      $postFull = Sample-Grayscale $diffRect.Left $diffRect.Top $diffRect.Width $diffRect.Height 64 36
+      $diffRatio = Compute-Diff $preFull $postFull 6
+      $res.diffRatio = $diffRatio
+      $res.changed = ($diffRatio -ge 0.0018)
+    }
+    return $res
+  }
+  if ($Mode -eq 'key' -or $Mode -eq 'hold_key' -or $Mode -eq 'key_down' -or $Mode -eq 'key_up') {
     $vkMap = @{
       space = 0x20; enter = 0x0D; esc = 0x1B; tab = 0x09; backspace = 0x08; delete = 0x2E
       left = 0x25; up = 0x26; right = 0x27; down = 0x28
       pageup = 0x21; pagedown = 0x22; home = 0x24; end = 0x23
       shift = 0x10; ctrl = 0x11; alt = 0x12
+      volume_up = 0xAF; volume_down = 0xAE; volume_mute = 0xAD
       '0' = 0x30; '1' = 0x31; '2' = 0x32; '3' = 0x33; '4' = 0x34
       '5' = 0x35; '6' = 0x36; '7' = 0x37; '8' = 0x38; '9' = 0x39
       a = 0x41; b = 0x42; c = 0x43; d = 0x44; e = 0x45; f = 0x46; g = 0x47
@@ -692,11 +887,21 @@ public static class TarsActWin {
       return @{ ok = $false; error = "key_not_allowed: $kn" }
     }
     $vk = [uint16]$vkMap[$kn]
-    $holdMs = if ($Mode -eq 'hold_key') { [Math]::Max(50, [Math]::Min(2500, $ScrollDelta)) } else { 35 }
-    [TarsActWin]::SendVk($vk, $false)
-    Start-Sleep -Milliseconds $holdMs
-    [TarsActWin]::SendVk($vk, $true)
-    $res = @{ ok = $true; mode = $Mode; key = $kn; holdMs = $holdMs; focused = $focusedOk }
+    if ($Mode -eq 'key_down') {
+      [TarsActWin]::SendVk($vk, $false)
+      [void]$script:HeldKeys.Add([int]$vk)
+      $res = @{ ok = $true; mode = 'key_down'; key = $kn; heldCount = $script:HeldKeys.Count; focused = $focusedOk }
+    } elseif ($Mode -eq 'key_up') {
+      [TarsActWin]::SendVk($vk, $true)
+      [void]$script:HeldKeys.Remove([int]$vk)
+      $res = @{ ok = $true; mode = 'key_up'; key = $kn; heldCount = $script:HeldKeys.Count; focused = $focusedOk }
+    } else {
+      $holdMs = if ($Mode -eq 'hold_key') { [Math]::Max(50, [Math]::Min(2500, $ScrollDelta)) } else { 35 }
+      [TarsActWin]::SendVk($vk, $false)
+      Start-Sleep -Milliseconds $holdMs
+      [TarsActWin]::SendVk($vk, $true)
+      $res = @{ ok = $true; mode = $Mode; key = $kn; holdMs = $holdMs; focused = $focusedOk }
+    }
   }
   # ==================== MOVE (pure hover without clicking) ====================
   elseif ($Mode -eq 'move') {
@@ -725,6 +930,7 @@ public static class TarsActWin {
       'alt+right' = @(0x12, 0x27)
       'alt+tab' = @(0x12, 0x09)
       'win+d' = @(0x5B, 0x44)
+      'win+m' = @(0x5B, 0x4D)
     }
     $cn = $Combo.Trim().ToLower().Replace(' ', '')
     if (-not $safeCombos.ContainsKey($cn)) {
@@ -917,7 +1123,7 @@ public static class TarsActWin {
         $req = $trimmed | ConvertFrom-Json
         $reqId = $req.id
         $rm = [string]$req.mode
-        if ($rm -eq 'exit') { break }
+        if ($rm -eq 'exit') { Release-AllHeldKeys | Out-Null; break }
         if ($rm -eq 'ping') {
           [Console]::Out.WriteLine((@{ id = $reqId; ok = $true; pong = $true; pid = $PID } | ConvertTo-Json -Compress))
           [Console]::Out.Flush()
@@ -955,6 +1161,7 @@ public static class TarsActWin {
         [Console]::Out.Flush()
       }
     }
+    Release-AllHeldKeys | Out-Null
     exit 0
   }
 

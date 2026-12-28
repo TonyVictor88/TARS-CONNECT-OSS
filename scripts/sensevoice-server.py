@@ -318,7 +318,7 @@ def _build_recognizer(model_dir: Path, num_threads: int, language: str = "zh") -
     )
 
 
-def _build_vad(vad_model_path: Optional[Path], threshold: float, min_silence: float = 0.55) -> Optional["sherpa_onnx.VoiceActivityDetector"]:
+def _build_vad(vad_model_path: Optional[Path], threshold: float, min_silence: float = 0.32) -> Optional["sherpa_onnx.VoiceActivityDetector"]:
     if not vad_model_path or not vad_model_path.is_file():
         return None
     cfg = sherpa_onnx.VadModelConfig()
@@ -348,6 +348,66 @@ def _is_noise_hallucination(text: str) -> bool:
     if len(cleaned) <= 2 and re.fullmatch(r"[a-z]+", cleaned):
         return True
     return cleaned in _NOISE_HALLUCINATIONS
+
+
+class _OptionalVoiceprintGate:
+    """Optional 3-zone adaptive CAM++ voiceprint gate (auto-enrolls from first 2 accepted commands).
+    Gracefully becomes a no-op if 3dspeaker_campplus.onnx or sherpa_onnx extractor is unavailable.
+    """
+
+    def __init__(self, vad_model_path: Optional[Path]) -> None:
+        self.enabled = False
+        self._extractor = None
+        self._owner_vec: Optional[np.ndarray] = None
+        self._enroll_count = 0
+        try:
+            candidates = []
+            if vad_model_path is not None:
+                candidates.append(vad_model_path.parent / "3dspeaker_campplus.onnx")
+                candidates.append(vad_model_path.parent.parent / "3dspeaker_campplus.onnx")
+            model_file = next((c for c in candidates if c.is_file()), None)
+            if model_file is None or not hasattr(sherpa_onnx, "SpeakerEmbeddingExtractor"):
+                return
+            cfg = sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+                model=str(model_file),
+                num_threads=1,
+                debug=False,
+            )
+            self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(cfg)
+            self.enabled = True
+            print(f"[sensevoice:vp] CAM++ enabled from {model_file.name}")
+        except Exception as exc:
+            print(f"[sensevoice:vp] disabled: {exc}")
+
+    def score_and_adapt(self, audio16: np.ndarray) -> tuple[float, str]:
+        if not self.enabled or self._extractor is None or audio16.size < int(TARGET_SR * 0.45):
+            return 1.0, "allow"
+        try:
+            st = self._extractor.create_stream()
+            st.accept_waveform(TARGET_SR, audio16.tolist())
+            st.input_finished()
+            if not self._extractor.is_ready(st):
+                return 1.0, "allow"
+            vec = np.asarray(self._extractor.compute(st), dtype=np.float32)
+            norm = float(np.linalg.norm(vec))
+            if norm <= 1e-6:
+                return 1.0, "allow"
+            vec = vec / norm
+            if self._enroll_count < 2:
+                self._owner_vec = vec if self._owner_vec is None else (self._owner_vec * 0.5 + vec * 0.5)
+                self._owner_vec = self._owner_vec / max(1e-6, float(np.linalg.norm(self._owner_vec)))
+                self._enroll_count += 1
+                return 1.0, "allow"
+            score = float(np.dot(self._owner_vec, vec))
+            if score >= 0.48:
+                self._owner_vec = 0.90 * self._owner_vec + 0.10 * vec
+                self._owner_vec = self._owner_vec / max(1e-6, float(np.linalg.norm(self._owner_vec)))
+                return score, "allow"
+            if score >= 0.30:
+                return score, "uncertain"
+            return score, "reject"
+        except Exception:
+            return 1.0, "allow"
 
 
 class TarsNotifier:
@@ -381,6 +441,19 @@ class TarsNotifier:
             )
         except Exception as exc:
             print(f"[sensevoice:notify] interrupt err: {exc}")
+
+    def push_partial(self, text: str, speaker: str, from_mic: bool = True) -> None:
+        tok = self._get_token("hud-utterance")
+        headers = {"X-Tars-Token": tok} if tok else {}
+        try:
+            requests.post(
+                f"{self.origin}/api/see/hud/partial",
+                json={"text": text, "speaker": speaker, "fromMic": from_mic, "isPartial": True},
+                headers=headers,
+                timeout=1.5,
+            )
+        except Exception:
+            pass
 
     def push_utterance(self, text: str, speaker: str, forward_to_brain: bool, from_mic: bool = False) -> None:
         tok = self._get_token("hud-utterance")
@@ -472,13 +545,19 @@ class AudioCaptureWorker:
             vad = _build_vad(
                 self.vad_model_path,
                 threshold=self.vad_threshold,
-                min_silence=0.70 if self.is_loopback else 0.55,
+                min_silence=0.60 if self.is_loopback else 0.32,
             )
             if vad is None:
                 self.last_error = "vad_model_missing"
                 return
 
             resampler = _StreamingResampler(sr)
+            partial_chunks: list[np.ndarray] = []
+            partial_samples = 0
+            last_partial_at = 0.0
+            last_partial_text = ""
+            partial_inflight = False
+            vp_gate = _OptionalVoiceprintGate(self.vad_model_path)
             stream = pa.open(
                 format=pyaudio.paFloat32,
                 channels=ch,
@@ -532,8 +611,53 @@ class AudioCaptureWorker:
                 # instead of blindly killing active actions on every sound.
                 if vad.is_speech_detected() and not speech_active and rms >= 0.025:
                     speech_active = True
+                    partial_chunks.clear()
+                    partial_samples = 0
+                    last_partial_text = ""
                 elif not vad.is_speech_detected():
                     speech_active = False
+                    partial_chunks.clear()
+                    partial_samples = 0
+                    last_partial_text = ""
+
+                # Mid-sentence partial transcript emission (QwenDive v0.2: every ~350ms)
+                # Enables live streaming subtitle, mid-sentence stop abort, and speculative frame prefetch.
+                if speech_active and not self.is_loopback:
+                    partial_chunks.append(mono16)
+                    partial_samples += int(mono16.size)
+                    max_p = int(TARGET_SR * 8.0)
+                    while partial_samples > max_p and len(partial_chunks) > 1:
+                        dropped = partial_chunks.pop(0)
+                        partial_samples -= int(dropped.size)
+                    if (
+                        not partial_inflight
+                        and partial_samples >= int(TARGET_SR * 0.32)
+                        and (now - last_partial_at) >= 0.35
+                    ):
+                        last_partial_at = now
+                        snap = np.concatenate(partial_chunks)
+                        partial_inflight = True
+
+                        def _run_partial(audio_snap: np.ndarray) -> None:
+                            nonlocal partial_inflight, last_partial_text
+                            try:
+                                seg_p = _prepare_for_sensevoice(audio_snap)
+                                with self.rec_lock:
+                                    sp = self.recognizer.create_stream()
+                                    sp.accept_waveform(TARGET_SR, seg_p.tolist())
+                                    self.recognizer.decode_stream(sp)
+                                    raw_p = sp.result.text
+                                txt_p, _l, _e = _clean_sensevoice_text(raw_p)
+                                txt_p = _apply_hotwords(txt_p)
+                                if txt_p and not _is_noise_hallucination(txt_p) and txt_p != last_partial_text:
+                                    last_partial_text = txt_p
+                                    self.notifier.push_partial(txt_p, "你", from_mic=True)
+                            except Exception:
+                                pass
+                            finally:
+                                partial_inflight = False
+
+                        threading.Thread(target=_run_partial, args=(snap,), daemon=True).start()
 
                 while not vad.empty():
                     seg = np.asarray(vad.front.samples, dtype=np.float32)
@@ -550,6 +674,12 @@ class AudioCaptureWorker:
                     clean_text = _apply_hotwords(clean_text)
                     if not clean_text or _is_noise_hallucination(clean_text):
                         continue
+                    # Optional CAM++ 3-zone adaptive voiceprint gate (graceful no-op if model absent)
+                    if not self.is_loopback and vp_gate.enabled:
+                        score, decision = vp_gate.score_and_adapt(seg_ready)
+                        if decision == "reject":
+                            print(f"[sensevoice:{self.name}] vp_reject score={score:.2f} text={clean_text}")
+                            continue
                     self.utterances += 1
                     print(f"[sensevoice:{self.name}] #{self.utterances}: {clean_text}")
                     threading.Thread(

@@ -44,13 +44,18 @@ import {
 } from '../../server/core/live-hud-bus.ts';
 import {
   buildHudBrainPlan,
+  classifyHudLatencyTier,
   classifyUserInterruptIntent,
   createHudTaskMemory,
+  formatElapsedBehaviorHint,
   formatTaskMemoryForPrompt,
+  isReadOnlyQuestion,
   recordTaskMemoryStep,
   shouldAutoEscalateToSystem2,
   updateTaskMemoryFromUser,
 } from '../../server/core/hud-brain-router.ts';
+import { matchLocalShortcut } from '../../server/core/hud-local-shortcuts.ts';
+import { resolveAppPlaybook } from '../../server/core/hud-app-playbooks.ts';
 import {
   buildDesktopToolDeclaration,
   createGeminiLiveSession,
@@ -71,19 +76,29 @@ import {
 import { getForegroundUiaTree } from '../../server/data/local/uia-ops.ts';
 import {
   captureScreenJpeg,
+  consumePrefetchedObserve,
+  getDesktopActTelemetry,
   listDesktopWindows,
   mapLocalToVirtualScreen,
+  markDesktopActionExecuted,
   observeDesktop,
   performDesktopArcDrag,
   performDesktopClick,
+  performDesktopClickText,
   performDesktopDrag,
+  performDesktopFocusWindow,
   performDesktopHoldKey,
   performDesktopHotkey,
   performDesktopInvokePoint,
   performDesktopKey,
+  performDesktopKeyDown,
+  performDesktopKeyUp,
   performDesktopMove,
   performDesktopScroll,
   performDesktopType,
+  performLocalShortcutAction,
+  releaseAllDesktopHeldKeys,
+  scheduleObservePrefetch,
   type ScreenInfo,
   type ScreenRect,
 } from '../../server/data/local/desktop-act-ops.ts';
@@ -2754,7 +2769,10 @@ export default {
             Number.isFinite(Number(regRaw.w)) && Number.isFinite(Number(regRaw.h))
               ? { x: Number(regRaw.x), y: Number(regRaw.y), w: Number(regRaw.w), h: Number(regRaw.h) }
               : null;
-          const obs = await observeDesktop({
+          const prefetchedObs = !region
+            ? consumePrefetchedObserve({ scope, windowHint: windowHint || undefined, maxAgeMs: 1400 })
+            : null;
+          const obs = prefetchedObs ?? await observeDesktop({
             maxWidth: 1600,
             quality: 88,
             scope,
@@ -2769,10 +2787,13 @@ export default {
           lastToolObs = obs;
           if (obs.imageBase64) recordFrame(obs.imageBase64, windowHint);
           const winShort = String(obs.window?.title || '').slice(0, 32);
+          const actTel = getDesktopActTelemetry();
+          const playbook = resolveAppPlaybook(String(obs.window?.title || ''));
+          const behaviorHint = formatElapsedBehaviorHint(actTel.elapsedSinceLastActionMs, actTel.heldKeys, actTel.lastActionSummary);
           hudBus.pushTrace({
             step: 1,
             kind: 'observe',
-            summary: `DSH看屏(${obs.scope}) · ${obs.markCount ?? 0}个编号框 · ${winShort || '无窗口标题'}`,
+            summary: `DSH看屏(${obs.scope}${prefetchedObs ? '·预取' : ''}) · ${obs.markCount ?? 0}个编号框 · ${winShort || '无窗口标题'}`,
             ok: true,
           });
           const supp = pendingSupplements.splice(0, pendingSupplements.length);
@@ -2789,6 +2810,11 @@ export default {
             marks: obs.marks,
             mime: obs.mime || 'image/jpeg',
             imageBase64: obs.imageBase64,
+            prefetched: Boolean(prefetchedObs),
+            elapsedSinceLastActionMs: actTel.elapsedSinceLastActionMs,
+            heldKeys: actTel.heldKeys,
+            appPlaybook: playbook ? playbook.hint : '',
+            behaviorHint,
             pendingSupplements: supp,
           });
         },
@@ -2834,6 +2860,38 @@ export default {
               hudBus.setStatus('acting', label || `等待 ${ms}ms`);
               await new Promise((r) => setTimeout(r, ms));
               results.push({ kind: 'wait', ms, ok: true });
+              continue;
+            }
+            if (kind === 'release_all') {
+              const dr = await releaseAllDesktopHeldKeys();
+              results.push({ kind: 'release_all', ok: Boolean(dr.ok), released: dr.released ?? 0, error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH释放全部按键(${dr.released ?? 0})`, ok: Boolean(dr.ok) });
+              continue;
+            }
+            if (kind === 'focus_window' && typeof act.windowHint === 'string') {
+              const dr = await performDesktopFocusWindow(act.windowHint);
+              results.push({ kind: 'focus_window', windowHint: act.windowHint, ok: Boolean(dr.ok), hwnd: dr.hwnd, title: dr.title, elapsedMs: dr.elapsedMs, error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH切窗口「${act.windowHint}」`, ok: Boolean(dr.ok) });
+              continue;
+            }
+            if (kind === 'click_text' && typeof act.text === 'string') {
+              hudBus.setStatus('acting', `OCR点击「${act.text.slice(0, 16)}」`);
+              const dr = await performDesktopClickText(act.text, { verify: doVerify, focusHwnd, screenRect: capRect });
+              results.push({ kind: 'click_text', text: act.text, matchedText: dr.matchedText, ok: Boolean(dr.ok), x: dr.x, y: dr.y, changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH OCR点击「${dr.matchedText || act.text}」`, ok: Boolean(dr.ok) });
+              if (!doVerify) await new Promise((r) => setTimeout(r, 60));
+              continue;
+            }
+            if (kind === 'key_down' && typeof act.key === 'string') {
+              const dr = await performDesktopKeyDown(act.key, { focusHwnd });
+              results.push({ kind: 'key_down', key: act.key, ok: Boolean(dr.ok), error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH按下 ${act.key}`, ok: Boolean(dr.ok) });
+              continue;
+            }
+            if (kind === 'key_up' && typeof act.key === 'string') {
+              const dr = await performDesktopKeyUp(act.key, { focusHwnd });
+              results.push({ kind: 'key_up', key: act.key, ok: Boolean(dr.ok), error: dr.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH松开 ${act.key}`, ok: Boolean(dr.ok) });
               continue;
             }
             if (kind === 'key' && typeof act.key === 'string') {
@@ -2929,6 +2987,14 @@ export default {
             }
             if (!doVerify) await new Promise((r) => setTimeout(r, 60));
           }
+          if (!aborted && results.length > 0) {
+            markDesktopActionExecuted(String(results[results.length - 1]?.kind || 'batch'));
+            scheduleObservePrefetch({
+              scope: (lastToolObs?.scope as 'active' | 'window' | 'screen' | 'full') || 'active',
+              windowHint: String(lastToolObs?.window?.title || ''),
+              delayMs: 140,
+            });
+          }
           ctx.json(res, 200, { ok: !aborted, aborted, results });
         },
       });
@@ -2999,6 +3065,34 @@ export default {
       });
     }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
 
+    ctx.addRoute('POST', '/api/see/hud/partial', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['hud-partial', 'partial', 'hud-utterance', 'utterance'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const text = typeof body?.text === 'string' ? body.text.trim() : '';
+          if (!text) return ctx.json(res, 200, { ok: true, ignored: true });
+          const intent = classifyUserInterruptIntent(text);
+          if (intent === 'stop') {
+            hudBus.interrupt('partial_stop_intent');
+            void releaseAllDesktopHeldKeys().catch(() => {});
+            pendingSupplements.length = 0;
+            return ctx.json(res, 200, { ok: true, interrupted: true, intentKind: 'stop' });
+          }
+          // Speculative frame pre-warm while the user is still speaking (QwenDive v0.2 S* lane)
+          scheduleObservePrefetch({
+            scope: (lastToolObs?.scope as 'active' | 'window' | 'screen' | 'full') || 'active',
+            windowHint: String(lastToolObs?.window?.title || ''),
+            delayMs: 0,
+          });
+          hudBus.setStatus('listening', `听：${text.slice(0, 28)}▍`);
+          ctx.json(res, 200, { ok: true, partial: text, intentKind: intent });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 2500, delegateTokenGate: true });
+
     ctx.addRoute('POST', '/api/see/hud/utterance', async (req, res) => {
       await handleWrite(req, res, {
         pluginId: 'see',
@@ -3041,6 +3135,7 @@ export default {
           updateTaskMemoryFromUser(hudTaskMemory, text, intentKind);
           if (intentKind === 'stop') {
             hudBus.interrupt('user_stop_intent');
+            void releaseAllDesktopHeldKeys().catch(() => {});
             pendingSupplements.length = 0;
             const stopSub = hudBus.pushSubtitle({ role: 'assistant', speaker: loadActivePersona().name, text: '好，先停下。' });
             saveHudSession();
@@ -3054,6 +3149,82 @@ export default {
               speechChunks: [],
             });
           }
+
+          // Tier 0 (<20ms): zero-LLM local deterministic Windows shortcut fast-path (QwenDive local_shortcuts)
+          const scMatch = matchLocalShortcut(text);
+          if (scMatch.matched) {
+            const needGate = scMatch.action.kind === 'hotkey' || scMatch.action.kind === 'scroll' || scMatch.action.kind === 'key';
+            if (!needGate || scMatch.action.kind === 'key' && scMatch.action.key.startsWith('volume_') || isDesktopGateAllowed()) {
+              const tSc = Date.now();
+              const dr = await performLocalShortcutAction(scMatch.action);
+              const scMs = Date.now() - tSc;
+              if (dr.ok) {
+                const asstSub = hudBus.pushSubtitle({ role: 'assistant', speaker: loadActivePersona().name, text: scMatch.reply });
+                hudBus.pushTrace({ step: 1, kind: 'action', summary: `本地快通「${scMatch.label}」· ${scMs}ms`, ok: true });
+                saveHudSession();
+                return ctx.json(res, 200, {
+                  ok: true,
+                  brainLane: 'local-shortcut',
+                  shortcutId: scMatch.id,
+                  latencyMs: scMs,
+                  userSubtitle,
+                  assistantSubtitle: asstSub,
+                  assistantReply: scMatch.reply,
+                  speechChunks: [],
+                });
+              }
+            }
+          }
+
+          // Dual-Lane Full-Duplex (QwenDive v0.2 Q* parallel read-only QA lane):
+          // Pure screen questions answer immediately on a lock-free lane while A* keeps working.
+          if (activeTurnInflight && isReadOnlyQuestion(text)) {
+            const qaFrame = consumePrefetchedObserve({ scope: 'active', maxAgeMs: 2500 }) ?? lastToolObs;
+            hudBus.pushTrace({ step: 1, kind: 'loop', summary: `并发问答车道(Q*)：${text.slice(0, 32)}`, ok: true });
+            const qaImg = qaFrame?.imageBase64 || '';
+            const qaWin = String(qaFrame?.window?.title || '');
+            const qaCands = discoverOnlineMultimodalCandidates(true);
+            const qaCand = qaCands[0];
+            if (qaCand) {
+              try {
+                const qaContent: Array<Record<string, unknown>> = [
+                  { type: 'text', text: `${qaWin ? `[当前窗口：${qaWin}] ` : ''}用户在你执行任务中途插问了一个只读问题，请用 1–2 句简短口语直接回答，不要输出任何动作指令：${text}` },
+                ];
+                if (qaImg) qaContent.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${qaImg}` } });
+                const qaHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+                if (qaCand.apiKey) qaHeaders.Authorization = `Bearer ${qaCand.apiKey}`;
+                const qaResp = await fetch(`${qaCand.base}/chat/completions`, {
+                  method: 'POST',
+                  headers: qaHeaders,
+                  body: JSON.stringify({
+                    model: qaCand.model,
+                    messages: [{ role: 'user', content: qaContent }],
+                    max_tokens: 180,
+                    temperature: 0.4,
+                    reasoning_effort: 'low',
+                  }),
+                  signal: AbortSignal.timeout(8000),
+                });
+                const qaJson = (await qaResp.json().catch(() => ({}))) as { choices?: Array<{ message?: { content?: string } }> };
+                const qaText = String(qaJson?.choices?.[0]?.message?.content || '').trim();
+                if (qaText) {
+                  const qaSub = hudBus.pushSubtitle({ role: 'assistant', speaker: `${loadActivePersona().name}·Q*`, text: qaText });
+                  saveHudSession();
+                  return ctx.json(res, 200, {
+                    ok: true,
+                    brainLane: 'parallel-qa',
+                    userSubtitle,
+                    assistantSubtitle: qaSub,
+                    assistantReply: qaText,
+                    speechChunks: [],
+                  });
+                }
+              } catch {
+                /* fall through to mid-flight supplement queue */
+              }
+            }
+          }
+
           if (activeTurnInflight) {
             pendingSupplements.push(text);
             if (pendingSupplements.length > 6) pendingSupplements.shift();
@@ -3081,8 +3252,16 @@ export default {
           const wantsVisualOrAct = cfg.attachWatchContext !== false;
           const isCorrection = /(偏了|歪了|错了|不对|不行|没点到|没点下去|没点过去|没反应|重试|再试|再点|重来|重新定位|往左|往右|往上|往下|点了没)/.test(text);
           const isMultiStep = /(然后|接着|再帮我|先.*再|打开.*并|搜.*点|搜索|帮我找|步骤|计划)/.test(text);
-          // Computer-use & vision turns MUST think (never NO-THINK) so coordinates, window targeting, and [[ACTION]] stay reliable
-          const needsThinking = cfg.mode === 'control' || isCorrection || isMultiStep || /(为什么|总结)/.test(text);
+          // FlashCUA dual-lane latency tiering: simple actions/chat use fast_react (low effort, compact tokens);
+          // puzzles, corrections, multi-step plans, or stuck retries escalate to deep_plan (high effort, 10K budget).
+          const latencyDecision = classifyHudLatencyTier(text, {
+            mode: cfg.mode,
+            isCorrection,
+            isMultiStep,
+            consecutiveNoChange: 0,
+            shortcutMatched: false,
+          });
+          const needsThinking = latencyDecision.tier === 'deep_plan';
 
           // Route 2 Fast Path: if continuous 1 FPS Gemini Live stream is active (and not an explicit System 2 tool delegation),
           // inject text immediately with mode="immediate" into the already-hot video stream (<1s latency!).
@@ -3124,17 +3303,23 @@ export default {
             hudBus.setStatus('thinking', 'DSH 专属会话思考中…');
             hudBus.pushTrace({ step: 1, kind: 'loop', summary: '直连 DSH 专属会话「桌面自主陪伴 (HUD)」（绕过 QQ 桥）', ok: true });
             const modeDesc = cfg.mode === 'control'
-              ? '键鼠操控模式（已授权调用 hud_act 执行点击/双击/圆弧转轮/拖动/键盘输入）'
+              ? '键鼠操控模式（已授权调用 hud_act 执行 click/click_text/dclick/rclick/move/arc/drag/key/key_down/key_up/release_all/focus_window/hotkey/type/scroll/wait）'
               : '伴随只读模式（仅看屏与语音交流，勿调用 hud_act）';
+            const dshTel = getDesktopActTelemetry();
+            const dshPlaybook = resolveAppPlaybook(String(lastToolObs?.window?.title || ''));
+            const dshBehaviorHint = formatElapsedBehaviorHint(dshTel.elapsedSinceLastActionMs, dshTel.heldKeys, dshTel.lastActionSummary);
+            const tierLabel = latencyDecision.tier === 'deep_plan' ? '深度规划' : '快反应·低延迟';
             const dshPrompt =
-              `[桌面自主陪伴 · ${modeDesc}]\n` +
+              `[桌面自主陪伴 · ${modeDesc} · ${tierLabel}]\n` +
+              (dshPlaybook ? `${dshPlaybook.hint}\n` : '') +
+              (dshBehaviorHint ? `${dshBehaviorHint}\n` : '') +
               `用户通过桌面悬浮窗语音对你说：「${text}」\n` +
               `请直接使用你的原生 MCP 工具完成任务：\n` +
-              `1) 调 hud_observe 看干净高清窗口截图（浮窗已自动隐身；需要看清小机关/小按钮时可传 region:{x,y,w,h} 原生1:1局部放大），找窗口可调 hud_windows；\n` +
-              `2) 操作前和每阶段推进时调 hud_say(text) 实时简短口语播报（1-2句自然口语，无Markdown），让用户边看边听；\n` +
-              `3) 键鼠操控模式下调 hud_act(actions) 执行精准 click/dclick/rclick/move/arc/drag/key/hold_key/hotkey/type/scroll/wait（单次支持1-6步连贯动作），每次操作后调 hud_observe 自检直到目标真正完成；只读模式下可调 hud_annotate 画圈/箭头指引；\n` +
-              `4) 如需把字幕框挪到最空旷角落可调 hud_caption_pos。\n` +
-              `（注意：回复不要发到 QQ，所有对用户的口语播报请通过 hud_say 或最终简短回复输出。）`;
+              `1) 调 hud_observe 看干净高清窗口截图（浮窗已自动隐身；小机关/小按钮传 region:{x,y,w,h} 原生1:1局部放大），找窗口调 hud_windows；\n` +
+              `2) 操作前和阶段推进调 hud_say(text) 实时简短口语播报（1-2句自然口语，无Markdown）；\n` +
+              `3) 操控模式调 hud_act(actions)（已知文字按钮优先 click_text；单次1-6步连贯动作；动画未完且 elapsedMs<900 优先 wait）；只读模式调 hud_annotate；\n` +
+              `4) 如需挪开字幕框调 hud_caption_pos。\n` +
+              `（注意：回复不要发到 QQ，口语播报通过 hud_say 或最终简短回复输出。）`;
             const fetchHudSession = async (): Promise<{ busy?: boolean; latestAssistantText?: string; latestAssistantSeq?: number } | null> => {
               const ctl = new AbortController();
               const timer = setTimeout(() => ctl.abort(), 3000);
@@ -3269,7 +3454,7 @@ export default {
             const globalSel = readGlobalBrainSelection();
             const effReasoning = thinkMode
               ? (globalSel?.privateReasoningEffort || 'high')
-              : (globalSel?.reasoningEffort || 'medium');
+              : 'low';
             for (let attempt = 0; attempt < directAttempts.length; attempt++) {
               const cand = directAttempts[attempt];
               if (attempt > 0) await new Promise((r) => setTimeout(r, 350));
