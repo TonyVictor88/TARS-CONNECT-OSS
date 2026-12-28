@@ -1582,41 +1582,60 @@ $uiTimer.Add_Tick({
     $vsB = $vsT + [System.Windows.SystemParameters]::VirtualScreenHeight
     $fm = [string]$state.FollowMode
 
+    # Always keep the caption on the active monitor (AI cursor monitor when active, else orb monitor)
+    $refX = if ($vcActive) { $retWin.Left + $vcCurX } else { $orbWin.Left + ($orbWin.Width / 2.0) }
+    $refY = if ($vcActive) { $retWin.Top + $vcCurY } else { $orbWin.Top + ($orbWin.Height / 2.0) }
+    $capScr = [System.Windows.Forms.Screen]::FromPoint((New-Object System.Drawing.Point([int][Math]::Round($refX), [int][Math]::Round($refY))))
+    $capWa = if ($capScr) { $capScr.WorkingArea } else { $work }
+
     if ($script:aiCaptionAnchor -in @('top-left', 'top-right', 'bottom-left', 'bottom-center', 'bottom-right')) {
       switch ($script:aiCaptionAnchor) {
-        'top-left'      { $wantL = $work.Left + 24.0; $wantT = $work.Top + 24.0 }
-        'top-right'     { $wantL = $work.Right - $cw - 24.0; $wantT = $work.Top + 72.0 }
-        'bottom-left'   { $wantL = $work.Left + 24.0; $wantT = $work.Bottom - $ch - 26.0 }
-        'bottom-right'  { $wantL = $work.Right - $cw - 24.0; $wantT = $work.Bottom - $ch - 26.0 }
-        default         { $wantL = $work.Left + ($work.Width - $cw) / 2.0; $wantT = $work.Bottom - $ch - 26.0 }
+        'top-left'      { $wantL = $capWa.Left + 24.0; $wantT = $capWa.Top + 24.0 }
+        'top-right'     { $wantL = $capWa.Right - $cw - 24.0; $wantT = $capWa.Top + 24.0 }
+        'bottom-left'   { $wantL = $capWa.Left + 24.0; $wantT = $capWa.Bottom - $ch - 26.0 }
+        'bottom-right'  { $wantL = $capWa.Right - $cw - 24.0; $wantT = $capWa.Bottom - $ch - 26.0 }
+        default         { $wantL = $capWa.Left + ($capWa.Width - $cw) / 2.0; $wantT = $capWa.Bottom - $ch - 26.0 }
       }
     } elseif ($fm -eq 'bottom') {
-      # Non-blocking perimeter placement with automatic cursor-dodge (never chases mouse or covers center gameplay)
-      $slots = @(
-        @{ l = $work.Left + ($work.Width - $cw) / 2.0; t = $work.Bottom - $ch - 26.0 },
-        @{ l = $work.Left + 24.0;                      t = $work.Bottom - $ch - 26.0 },
-        @{ l = $work.Left + 24.0;                      t = $work.Top + 24.0 },
-        @{ l = $work.Right - $cw - 24.0;               t = $work.Bottom - $ch - 26.0 }
-      )
-      $curSlot = $slots[$script:dodgeSlot % $slots.Count]
-      $wantL = [double]$curSlot.l; $wantT = [double]$curSlot.t
+      # Dynamic free-placement across the active monitor: softly stays near current position while
+      # clearing user cursor, AI virtual cursor, and the diamond orb (no fixed 4-corner slots!)
+      if ($null -eq $script:capSmoothL -or $null -eq $script:capSmoothT) {
+        $script:capSmoothL = $capWa.Left + ($capWa.Width - $cw) / 2.0
+        $script:capSmoothT = $capWa.Bottom - $ch - 28.0
+      }
+      $wantL = [Math]::Max($capWa.Left + 16.0, [Math]::Min($capWa.Right - $cw - 16.0, $script:capSmoothL))
+      $wantT = [Math]::Max($capWa.Top + 16.0, [Math]::Min($capWa.Bottom - $ch - 16.0, $script:capSmoothT))
       $pt = New-Object TarsHudWin32+POINT
       $hasPt = [TarsHudWin32]::GetCursorPos([ref]$pt)
       $ax = if ($vcActive) { $retWin.Left + $vcCurX } else { -99999.0 }
       $ay = if ($vcActive) { $retWin.Top + $vcCurY } else { -99999.0 }
-      $hitsCur = ($hasPt -and $pt.X -ge ($wantL - 32) -and $pt.X -le ($wantL + $cw + 32) -and $pt.Y -ge ($wantT - 32) -and $pt.Y -le ($wantT + $ch + 32))
-      $hitsAi  = ($vcActive -and $ax -ge ($wantL - 32) -and $ax -le ($wantL + $cw + 32) -and $ay -ge ($wantT - 32) -and $ay -le ($wantT + $ch + 32))
-      if ($hitsCur -or $hitsAi) {
-        $bestIdx = $script:dodgeSlot; $bestDist = -1.0
-        for ($si = 0; $si -lt $slots.Count; $si++) {
-          $scx = [double]$slots[$si].l + $cw / 2.0; $scy = [double]$slots[$si].t + $ch / 2.0
-          $d1 = if ($hasPt) { [Math]::Sqrt([Math]::Pow($pt.X - $scx, 2) + [Math]::Pow($pt.Y - $scy, 2)) } else { 9999.0 }
-          $d2 = if ($vcActive) { [Math]::Sqrt([Math]::Pow($ax - $scx, 2) + [Math]::Pow($ay - $scy, 2)) } else { 9999.0 }
-          $dMin = [Math]::Min($d1, $d2)
-          if ($dMin -gt $bestDist) { $bestDist = $dMin; $bestIdx = $si }
+      $ox = $orbWin.Left + ($orbWin.Width / 2.0)
+      $oy = $orbWin.Top + ($orbWin.Height / 2.0)
+      $pad = 36.0
+      $hitsCur = ($hasPt -and $pt.X -ge ($wantL - $pad) -and $pt.X -le ($wantL + $cw + $pad) -and $pt.Y -ge ($wantT - $pad) -and $pt.Y -le ($wantT + $ch + $pad))
+      $hitsAi  = ($vcActive -and $ax -ge ($wantL - $pad) -and $ax -le ($wantL + $cw + $pad) -and $ay -ge ($wantT - $pad) -and $ay -le ($wantT + $ch + $pad))
+      $hitsOrb = ($ox -ge ($wantL - 28.0) -and $ox -le ($wantL + $cw + 28.0) -and $oy -ge ($wantT - 28.0) -and $oy -le ($wantT + $ch + 28.0))
+      if ($hitsCur -or $hitsAi -or $hitsOrb) {
+        # Score a continuous 5x4 grid across the monitor to glide cleanly to the nearest unobstructed spot
+        $spanX = [Math]::Max(1.0, ($capWa.Width - $cw - 32.0))
+        $spanY = [Math]::Max(1.0, ($capWa.Height - $ch - 32.0))
+        $bestScore = -1.0e9
+        $bestL = $wantL; $bestT = $wantT
+        for ($gx = 0; $gx -le 4; $gx++) {
+          for ($gy = 0; $gy -le 3; $gy++) {
+            $cl = $capWa.Left + 16.0 + ($spanX * $gx / 4.0)
+            $ct = $capWa.Top + 16.0 + ($spanY * $gy / 3.0)
+            $ccx = $cl + ($cw / 2.0); $ccy = $ct + ($ch / 2.0)
+            $dCur = if ($hasPt) { [Math]::Sqrt([Math]::Pow($pt.X - $ccx, 2) + [Math]::Pow($pt.Y - $ccy, 2)) } else { 800.0 }
+            $dAi  = if ($vcActive) { [Math]::Sqrt([Math]::Pow($ax - $ccx, 2) + [Math]::Pow($ay - $ccy, 2)) } else { 800.0 }
+            $dOrb = [Math]::Sqrt([Math]::Pow($ox - $ccx, 2) + [Math]::Pow($oy - $ccy, 2))
+            $dMove = [Math]::Sqrt([Math]::Pow($cl - $wantL, 2) + [Math]::Pow($ct - $wantT, 2))
+            $edgeBias = if ($gy -eq 3 -or $gy -eq 0 -or $gx -eq 0 -or $gx -eq 4) { 120.0 } else { 0.0 }
+            $score = [Math]::Min([Math]::Min($dCur, $dAi), $dOrb) * 1.4 + $edgeBias - ($dMove * 0.28)
+            if ($score -gt $bestScore) { $bestScore = $score; $bestL = $cl; $bestT = $ct }
+          }
         }
-        $script:dodgeSlot = $bestIdx
-        $wantL = [double]$slots[$bestIdx].l; $wantT = [double]$slots[$bestIdx].t
+        $wantL = $bestL; $wantT = $bestT
       }
     } elseif ($fm -eq 'virtual-cursor' -and $vcActive) {
       $ax = $retWin.Left + $vcCurX; $ay = $retWin.Top + $vcCurY
@@ -1632,10 +1651,11 @@ $uiTimer.Add_Tick({
         if (($wantT + $ch) -gt ($vsB - 48.0)) { $wantT = [double]$pt.Y - $ch - 18.0 }
       } else { $wantL = $defaultCapLeft; $wantT = $defaultCapTop }
     } else {
-      # 'orb': float cleanly above the draggable Status Orb (auto-flip below near top edge)
-      $wantL = $orbWin.Left + $orbWin.Width - $cw
-      $wantT = $orbWin.Top - $ch - 6.0
-      if ($wantT -lt ($vsT + 8.0)) { $wantT = $orbWin.Top + $orbWin.Height + 6.0 }
+      # 'orb': center cleanly below/above the compact 92x92 diamond, clamped inside the active monitor
+      $wantL = $orbWin.Left + ($orbWin.Width - $cw) / 2.0
+      $wantT = $orbWin.Top + $orbWin.Height + 6.0
+      if (($wantT + $ch) -gt ($capWa.Bottom - 8.0)) { $wantT = $orbWin.Top - $ch - 6.0 }
+      $wantL = [Math]::Max($capWa.Left + 8.0, [Math]::Min($capWa.Right - $cw - 8.0, $wantL))
     }
 
     $wantL = [Math]::Max($vsL + 8.0, [Math]::Min($vsR - $cw - 8.0, $wantL))
