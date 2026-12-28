@@ -3538,6 +3538,9 @@ function buildLiveHudDock(ui, ctx, state) {
     if (c && c.brainRouteMode && brainRouteSelect && brainRouteSelect.value !== c.brainRouteMode) {
       brainRouteSelect.value = c.brainRouteMode;
     }
+    if (c && c.cursorMode && cursorModeSelect && cursorModeSelect.value !== c.cursorMode) {
+      cursorModeSelect.value = c.cursorMode;
+    }
     const asrOk = Boolean(hudState.probes.asr && hudState.probes.asr.reachable);
     asrBadge.textContent = asrOk ? 'ASR 就绪' : 'ASR 离线';
     asrBadge.style.color = asrOk ? 'var(--ok)' : 'var(--fg-3)';
@@ -3926,7 +3929,34 @@ function buildLiveHudDock(ui, ctx, state) {
     }
   });
   brainRouteWrap.append(ui.el('span', null, '大脑路由'), brainRouteSelect);
-  optsRow.append(voiceWrap, brainRouteWrap, followWrap, resetPosBtn, cuaWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
+  const cursorModeWrap = ui.el('label');
+  cursorModeWrap.style.cssText = 'display:inline-flex;align-items:center;gap:5px;font-family:var(--font-mono);font-size:11px;color:var(--fg-2);';
+  const cursorModeSelect = ui.el('select');
+  cursorModeSelect.className = 'nav-grp-select';
+  cursorModeSelect.style.cssText = 'height:24px;padding:0 20px 0 6px;border:1px solid var(--line-strong);background:var(--surface);color:var(--fg);font-family:var(--font-mono);font-size:11px;';
+  [
+    ['ai', '她的鼠标（不抢指针）'],
+    ['user', '我的鼠标（真实指针）'],
+  ].forEach(([v, lbl]) => {
+    const o = ui.el('option', null, lbl);
+    o.value = v;
+    cursorModeSelect.appendChild(o);
+  });
+  cursorModeSelect.addEventListener('change', async () => {
+    const prev = (hudState.config && hudState.config.cursorMode) || 'ai';
+    const next = cursorModeSelect.value;
+    const res = await saveHudPatch({ cursorMode: next });
+    if (res && res.ok) {
+      setNote(msgEl, res.data && res.data.persisted !== false, next === 'user'
+        ? '已切换为「我的鼠标」：操作后不弹回指针，最兼容游戏与悬停菜单。'
+        : '已切换为「她的鼠标」：使用虚拟准星，操作后自动恢复原指针位置。');
+    } else {
+      cursorModeSelect.value = prev;
+    }
+  });
+  cursorModeWrap.append(ui.el('span', null, '鼠标控制'), cursorModeSelect);
+  cursorModeWrap.setAttribute('data-tars-tip', '她的鼠标：操作后弹回原位不抢指针；我的鼠标：直接移动真实指针不弹回（游戏/拖拽/悬停更稳定），Vivian 也可按需自行切换');
+  optsRow.append(voiceWrap, brainRouteWrap, followWrap, resetPosBtn, cuaWrap, cursorModeWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
 
   /* --- 音频设备选择（收纳进设置抽屉） --- */
   const devPanel = ui.el('div');

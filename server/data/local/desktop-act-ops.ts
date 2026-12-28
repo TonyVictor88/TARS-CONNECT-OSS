@@ -342,8 +342,11 @@ function runScript<T>(args: string[], timeoutMs = 6000): Promise<T> {
 
 function appendVerifyArgs(
   args: string[],
-  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null },
+  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null; restoreCursor?: boolean },
 ): void {
+  if (opts?.restoreCursor === false) {
+    args.push('-NoRestoreCursor');
+  }
   if (opts?.focusHwnd && Number.isInteger(opts.focusHwnd) && opts.focusHwnd > 0) {
     args.push('-FocusHwnd', String(opts.focusHwnd));
   }
@@ -429,7 +432,7 @@ export async function performDesktopDrag(
   fromY: number,
   toX: number,
   toY: number,
-  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null },
+  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null; restoreCursor?: boolean },
 ): Promise<DesktopActionResult> {
   const x = Math.max(0, Math.min(1, Number(fromX) || 0.5));
   const y = Math.max(0, Math.min(1, Number(fromY) || 0.5));
@@ -440,6 +443,7 @@ export async function performDesktopDrag(
     mode: 'drag', x, y, toX: tx, toY: ty,
     focusHwnd: opts?.focusHwnd || 0,
     verifyDiff: Boolean(opts?.verify),
+    restoreCursor: opts?.restoreCursor !== false,
     rectLeft: sr ? Math.round(sr.left) : 0,
     rectTop: sr ? Math.round(sr.top) : 0,
     rectWidth: sr ? Math.round(sr.width) : 0,
@@ -457,7 +461,7 @@ export async function performDesktopClick(
   mode: 'click' | 'dclick' | 'rclick',
   x: number,
   y: number,
-  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null },
+  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null; restoreCursor?: boolean },
 ): Promise<DesktopActionResult> {
   const nx = Math.max(0, Math.min(1, Number(x) || 0.5));
   const ny = Math.max(0, Math.min(1, Number(y) || 0.5));
@@ -466,6 +470,7 @@ export async function performDesktopClick(
     mode, x: nx, y: ny,
     focusHwnd: opts?.focusHwnd || 0,
     verifyDiff: Boolean(opts?.verify),
+    restoreCursor: opts?.restoreCursor !== false,
     rectLeft: sr ? Math.round(sr.left) : 0,
     rectTop: sr ? Math.round(sr.top) : 0,
     rectWidth: sr ? Math.round(sr.width) : 0,
@@ -574,7 +579,7 @@ export async function performDesktopHotkey(
 
 export async function performDesktopScroll(
   delta: number,
-  opts?: { x?: number; y?: number; verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null },
+  opts?: { x?: number; y?: number; verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null; restoreCursor?: boolean },
 ): Promise<DesktopActionResult> {
   const d = Math.max(-1200, Math.min(1200, Math.round(Number(delta) || -480)));
   const hasPt = typeof opts?.x === 'number' && typeof opts?.y === 'number';
@@ -585,6 +590,7 @@ export async function performDesktopScroll(
     mode: 'scroll', scrollDelta: d, x: sx, y: sy,
     focusHwnd: opts?.focusHwnd || 0,
     verifyDiff: Boolean(opts?.verify),
+    restoreCursor: opts?.restoreCursor !== false,
     rectLeft: sr ? Math.round(sr.left) : 0,
     rectTop: sr ? Math.round(sr.top) : 0,
     rectWidth: sr ? Math.round(sr.width) : 0,
@@ -633,7 +639,7 @@ export async function performDesktopArcDrag(
   radius: number,
   startDeg: number,
   sweepDeg: number,
-  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null },
+  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null; restoreCursor?: boolean },
 ): Promise<DesktopActionResult> {
   const ncx = Math.max(0, Math.min(1, Number(cx) || 0.5));
   const ncy = Math.max(0, Math.min(1, Number(cy) || 0.5));
@@ -650,6 +656,7 @@ export async function performDesktopArcDrag(
     scrollDelta: Math.round(nSweep),
     focusHwnd: opts?.focusHwnd || 0,
     verifyDiff: Boolean(opts?.verify),
+    restoreCursor: opts?.restoreCursor !== false,
     rectLeft: sr ? Math.round(sr.left) : 0,
     rectTop: sr ? Math.round(sr.top) : 0,
     rectWidth: sr ? Math.round(sr.width) : 0,
@@ -753,7 +760,7 @@ export function getDesktopActTelemetry(): {
 
 export async function performDesktopClickText(
   text: string,
-  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null },
+  opts?: { verify?: boolean; focusHwnd?: number | null; screenRect?: ScreenRect | null; restoreCursor?: boolean },
 ): Promise<DesktopActionResult & { matchedText?: string }> {
   const q = String(text || '').trim().slice(0, 80);
   if (!q) return { ok: false, error: 'ocr_text_empty' };
@@ -763,6 +770,7 @@ export async function performDesktopClickText(
     text: q,
     focusHwnd: opts?.focusHwnd || 0,
     verifyDiff: Boolean(opts?.verify),
+    restoreCursor: opts?.restoreCursor !== false,
     rectLeft: sr ? Math.round(sr.left) : 0,
     rectTop: sr ? Math.round(sr.top) : 0,
     rectWidth: sr ? Math.round(sr.width) : 0,
@@ -775,7 +783,9 @@ export async function performDesktopClickText(
     }
   }
   if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
-  const r = await runScript<DesktopActionResult & { matchedText?: string }>(['-Mode', 'click_text', '-Text', q], 7000);
+  const psArgs = ['-Mode', 'click_text', '-Text', q];
+  if (opts?.restoreCursor === false) psArgs.push('-NoRestoreCursor');
+  const r = await runScript<DesktopActionResult & { matchedText?: string }>(psArgs, 7000);
   if (r.ok) markDesktopActionExecuted(`click_text:${q}`);
   return r;
 }

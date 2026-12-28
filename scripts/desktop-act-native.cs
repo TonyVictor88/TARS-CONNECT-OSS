@@ -647,6 +647,7 @@ internal static class TarsDesktopDaemon
         long focusHwnd = Long(req, "focusHwnd", 0);
         bool focusedOk = focusHwnd > 0 ? BringToFront(new IntPtr(focusHwnd)) : true;
         bool verifyDiff = Bool(req, "verifyDiff", false);
+        bool restoreCursor = Bool(req, "restoreCursor", true);
         int rl = Int(req, "rectLeft", 0);
         int rt = Int(req, "rectTop", 0);
         int rw = Int(req, "rectWidth", 0);
@@ -714,8 +715,8 @@ internal static class TarsDesktopDaemon
             POINT orig;
             bool hasOrig = GetCursorPos(out orig);
             SendMouseAbs(px, py, MOUSEEVENTF_WHEEL, d);
-            if (hasOrig) { Thread.Sleep(25); SetCursorPos(orig.X, orig.Y); }
-            res = new Dictionary<string, object> { { "ok", true }, { "mode", "scroll" }, { "delta", d } };
+            if (restoreCursor && hasOrig) { Thread.Sleep(25); SetCursorPos(orig.X, orig.Y); }
+            res = new Dictionary<string, object> { { "ok", true }, { "mode", "scroll" }, { "delta", d }, { "restoreCursor", restoreCursor } };
         }
         else if (mode == "move")
         {
@@ -741,8 +742,8 @@ internal static class TarsDesktopDaemon
             }
             Thread.Sleep(35);
             SendMouseAbs(tpx, tpy, MOUSEEVENTF_LEFTUP, 0);
-            if (hasOrig) { Thread.Sleep(40); SetCursorPos(orig.X, orig.Y); }
-            res = new Dictionary<string, object> { { "ok", true }, { "mode", "drag" }, { "x", nx }, { "y", ny }, { "toX", tx }, { "toY", ty }, { "px", px }, { "py", py } };
+            if (restoreCursor && hasOrig) { Thread.Sleep(40); SetCursorPos(orig.X, orig.Y); }
+            res = new Dictionary<string, object> { { "ok", true }, { "mode", "drag" }, { "x", nx }, { "y", ny }, { "toX", tx }, { "toY", ty }, { "px", px }, { "py", py }, { "restoreCursor", restoreCursor } };
         }
         else if (mode == "arc")
         {
@@ -769,8 +770,8 @@ internal static class TarsDesktopDaemon
             }
             Thread.Sleep(35);
             SendMouseAbs(ex, ey, MOUSEEVENTF_LEFTUP, 0);
-            if (hasOrig) { Thread.Sleep(40); SetCursorPos(orig.X, orig.Y); }
-            res = new Dictionary<string, object> { { "ok", true }, { "mode", "arc" }, { "cx", nx }, { "cy", ny }, { "radius", radNorm }, { "startDeg", startDeg }, { "sweepDeg", sweepDeg } };
+            if (restoreCursor && hasOrig) { Thread.Sleep(40); SetCursorPos(orig.X, orig.Y); }
+            res = new Dictionary<string, object> { { "ok", true }, { "mode", "arc" }, { "cx", nx }, { "cy", ny }, { "radius", radNorm }, { "startDeg", startDeg }, { "sweepDeg", sweepDeg }, { "restoreCursor", restoreCursor } };
         }
         else if (mode == "click" || mode == "dclick" || mode == "rclick")
         {
@@ -786,8 +787,8 @@ internal static class TarsDesktopDaemon
                 SendMouseAbs(px, py, downF, 0); Thread.Sleep(35);
                 SendMouseAbs(px, py, upF, 0);
             }
-            if (hasOrig) { Thread.Sleep(40); SetCursorPos(orig.X, orig.Y); }
-            res = new Dictionary<string, object> { { "ok", true }, { "mode", mode }, { "x", nx }, { "y", ny }, { "px", px }, { "py", py } };
+            if (restoreCursor && hasOrig) { Thread.Sleep(40); SetCursorPos(orig.X, orig.Y); }
+            res = new Dictionary<string, object> { { "ok", true }, { "mode", mode }, { "x", nx }, { "y", ny }, { "px", px }, { "py", py }, { "restoreCursor", restoreCursor } };
         }
         else
         {

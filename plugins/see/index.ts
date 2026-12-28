@@ -2924,6 +2924,16 @@ export default {
       });
     }, { readOnly: false, timeoutMs: 15_000, delegateTokenGate: true });
 
+    const shouldRestoreCursor = (): boolean => hudBus.getConfig().cursorMode !== 'user';
+    const setCursorModeFromAgent = (rawMode: unknown): { ok: boolean; mode?: 'ai' | 'user'; error?: string } => {
+      const m = String(rawMode || '').trim().toLowerCase();
+      if (m !== 'ai' && m !== 'user') return { ok: false, error: 'invalid_cursor_mode' };
+      const r = hudBus.updateConfig({ cursorMode: m });
+      if (!r.ok) return { ok: false, error: r.error };
+      saveHudConfig(r.config);
+      return { ok: true, mode: m };
+    };
+
     ctx.addRoute('POST', '/api/see/hud/tool-act', async (req, res) => {
       await handleWrite(req, res, {
         pluginId: 'see',
@@ -2977,9 +2987,15 @@ export default {
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH切窗口「${act.windowHint}」`, ok: Boolean(dr.ok) });
               continue;
             }
+            if (kind === 'cursor_mode') {
+              const cm = setCursorModeFromAgent(act.mode);
+              results.push({ kind: 'cursor_mode', mode: cm.mode, ok: cm.ok, error: cm.error });
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: cm.ok ? `切换鼠标模式 → ${cm.mode === 'user' ? '你的鼠标(真实指针)' : '她的鼠标(虚拟准星)'}` : '切换鼠标模式失败', ok: cm.ok });
+              continue;
+            }
             if (kind === 'click_text' && typeof act.text === 'string') {
               hudBus.setStatus('acting', `OCR点击「${act.text.slice(0, 16)}」`);
-              const dr = await performDesktopClickText(act.text, { verify: doVerify, focusHwnd, screenRect: capRect });
+              const dr = await performDesktopClickText(act.text, { verify: doVerify, focusHwnd, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
               results.push({ kind: 'click_text', text: act.text, matchedText: dr.matchedText, ok: Boolean(dr.ok), x: dr.x, y: dr.y, changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH OCR点击「${dr.matchedText || act.text}」`, ok: Boolean(dr.ok) });
               if (!doVerify) await new Promise((r) => setTimeout(r, 60));
@@ -3030,7 +3046,7 @@ export default {
             } else if (kind === 'scroll') {
               const delta = Number.isFinite(Number(act.delta)) ? Number(act.delta) : -480;
               const cm = mapLocalToVirtualScreen(0.5, 0.5, capRect, capVs);
-              const dr = await performDesktopScroll(delta, { x: cm.vsX, y: cm.vsY, verify: doVerify, focusHwnd, screenRect: capRect });
+              const dr = await performDesktopScroll(delta, { x: cm.vsX, y: cm.vsY, verify: doVerify, focusHwnd, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
               results.push({ kind: 'scroll', delta, ok: Boolean(dr.ok), changed: dr.changed, error: dr.error });
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH滚动 ${delta}`, ok: Boolean(dr.ok) });
             } else if (kind === 'arc' && Number.isFinite(Number(act.cx)) && Number.isFinite(Number(act.cy))) {
@@ -3043,7 +3059,7 @@ export default {
               hudBus.setStatus('acting', label || `旋转 ${sweepD}°`);
               hudBus.setReticle({ kind: 'circle', x: m.vsX, y: m.vsY, label: label || `旋转 ${sweepD}°` });
               await new Promise((r) => setTimeout(r, 55));
-              const dr = await performDesktopArcDrag(m.vsX, m.vsY, rad, startD, sweepD, { verify: doVerify, screenRect: capRect });
+              const dr = await performDesktopArcDrag(m.vsX, m.vsY, rad, startD, sweepD, { verify: doVerify, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
               recordAction({ kind: 'arc', label, localX: cx, localY: cy, vsX: m.vsX, vsY: m.vsY, ok: Boolean(dr.ok), changed: dr.changed, ts: Date.now() });
               results.push({ kind: 'arc', cx, cy, radius: rad, startDeg: startD, sweepDeg: sweepD, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH圆弧 (${cx.toFixed(2)},${cy.toFixed(2)}) r=${rad.toFixed(2)} ${sweepD}°`, ok: Boolean(dr.ok) });
@@ -3057,7 +3073,7 @@ export default {
               hudBus.setStatus('acting', label || '拖动');
               hudBus.setReticle({ kind: 'arc_drag', x: m1.vsX, y: m1.vsY, toX: m2.vsX, toY: m2.vsY, label });
               await new Promise((r) => setTimeout(r, 60));
-              const dr = await performDesktopDrag(m1.vsX, m1.vsY, m2.vsX, m2.vsY, { verify: doVerify, screenRect: capRect });
+              const dr = await performDesktopDrag(m1.vsX, m1.vsY, m2.vsX, m2.vsY, { verify: doVerify, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
               recordAction({ kind: 'drag', label, localX: x2, localY: y2, vsX: m2.vsX, vsY: m2.vsY, ok: Boolean(dr.ok), changed: dr.changed, ts: Date.now() });
               results.push({ kind: 'drag', x: x1, y: y1, toX: x2, toY: y2, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH拖动 (${x1.toFixed(2)},${y1.toFixed(2)})→(${x2.toFixed(2)},${y2.toFixed(2)})`, ok: Boolean(dr.ok) });
@@ -3067,7 +3083,7 @@ export default {
                 hudBus.setStatus('acting', `点击 #${tm.id}`);
                 hudBus.setReticle({ kind: 'click', x: tm.vsX, y: tm.vsY, label: `${tm.id}:${tm.name}` });
                 await new Promise((r) => setTimeout(r, 60));
-                const dr = await performDesktopClick('click', tm.vsX, tm.vsY, { verify: doVerify, screenRect: capRect });
+                const dr = await performDesktopClick('click', tm.vsX, tm.vsY, { verify: doVerify, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
                 recordAction({ kind: 'mark', label: tm.name, localX: tm.cx, localY: tm.cy, vsX: tm.vsX, vsY: tm.vsY, ok: Boolean(dr.ok), changed: dr.changed, ts: Date.now() });
                 results.push({ kind: 'mark', id: tm.id, name: tm.name, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
                 hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH编号点击 #${tm.id}「${tm.name}」`, ok: Boolean(dr.ok) });
@@ -3081,7 +3097,7 @@ export default {
               hudBus.setStatus('acting', label);
               hudBus.setReticle({ kind: kind === 'dclick' ? 'double_click' : 'click', x: m.vsX, y: m.vsY, label });
               await new Promise((r) => setTimeout(r, 65));
-              const dr = await performDesktopClick(kind, m.vsX, m.vsY, { verify: doVerify, screenRect: capRect });
+              const dr = await performDesktopClick(kind, m.vsX, m.vsY, { verify: doVerify, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
               recordAction({ kind, label, localX: nx, localY: ny, vsX: m.vsX, vsY: m.vsY, ok: Boolean(dr.ok), changed: dr.changed, ts: Date.now() });
               results.push({ kind, x: nx, y: ny, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH ${kind} (${nx.toFixed(2)},${ny.toFixed(2)})「${label}」`, ok: Boolean(dr.ok) });
@@ -3615,14 +3631,14 @@ export default {
                         } else if (a.kind === 'click' || a.kind === 'dclick' || a.kind === 'rclick') {
                           const m = mapLocalToVirtualScreen(a.x, a.y, fdRect, fdVs);
                           hudBus.setReticle({ kind: a.kind === 'dclick' ? 'double_click' : 'click', x: m.vsX, y: m.vsY, label: a.kind });
-                          const dr = await performDesktopClick(a.kind, m.vsX, m.vsY, { verify: true, screenRect: fdRect });
+                          const dr = await performDesktopClick(a.kind, m.vsX, m.vsY, { verify: true, screenRect: fdRect, restoreCursor: shouldRestoreCursor() });
                           execRes.push({ kind: a.kind, x: a.x, y: a.y, ok: Boolean(dr.ok), changed: dr.changed });
                         } else if (a.kind === 'move') {
                           const m = mapLocalToVirtualScreen(a.x, a.y, fdRect, fdVs);
                           const dr = await performDesktopMove(m.vsX, m.vsY, { focusHwnd: fdHwnd, screenRect: fdRect });
                           execRes.push({ kind: 'move', x: a.x, y: a.y, ok: Boolean(dr.ok) });
                         } else if (a.kind === 'click_text') {
-                          const dr = await performDesktopClickText(a.text, { verify: true, focusHwnd: fdHwnd, screenRect: fdRect });
+                          const dr = await performDesktopClickText(a.text, { verify: true, focusHwnd: fdHwnd, screenRect: fdRect, restoreCursor: shouldRestoreCursor() });
                           execRes.push({ kind: 'click_text', text: a.text, ok: Boolean(dr.ok), matchedText: dr.matchedText });
                         } else if (a.kind === 'key') {
                           const dr = await performDesktopKey(a.key, { verify: true, focusHwnd: fdHwnd, screenRect: fdRect });
@@ -3632,12 +3648,12 @@ export default {
                           execRes.push({ kind: 'hotkey', combo: a.combo, ok: Boolean(dr.ok) });
                         } else if (a.kind === 'scroll') {
                           const cm = mapLocalToVirtualScreen(0.5, 0.5, fdRect, fdVs);
-                          const dr = await performDesktopScroll(a.delta, { x: cm.vsX, y: cm.vsY, focusHwnd: fdHwnd, screenRect: fdRect });
+                          const dr = await performDesktopScroll(a.delta, { x: cm.vsX, y: cm.vsY, focusHwnd: fdHwnd, screenRect: fdRect, restoreCursor: shouldRestoreCursor() });
                           execRes.push({ kind: 'scroll', delta: a.delta, ok: Boolean(dr.ok) });
                         } else if (a.kind === 'drag') {
                           const m1 = mapLocalToVirtualScreen(a.x, a.y, fdRect, fdVs);
                           const m2 = mapLocalToVirtualScreen(a.toX, a.toY, fdRect, fdVs);
-                          const dr = await performDesktopDrag(m1.vsX, m1.vsY, m2.vsX, m2.vsY, { verify: true, screenRect: fdRect });
+                          const dr = await performDesktopDrag(m1.vsX, m1.vsY, m2.vsX, m2.vsY, { verify: true, screenRect: fdRect, restoreCursor: shouldRestoreCursor() });
                           execRes.push({ kind: 'drag', ok: Boolean(dr.ok), changed: dr.changed });
                         } else if (a.kind === 'wait') {
                           await new Promise((resW) => setTimeout(resW, a.ms));
@@ -4028,7 +4044,7 @@ export default {
                   '2) 若目标在下方编号列表里，必须优先用编号点击（最精准）：[[ACTION:{"kind":"mark","id":12,"label":"目标名"}]]。\n' +
                   '3) 无编号区域（如桌面图标/视频画面/游戏按钮）用标尺比例点击：打开桌面图标或文件必须用双击 [[ACTION:{"kind":"dclick","x":0.42,"y":0.68,"label":"图标名"}]]，普通按钮用 click；若下方无编号列表严禁编造 mark #N。\n' +
                   '4) 直线拖动用 {"kind":"drag","x":0.3,"y":0.5,"toX":0.7,"toY":0.5,"label":"拖动"}；旋转机关/轮盘（如纪念碑谷转轮）必须用圆弧拖动：[[ACTION:{"kind":"arc","cx":0.42,"cy":0.55,"radius":0.08,"startDeg":0,"sweepDeg":90,"label":"顺时针转90度"}]]（sweepDeg 正数顺时针、负数逆时针）。\n' +
-                  '5) 微调上次点击用 {"kind":"nudge","dx":0.04,"dy":0,"label":"向右微调"}；滚动 {"kind":"scroll","delta":-480,"label":"向下滚动"}；输入 {"kind":"type","text":"关键词","submit":true,"label":"输入"}；等待动画完成用 {"kind":"wait","ms":450,"label":"等人物走完"}。\n' +
+                  '5) 微调上次点击用 {"kind":"nudge","dx":0.04,"dy":0,"label":"向右微调"}；滚动 {"kind":"scroll","delta":-480,"label":"向下滚动"}；输入 {"kind":"type","text":"关键词","submit":true,"label":"输入"}；等待动画完成用 {"kind":"wait","ms":450,"label":"等人物走完"}。当前鼠标模式：' + (hudBus.getConfig().cursorMode === 'user' ? '你的鼠标（真实指针，操作后不弹回，最兼容游戏与悬停）' : '她的鼠标（虚拟准星，操作后弹回原位，不抢用户指针）') + '；若发现点击/拖动没生效或需要保留悬停，可用 {"kind":"cursor_mode","mode":"user","label":"切用真实鼠标"}（或 "ai" 切回虚拟鼠标）。\n' +
                   '6) 连续精细操作（Action Chunking）：如果一眼能看出连续几步（例如：先圆弧转90°→等400ms→点平台→点楼梯），**直接在同一条回复里按顺序输出多条 [[ACTION:...]]（最多 6 条）**，系统会毫秒级连贯执行，不必每点一下都停下来重问。\n' +
                   '7) 语音识别若有同音错字（如把屏幕上的“纪念碑谷”听成“纪念碑组”），直接结合画面纠错执行；若用户要求发 QQ 消息、查深度记忆/知识库/余额、改代码或调用主脑工具，先简短口语回应再附 [[DELEGATE:{"task":"具体任务"}]] 转交主脑。\n' +
                   '8) 若执行完本批动作后仍需看新画面继续下一步，在最后一条 JSON 中加 "continue":true；若你想把给用户看的字幕框挪到当前画面最空旷不遮挡的角落，可在句尾附 [[CAPTION_POS:top-left]]（可选 top-left / top-right / bottom-left / bottom-center / bottom-right）。'
@@ -4402,10 +4418,17 @@ export default {
               executedAction = { kind: 'type', length: act.text.length, submit: act.submit === true, ok: stepOk, changed: dr.changed, diffRatio: stepDiff };
               recordAction({ kind: 'type', label, localX: 0.5, localY: 0.5, vsX: 0.5, vsY: 0.5, ok: stepOk, changed: dr.changed, ts: Date.now() });
               console.log(`[see:action] step=${step} type len=${act.text.length} ok=${stepOk} changed=${dr.changed} diff=${stepDiff}`);
+            } else if (act.kind === 'cursor_mode') {
+              const cm = setCursorModeFromAgent((act as { mode?: unknown }).mode);
+              stepOk = cm.ok;
+              stepError = String(cm.error || '');
+              stepSummary = cm.ok ? `切换鼠标模式 → ${cm.mode === 'user' ? '真实鼠标' : '虚拟鼠标'}` : '切换鼠标模式失败';
+              spokenSummary = cm.ok ? (cm.mode === 'user' ? '我直接用你的鼠标试试' : '好，我切回自己的鼠标了') : '';
+              executedAction = { kind: 'cursor_mode', mode: cm.mode, ok: cm.ok };
             } else if (act.kind === 'scroll' && canControlNow()) {
               const delta = Number.isFinite(act.delta) ? Number(act.delta) : -480;
               const centerMapped = mapLocalToVirtualScreen(0.5, 0.5, capRect, capVs);
-              const dr = await performDesktopScroll(delta, { x: centerMapped.vsX, y: centerMapped.vsY, verify: true, focusHwnd, screenRect: capRect });
+              const dr = await performDesktopScroll(delta, { x: centerMapped.vsX, y: centerMapped.vsY, verify: true, focusHwnd, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
               stepOk = Boolean(dr.ok);
               stepError = String(dr.error || '');
               stepChanged = dr.changed;
@@ -4424,7 +4447,7 @@ export default {
               hudBus.setReticle({ kind: 'circle', x: centerM.vsX, y: centerM.vsY, label: label || `旋转 ${sweepD}°` });
               await new Promise((r) => setTimeout(r, 60));
               if (!canControlNow()) break;
-              const dr = await performDesktopArcDrag(centerM.vsX, centerM.vsY, rad, startD, sweepD, { verify: true, screenRect: capRect });
+              const dr = await performDesktopArcDrag(centerM.vsX, centerM.vsY, rad, startD, sweepD, { verify: true, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
               stepOk = Boolean(dr.ok);
               stepError = String(dr.error || '');
               stepChanged = dr.changed;
@@ -4441,7 +4464,7 @@ export default {
               hudBus.setReticle({ kind: 'arc_drag', x: fromM.vsX, y: fromM.vsY, toX: toM.vsX, toY: toM.vsY, label });
               await new Promise((r) => setTimeout(r, 75));
               if (!canControlNow()) break;
-              const dr = await performDesktopDrag(fromM.vsX, fromM.vsY, toM.vsX, toM.vsY, { verify: true, screenRect: capRect });
+              const dr = await performDesktopDrag(fromM.vsX, fromM.vsY, toM.vsX, toM.vsY, { verify: true, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
               stepOk = Boolean(dr.ok);
               stepError = String(dr.error || '');
               stepChanged = dr.changed;
@@ -4459,7 +4482,7 @@ export default {
                   hudBus.setReticle({ kind: 'click', x: targetMark.vsX, y: targetMark.vsY, label: `${targetMark.id}:${targetMark.name}` });
                   await new Promise((r) => setTimeout(r, 85));
                   if (!canControlNow()) break;
-                  let dr = await performDesktopClick('click', targetMark.vsX, targetMark.vsY, { verify: true, screenRect: capRect });
+                  let dr = await performDesktopClick('click', targetMark.vsX, targetMark.vsY, { verify: true, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
                   let method = 'sendinput';
                   if (dr.ok && dr.changed === false && canControlNow()) {
                     const inv = await performDesktopInvokePoint(targetMark.vsX, targetMark.vsY, { verify: true, screenRect: capRect });
@@ -4488,7 +4511,7 @@ export default {
               const ny = Math.max(0.01, Math.min(0.99, lastPointerAct.localY + (Number.isFinite(act.dy) ? Number(act.dy) : 0)));
               const mapped = mapLocalToVirtualScreen(nx, ny, capRect, capVs);
               hudBus.setReticle({ kind: 'click', x: mapped.vsX, y: mapped.vsY, label });
-              const dr = await performDesktopClick('click', mapped.vsX, mapped.vsY, { verify: true, screenRect: capRect });
+              const dr = await performDesktopClick('click', mapped.vsX, mapped.vsY, { verify: true, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
               stepOk = Boolean(dr.ok);
               stepError = String(dr.error || '');
               stepChanged = dr.changed;
@@ -4548,7 +4571,7 @@ export default {
                   hudBus.setReticle({ kind: rKind, x: finalMapped.vsX, y: finalMapped.vsY, label });
                   await new Promise((r) => setTimeout(r, 85));
                   if (!canControlNow()) break;
-                  const dr = await performDesktopClick(act.kind, finalMapped.vsX, finalMapped.vsY, { verify: doVerify, screenRect: capRect });
+                  const dr = await performDesktopClick(act.kind, finalMapped.vsX, finalMapped.vsY, { verify: doVerify, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
                   stepOk = Boolean(dr.ok);
                   stepError = String(dr.error || '');
                   stepChanged = dr.changed;

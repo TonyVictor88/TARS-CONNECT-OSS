@@ -38,6 +38,7 @@ param(
   [int]$ScrollDelta = -480,
   [int64]$FocusHwnd = 0,
   [switch]$VerifyDiff,
+  [switch]$NoRestoreCursor,
   [int]$RectLeft = 0,
   [int]$RectTop = 0,
   [int]$RectWidth = 0,
@@ -852,7 +853,7 @@ public static class TarsActWin {
     [TarsActWin]::SendMouseAbs($cpx, $cpy, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_LEFTDOWN, 0)
     Start-Sleep -Milliseconds 40
     [TarsActWin]::SendMouseAbs($cpx, $cpy, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_LEFTUP, 0)
-    if ($hasOrig) {
+    if ($hasOrig -and -not $NoRestoreCursor) {
       Start-Sleep -Milliseconds 45
       [void][TarsActWin]::SetCursorPos($orig.X, $orig.Y)
     }
@@ -964,7 +965,7 @@ public static class TarsActWin {
       Start-Sleep -Milliseconds 20
     }
     [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_WHEEL, $d)
-    if ($hasOrig) {
+    if ($hasOrig -and -not $NoRestoreCursor) {
       Start-Sleep -Milliseconds 35
       [void][TarsActWin]::SetCursorPos($orig.X, $orig.Y)
     }
@@ -1027,7 +1028,7 @@ public static class TarsActWin {
     }
     Start-Sleep -Milliseconds 45
     [TarsActWin]::SendMouseAbs($ex, $ey, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_LEFTUP, 0)
-    if ($hasOrig) {
+    if ($hasOrig -and -not $NoRestoreCursor) {
       Start-Sleep -Milliseconds 60
       [void][TarsActWin]::SetCursorPos($orig.X, $orig.Y)
     }
@@ -1057,7 +1058,7 @@ public static class TarsActWin {
     }
     Start-Sleep -Milliseconds 45
     [TarsActWin]::SendMouseAbs($tpx, $tpy, $vs.Left, $vs.Top, $vs.Width, $vs.Height, [TarsActWin]::MOUSEEVENTF_LEFTUP, 0)
-    if ($hasOrig) {
+    if ($hasOrig -and -not $NoRestoreCursor) {
       Start-Sleep -Milliseconds 55
       [void][TarsActWin]::SetCursorPos($orig.X, $orig.Y)
     }
@@ -1082,7 +1083,7 @@ public static class TarsActWin {
       Start-Sleep -Milliseconds 48
       [TarsActWin]::SendMouseAbs($px, $py, $vs.Left, $vs.Top, $vs.Width, $vs.Height, $upFlag, 0)
     }
-    if ($hasOrig) {
+    if ($hasOrig -and -not $NoRestoreCursor) {
       Start-Sleep -Milliseconds 70
       [void][TarsActWin]::SetCursorPos($orig.X, $orig.Y)
     }

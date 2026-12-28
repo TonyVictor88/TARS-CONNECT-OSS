@@ -32,6 +32,7 @@ export type LiveHudTtsBackend =
   | 'browser-speech';
 
 export type LiveHudFollowMode = 'orb' | 'bottom' | 'virtual-cursor' | 'mouse';
+export type LiveHudCursorMode = 'ai' | 'user';
 
 export interface LiveHudConfig {
   readonly mode: LiveHudMode;
@@ -63,6 +64,7 @@ export interface LiveHudConfig {
   readonly showSpeakerLabel: boolean;
   readonly autoSpeakReplies: boolean;
   readonly virtualCursorEnabled: boolean;
+  readonly cursorMode: LiveHudCursorMode;
   readonly followMode: LiveHudFollowMode;
 }
 
@@ -335,6 +337,7 @@ export const UPSTREAM_ECOSYSTEM: readonly UpstreamProjectRef[] = [
 ];
 
 const VALID_FOLLOW = new Set<LiveHudFollowMode>(['orb', 'bottom', 'virtual-cursor', 'mouse']);
+const VALID_CURSOR_MODES = new Set<LiveHudCursorMode>(['ai', 'user']);
 const VALID_MODES = new Set<LiveHudMode>(['companion', 'control', 'passive']);
 const VALID_ASR = new Set<LiveHudAsrBackend>([
   'browser-webspeech',
@@ -391,6 +394,7 @@ export const DEFAULT_LIVE_HUD_CONFIG: LiveHudConfig = {
   showSpeakerLabel: true,
   autoSpeakReplies: true,
   virtualCursorEnabled: true,
+  cursorMode: 'ai',
   followMode: 'orb',
 };
 
@@ -490,6 +494,13 @@ export function sanitizeLiveHudConfig(
     typeof input.autoSpeakReplies === 'boolean' ? input.autoSpeakReplies : base.autoSpeakReplies;
   const virtualCursorEnabled =
     typeof input.virtualCursorEnabled === 'boolean' ? input.virtualCursorEnabled : base.virtualCursorEnabled;
+
+  let cursorMode: LiveHudCursorMode = base.cursorMode || 'ai';
+  if ('cursorMode' in input && input.cursorMode !== undefined) {
+    const cm = String(input.cursorMode).trim() as LiveHudCursorMode;
+    if (!VALID_CURSOR_MODES.has(cm)) return { ok: false, error: 'invalid_cursor_mode', field: 'cursorMode' };
+    cursorMode = cm;
+  }
 
   let followMode = base.followMode;
   if ('followMode' in input && input.followMode !== undefined) {
@@ -606,6 +617,7 @@ export function sanitizeLiveHudConfig(
       showSpeakerLabel,
       autoSpeakReplies,
       virtualCursorEnabled,
+      cursorMode,
       followMode,
     },
   };
