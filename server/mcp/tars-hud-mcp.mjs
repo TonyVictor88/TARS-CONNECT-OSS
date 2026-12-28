@@ -82,11 +82,20 @@ const TOOLS = [
     name: 'hud_act',
     description:
       'Execute 1 to 6 chained mouse or keyboard desktop actions in the active window (requires Live HUD "control" mode + allowDesktop gate). ' +
-      'Coordinates x/y/cx/cy/toX/toY are normalized [0.0, 1.0] relative to the last hud_observe image. ' +
+      'Coordinates x/y/cx/cy/toX/toY accept [0.0..1.0] floats or [0..1000] integer grids relative to frameId (or the latest full hud_observe image). ' +
       'Supports click, click_text (WinRT OCR word-span centering), dclick (open desktop icons), rclick, move, mark (by UIA id), arc (circular wheel/crank rotation), drag, key, hold_key, key_down, key_up, release_all, focus_window, hotkey (ctrl+l/c/v/z/s...), type (Unicode text), scroll, wait.',
     inputSchema: {
       type: 'object',
       properties: {
+        frameId: {
+          type: 'string',
+          description: 'Optional immutable frameId returned by hud_observe / hud_ground to guarantee zero coordinate drift across zoomed or switched windows.',
+        },
+        coordSpace: {
+          type: 'string',
+          enum: ['norm', 'per1000', 'px'],
+          description: 'Optional coordinate scale: "norm" [0..1] (auto-accepts 0..1000), "per1000" [0..1000] integer grid, or "px" image pixels.',
+        },
         actions: {
           type: 'array',
           minItems: 1,
@@ -183,6 +192,25 @@ const TOOLS = [
     },
   },
   {
+    name: 'hud_ground',
+    description:
+      'Dedicated visual grounding locator: finds the exact [0..1000] integer & [0..1] normalized center coordinates of a named UI/game element (e.g. "center dial upper-left handle", "gold button") and returns a bound frameId ready for hud_act. Supports external UI-TARS/Qwen-VL via TARS_HUD_GROUNDING_URL or falls back to the active online multimodal model.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'Short precise visual description of the element to locate.' },
+        windowHint: { type: 'string', description: 'Optional target window title substring.' },
+        region: {
+          type: 'object',
+          description: 'Optional normalized [0..1] sub-region {x,y,w,h} to zoom before grounding.',
+          properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' } },
+          required: ['x', 'y', 'w', 'h'],
+        },
+      },
+      required: ['target'],
+    },
+  },
+  {
     name: 'hud_windows',
     description:
       'List all currently visible desktop application/game windows (title, foreground flag, bounds) so you can target any window with hud_observe(windowHint).',
@@ -216,11 +244,14 @@ async function handleToolCall(name, args) {
     const zoomBanner = res.isRegionZoom && res.region
       ? `ZOOMED_REGION(crop x=${res.region.x},y=${res.region.y},w=${res.region.w},h=${res.region.h}): ruler labels & ALL hud_act coordinates use the FULL window [0..1], NOT crop-relative.\n`
       : '';
+    const frameTag = res.frameId ? `frameId=${res.frameId} ` : '';
     const meta =
       zoomBanner +
+      frameTag +
       `mode=${res.mode} gateAllowed=${res.desktopGateAllowed} scope=${res.scope} ` +
       `window="${res.window?.title || ''}" size=${res.width}x${res.height}` +
       (rectInfo ? ` ${rectInfo}` : '') +
+      ' coords=[0..1 or 0..1000]' +
       (extra.length ? ` ${extra.join(' ')}` : '') +
       (res.behaviorHint ? `\n${res.behaviorHint}` : '') +
       (res.pendingSupplements?.length ? `\nUser live supplements: ${res.pendingSupplements.join(' ; ')}` : '') +
@@ -237,7 +268,27 @@ async function handleToolCall(name, args) {
     if (actions.length === 0) {
       return { isError: true, content: [{ type: 'text', text: 'hud_act requires non-empty actions array' }] };
     }
-    const res = await postTars('/api/see/hud/tool-act', 'hud-mode', { actions }, 25_000);
+    const res = await postTars('/api/see/hud/tool-act', 'hud-mode', {
+      actions,
+      ...(typeof args?.frameId === 'string' && args.frameId.trim() ? { frameId: args.frameId.trim() } : {}),
+      ...(typeof args?.coordSpace === 'string' ? { coordSpace: args.coordSpace } : {}),
+    }, 25_000);
+    return {
+      isError: res.ok === false,
+      content: [{ type: 'text', text: JSON.stringify(res) }],
+    };
+  }
+
+  if (name === 'hud_ground') {
+    const target = String(args?.target || '').trim();
+    if (!target) {
+      return { isError: true, content: [{ type: 'text', text: 'hud_ground requires non-empty target' }] };
+    }
+    const res = await postTars('/api/see/hud/tool-ground', 'hud-utterance', {
+      target,
+      ...(typeof args?.windowHint === 'string' && args.windowHint.trim() ? { windowHint: args.windowHint.trim() } : {}),
+      ...(args?.region && typeof args.region === 'object' ? { region: args.region } : {}),
+    }, 25_000);
     return {
       isError: res.ok === false,
       content: [{ type: 'text', text: JSON.stringify(res) }],

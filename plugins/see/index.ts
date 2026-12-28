@@ -55,6 +55,12 @@ import {
   shouldAutoEscalateToSystem2,
   updateTaskMemoryFromUser,
 } from '../../server/core/hud-brain-router.ts';
+import {
+  createHudFrameRegistry,
+  normalizeHudCoord,
+  parseGroundingReply,
+  type HudCoordSpace,
+} from '../../server/core/hud-frame-registry.ts';
 import { matchLocalShortcut } from '../../server/core/hud-local-shortcuts.ts';
 import { createStreamingTypeExtractor, parseCompactHudActions } from '../../server/core/hud-stream-type.ts';
 import {
@@ -2809,6 +2815,7 @@ export default {
     const pendingSupplements: string[] = [];
     const hudTaskMemory = createHudTaskMemory();
     let lastToolObs: Awaited<ReturnType<typeof observeDesktop>> | null = null;
+    const hudFrames = createHudFrameRegistry(16);
     let dshHudSpokeThisTurn = false;
     let hudObserveCountSinceCompact = 0;
     let aotCompactTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2816,6 +2823,7 @@ export default {
     const resetHudTaskMemory = (): void => {
       Object.assign(hudTaskMemory, createHudTaskMemory());
       lastToolObs = null;
+      hudFrames.clear();
       hudObserveCountSinceCompact = 0;
     };
     let lastInterruptTs = 0;
@@ -2922,6 +2930,19 @@ export default {
           } else {
             lastToolObs = { ...obs, rect: obs.rect, fullRect: obs.rect, imageBase64: undefined };
           }
+          const regFrame = (obs.rect && obs.vs && obs.vs.width > 0 && obs.vs.height > 0)
+            ? hudFrames.register({
+                scope: obs.scope || scope,
+                rect: obs.rect,
+                fullRect: fullRect || obs.rect,
+                vs: obs.vs,
+                width: obs.width || obs.rect.width,
+                height: obs.height || obs.rect.height,
+                hwnd: obs.window?.hwnd ?? null,
+                windowTitle: obs.window?.title || '',
+                isRegionZoom: isZoom,
+              })
+            : null;
           if (obs.imageBase64) recordFrame(obs.imageBase64, windowHint);
           if (hudObserveCountSinceCompact >= 8) scheduleIdleAotCompact(true);
           const winShort = String(obs.window?.title || '').slice(0, 32);
@@ -2936,6 +2957,7 @@ export default {
           const supp = pendingSupplements.splice(0, pendingSupplements.length);
           ctx.json(res, 200, {
             ok: true,
+            frameId: regFrame?.frameId || null,
             mode: cfg.mode,
             desktopGateAllowed: isDesktopGateAllowed(),
             scope: obs.scope,
@@ -2992,9 +3014,21 @@ export default {
             return ctx.json(res, 409, { ok: false, error: 'interrupted_by_user', hint: '用户刚刚喊停，请立刻停止鼠标操作并汇报当前状态。' });
           }
           const genAtStart = hudBus.getSnapshot().generation;
-          let capRect: ScreenRect | null = lastToolObs?.rect || null;
-          let capVs: ScreenRect | null = lastToolObs?.vs || null;
-          let focusHwnd = lastToolObs?.window?.hwnd || null;
+          const reqFrameId = typeof body?.frameId === 'string' && body.frameId.trim() ? body.frameId.trim() : '';
+          const coordSpaceRaw = typeof body?.coordSpace === 'string' ? body.coordSpace.trim().toLowerCase() : 'norm';
+          const coordSpace: HudCoordSpace =
+            coordSpaceRaw === 'per1000' || coordSpaceRaw === 'px' ? coordSpaceRaw : 'norm';
+          let boundFrame = reqFrameId ? hudFrames.get(reqFrameId) : hudFrames.latest();
+          if (reqFrameId && !boundFrame) {
+            return ctx.json(res, 409, { ok: false, error: 'frame_expired_observe_again', frameId: reqFrameId, hint: '所引用的截图 frameId 已过期，请重新调用 hud_observe。' });
+          }
+          let capRect: ScreenRect | null = (boundFrame ? boundFrame.fullRect : lastToolObs?.rect) || null;
+          let capVs: ScreenRect | null = (boundFrame ? boundFrame.vs : lastToolObs?.vs) || null;
+          let focusHwnd = (boundFrame ? boundFrame.hwnd : lastToolObs?.window?.hwnd) || null;
+          let refW = boundFrame?.width || lastToolObs?.width || capRect?.width || 1;
+          let refH = boundFrame?.height || lastToolObs?.height || capRect?.height || 1;
+          const normX = (v: unknown): number | null => normalizeHudCoord(v, coordSpace, refW);
+          const normY = (v: unknown): number | null => normalizeHudCoord(v, coordSpace, refH);
           const firstFocusAct = rawActs.some((a) => String((a as Record<string, unknown>)?.kind || '').trim().toLowerCase() === 'focus_window');
           const needsCoords = rawActs.some((a) => {
             const k = String((a as Record<string, unknown>)?.kind || '').trim().toLowerCase();
@@ -3034,6 +3068,18 @@ export default {
                 focusHwnd = dr.hwnd;
                 capRect = dr.rect;
                 capVs = dr.vs;
+                refW = dr.rect.width;
+                refH = dr.rect.height;
+                boundFrame = hudFrames.register({
+                  scope: 'window',
+                  rect: dr.rect,
+                  fullRect: dr.rect,
+                  vs: dr.vs,
+                  width: dr.rect.width,
+                  height: dr.rect.height,
+                  hwnd: dr.hwnd,
+                  windowTitle: dr.title || act.windowHint,
+                });
                 lastToolObs = {
                   ...(lastToolObs || { ok: true, scope: 'window' }),
                   scope: 'window',
@@ -3091,9 +3137,9 @@ export default {
               const dr = await performDesktopHoldKey(act.key, holdMs, { verify: doVerify, focusHwnd, screenRect: capRect });
               results.push({ kind: 'hold_key', key: act.key, ms: holdMs, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH长按 ${act.key} (${holdMs}ms)`, ok: Boolean(dr.ok) });
-            } else if (kind === 'move' && Number.isFinite(Number(act.x)) && Number.isFinite(Number(act.y))) {
-              const nx = Math.max(0, Math.min(1, Number(act.x)));
-              const ny = Math.max(0, Math.min(1, Number(act.y)));
+            } else if (kind === 'move' && normX(act.x) !== null && normY(act.y) !== null) {
+              const nx = normX(act.x)!;
+              const ny = normY(act.y)!;
               const m = mapLocalToVirtualScreen(nx, ny, capRect, capVs);
               hudBus.setStatus('acting', label || '悬停');
               hudBus.setReticle({ kind: 'circle', x: m.vsX, y: m.vsY, label: label || '悬停' });
@@ -3116,9 +3162,9 @@ export default {
               const dr = await performDesktopScroll(delta, { x: cm.vsX, y: cm.vsY, verify: doVerify, focusHwnd, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
               results.push({ kind: 'scroll', delta, ok: Boolean(dr.ok), changed: dr.changed, error: dr.error });
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH滚动 ${delta}`, ok: Boolean(dr.ok) });
-            } else if (kind === 'arc' && Number.isFinite(Number(act.cx)) && Number.isFinite(Number(act.cy))) {
-              const cx = Math.max(0, Math.min(1, Number(act.cx)));
-              const cy = Math.max(0, Math.min(1, Number(act.cy)));
+            } else if (kind === 'arc' && normX(act.cx) !== null && normY(act.cy) !== null) {
+              const cx = normX(act.cx)!;
+              const cy = normY(act.cy)!;
               const rad = Number.isFinite(Number(act.radius)) ? Number(act.radius) : 0.06;
               const startD = Number.isFinite(Number(act.startDeg)) ? Number(act.startDeg) : 0;
               const sweepD = Number.isFinite(Number(act.sweepDeg)) ? Number(act.sweepDeg) : 90;
@@ -3130,11 +3176,11 @@ export default {
               recordAction({ kind: 'arc', label, localX: cx, localY: cy, vsX: m.vsX, vsY: m.vsY, ok: Boolean(dr.ok), changed: dr.changed, ts: Date.now() });
               results.push({ kind: 'arc', cx, cy, radius: rad, startDeg: startD, sweepDeg: sweepD, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH圆弧 (${cx.toFixed(2)},${cy.toFixed(2)}) r=${rad.toFixed(2)} ${sweepD}°`, ok: Boolean(dr.ok) });
-            } else if (kind === 'drag' && Number.isFinite(Number(act.x)) && Number.isFinite(Number(act.y)) && Number.isFinite(Number(act.toX)) && Number.isFinite(Number(act.toY))) {
-              const x1 = Math.max(0, Math.min(1, Number(act.x)));
-              const y1 = Math.max(0, Math.min(1, Number(act.y)));
-              const x2 = Math.max(0, Math.min(1, Number(act.toX)));
-              const y2 = Math.max(0, Math.min(1, Number(act.toY)));
+            } else if (kind === 'drag' && normX(act.x) !== null && normY(act.y) !== null && normX(act.toX) !== null && normY(act.toY) !== null) {
+              const x1 = normX(act.x)!;
+              const y1 = normY(act.y)!;
+              const x2 = normX(act.toX)!;
+              const y2 = normY(act.toY)!;
               const m1 = mapLocalToVirtualScreen(x1, y1, capRect, capVs);
               const m2 = mapLocalToVirtualScreen(x2, y2, capRect, capVs);
               hudBus.setStatus('acting', label || '拖动');
@@ -3157,9 +3203,9 @@ export default {
               } else {
                 results.push({ kind: 'mark', id: act.id, ok: false, error: 'mark_not_found' });
               }
-            } else if ((kind === 'click' || kind === 'dclick' || kind === 'rclick') && Number.isFinite(Number(act.x)) && Number.isFinite(Number(act.y))) {
-              const nx = Math.max(0, Math.min(1, Number(act.x)));
-              const ny = Math.max(0, Math.min(1, Number(act.y)));
+            } else if ((kind === 'click' || kind === 'dclick' || kind === 'rclick') && normX(act.x) !== null && normY(act.y) !== null) {
+              const nx = normX(act.x)!;
+              const ny = normY(act.y)!;
               const m = mapLocalToVirtualScreen(nx, ny, capRect, capVs);
               hudBus.setStatus('acting', label);
               hudBus.setReticle({ kind: kind === 'dclick' ? 'double_click' : 'click', x: m.vsX, y: m.vsY, label });
@@ -3181,7 +3227,122 @@ export default {
               delayMs: 140,
             });
           }
-          ctx.json(res, 200, { ok: !aborted, aborted, results });
+          ctx.json(res, 200, { ok: !aborted, aborted, frameId: boundFrame?.frameId || null, coordSpace, results });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 25_000, delegateTokenGate: true });
+
+    // Dedicated Visual Grounding endpoint (decouples planning from pointing; supports external
+    // UI-TARS/Qwen-VL endpoint via TARS_HUD_GROUNDING_URL or falls back to online multimodal JSON).
+    ctx.addRoute('POST', '/api/see/hud/tool-ground', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['tool-ground', 'tool-observe', 'hud-utterance', 'utterance'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const target = typeof body?.target === 'string' ? body.target.trim().slice(0, 160) : '';
+          if (!target) return ctx.json(res, 400, { ok: false, error: 'target_required' });
+          const regRaw = body?.region as { x?: unknown; y?: unknown; w?: unknown; h?: unknown } | undefined;
+          const region =
+            regRaw && Number.isFinite(Number(regRaw.x)) && Number.isFinite(Number(regRaw.y)) &&
+            Number.isFinite(Number(regRaw.w)) && Number.isFinite(Number(regRaw.h))
+              ? { x: Number(regRaw.x), y: Number(regRaw.y), w: Number(regRaw.w), h: Number(regRaw.h) }
+              : null;
+          const windowHint = typeof body?.windowHint === 'string' ? body.windowHint.trim() : '';
+          const obs = await observeDesktop({
+            maxWidth: 1600,
+            quality: 90,
+            scope: windowHint ? 'window' : 'active',
+            windowHint: windowHint || undefined,
+            maxMarks: 0,
+            region,
+          }).catch(() => null);
+          if (!obs || !obs.ok || !obs.imageBase64 || !obs.rect || !obs.vs) {
+            return ctx.json(res, 502, { ok: false, error: obs?.error || 'observe_failed' });
+          }
+          const fullRect = obs.fullRect || obs.rect;
+          const snap = hudFrames.register({
+            scope: obs.scope || 'active',
+            rect: obs.rect,
+            fullRect,
+            vs: obs.vs,
+            width: obs.width || obs.rect.width,
+            height: obs.height || obs.rect.height,
+            hwnd: obs.window?.hwnd ?? null,
+            windowTitle: obs.window?.title || '',
+            isRegionZoom: Boolean(region || obs.isRegionZoom),
+          });
+          if (!snap.isRegionZoom) {
+            lastToolObs = { ...obs, rect: obs.rect, fullRect, imageBase64: undefined };
+          }
+          const extUrl = (process.env.TARS_HUD_GROUNDING_URL || '').trim().replace(/\/+$/, '');
+          const extModel = (process.env.TARS_HUD_GROUNDING_MODEL || 'ui-tars').trim();
+          const extKey = (process.env.TARS_HUD_GROUNDING_API_KEY || '').trim();
+          const online = discoverOnlineMultimodalCandidates(true);
+          const cands: Array<{ base: string; model: string; apiKey?: string; label: string }> = [];
+          if (extUrl) cands.push({ base: extUrl, model: extModel, apiKey: extKey || undefined, label: `grounder:${extModel}` });
+          for (const c of online) cands.push({ base: c.base, model: c.model, apiKey: c.apiKey, label: c.label });
+          if (cands.length === 0) return ctx.json(res, 503, { ok: false, error: 'no_grounding_backend' });
+
+          const prompt =
+            `Locate the exact center pixel of this UI/game element in the screenshot:\n` +
+            `TARGET: "${target}"\n` +
+            `Use the FULL-WINDOW coordinate ruler labels drawn on the image (0..1000 integer scale where 0=left/top, 1000=right/bottom). ` +
+            `Return ONLY strict JSON: {"x": <0..1000 integer>, "y": <0..1000 integer>, "coordSpace": "per1000", "confidence": <0..1>, "note": "<brief reason>"}`;
+          let lastErr = 'grounding_failed';
+          for (const cand of cands) {
+            try {
+              const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+              if (cand.apiKey) headers.Authorization = `Bearer ${cand.apiKey}`;
+              const r = await fetch(`${cand.base}/chat/completions`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  model: cand.model,
+                  messages: [{
+                    role: 'user',
+                    content: [
+                      { type: 'text', text: prompt },
+                      { type: 'image_url', image_url: { url: `data:${obs.mime || 'image/jpeg'};base64,${obs.imageBase64}` } },
+                    ],
+                  }],
+                  temperature: 0.0,
+                  max_tokens: 180,
+                }),
+                signal: AbortSignal.timeout(12_000),
+              });
+              if (!r.ok) { lastErr = `http_${r.status}`; continue; }
+              const j = (await r.json().catch(() => ({}))) as { choices?: Array<{ message?: { content?: string } }> };
+              const rawTxt = String(j?.choices?.[0]?.message?.content || '');
+              const parsed = parseGroundingReply(rawTxt);
+              if (!parsed) { lastErr = 'grounding_unparseable'; continue; }
+              const m = mapLocalToVirtualScreen(parsed.x, parsed.y, fullRect, obs.vs);
+              hudBus.pushTrace({
+                step: 1,
+                kind: 'observe',
+                summary: `精确定位「${target.slice(0, 20)}」→ (${Math.round(parsed.x * 1000)},${Math.round(parsed.y * 1000)}) [${snap.frameId}]`,
+                ok: true,
+              });
+              return ctx.json(res, 200, {
+                ok: true,
+                frameId: snap.frameId,
+                target,
+                x: Number(parsed.x.toFixed(4)),
+                y: Number(parsed.y.toFixed(4)),
+                x1000: Math.round(parsed.x * 1000),
+                y1000: Math.round(parsed.y * 1000),
+                vsX: m.vsX,
+                vsY: m.vsY,
+                confidence: parsed.confidence,
+                note: parsed.note,
+                backend: cand.label,
+              });
+            } catch (e) {
+              lastErr = String((e as Error)?.message || e);
+            }
+          }
+          ctx.json(res, 502, { ok: false, error: lastErr });
         },
       });
     }, { readOnly: false, timeoutMs: 25_000, delegateTokenGate: true });
