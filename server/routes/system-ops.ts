@@ -43,6 +43,7 @@ import type { PluginServiceDecl } from '../plugins/runtime.ts';
 import { recordAction } from '../data/local/action-log.ts';
 import { getLowPower } from '../data/local/low-power.ts';
 import { modeOf, resolveDesired, idleOf, setManualUp, suspendAndClear, clearSuspend } from '../data/local/service-mode.ts';
+import { instanceId } from '../instance.ts';
 import { SELF_PORT } from '../config.ts';
 import {
   MAX_GROUPS,
@@ -430,9 +431,16 @@ export function createSystemOpsHandlers(server: Server) {
       actionFrom: 'body',
       allowedActions: [...ALLOWED_ACTIONS],
       actionDeniedError: 'invalid_action',
-      handler: ({ action }) => {
+      handler: ({ action, body }) => {
         const act = (action || '').toLowerCase() as SystemAction;
-        if (act !== 'shutdown') return;
+        if (act !== 'shutdown') {
+          sendJson(res, 400, { ok: false, error: 'invalid_action' });
+          return;
+        }
+        if (body.instanceId !== undefined && body.instanceId !== instanceId) {
+          sendJson(res, 409, { ok: false, error: 'instance_mismatch' });
+          return;
+        }
 
         logOp('shutdown', process.pid, 'accepted');
         sendJson(res, 202, { ok: true, action: act, pid: process.pid, accepted: true });

@@ -32,7 +32,7 @@ async function fixture(t) {
   return withImports({
     ...isolatedLoader,
     '/server/data/local/action-log.ts': 'export function recordAction(){}',
-    '/server/data/local/bridge-client.ts': 'export const bridgeApi=(...args)=>globalThis.__seeBridge(...args)',
+    '/server/data/local/bridge-client.ts': 'export const bridgeApi=(...args)=>globalThis.__seeBridge(...args);export const probePort=async()=>false;',
     '/server/data/local/see.ts': 'export const seeShots=null,seeWatch=null,seeShotRaw=null,clearSeeShotsCache=null,createSeeCompanionController=()=>globalThis.__seeCompanion',
   }, async () => {
     const { createRuntime, issueBoundToken } = await import('../server/plugins/runtime.ts');
