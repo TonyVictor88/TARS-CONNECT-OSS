@@ -244,10 +244,10 @@ test('System 1/2 fusion: buildHudBrainPlan follows DSH route and blocks 4B tiny 
     tinyModel: 'gemma-4-e4b',
     onlineCandidates: online,
   });
-  assert.equal(pCloud.length, 2);
+  // auto + hard/think turn with cloud available -> strictly online multimodal ONLY (never falls back to small local models)
+  assert.equal(pCloud.length, 1);
   assert.equal(pCloud[0].lane, 'online-multimodal');
-  assert.equal(pCloud[1].lane, 'local-primary');
-  assert.ok(pCloud.every((c) => c.lane !== 'local-tiny'));
+  assert.ok(pCloud.every((c) => c.lane !== 'local-tiny' && c.lane !== 'local-primary'));
 
   // local mode -> :8080 FIRST, then online multimodal
   const pLocal = buildHudBrainPlan({

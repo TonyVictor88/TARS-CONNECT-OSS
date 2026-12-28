@@ -66,6 +66,8 @@ export interface LiveHudConfig {
   readonly virtualCursorEnabled: boolean;
   readonly cursorMode: LiveHudCursorMode;
   readonly followMode: LiveHudFollowMode;
+  readonly captionFontSize: number;
+  readonly captionVisible: boolean;
 }
 
 export interface SubtitleItem {
@@ -396,6 +398,8 @@ export const DEFAULT_LIVE_HUD_CONFIG: LiveHudConfig = {
   virtualCursorEnabled: true,
   cursorMode: 'ai',
   followMode: 'orb',
+  captionFontSize: 15,
+  captionVisible: true,
 };
 
 /** Enforce local loopback-only HTTP(S) endpoints to prevent SSRF or credential leakage. */
@@ -509,6 +513,16 @@ export function sanitizeLiveHudConfig(
     followMode = fm;
   }
 
+  let captionFontSize = Number.isFinite(Number(base.captionFontSize)) ? Number(base.captionFontSize) : 15;
+  if ('captionFontSize' in input && input.captionFontSize !== undefined) {
+    const fs = Number(input.captionFontSize);
+    if (!Number.isFinite(fs)) return { ok: false, error: 'invalid_caption_font_size', field: 'captionFontSize' };
+    captionFontSize = Math.round(Math.max(11, Math.min(24, fs)));
+  }
+
+  const captionVisible =
+    typeof input.captionVisible === 'boolean' ? input.captionVisible : (base.captionVisible !== false);
+
   let vadThreshold = base.vadThreshold;
   if ('vadThreshold' in input && input.vadThreshold !== undefined) {
     const n = Number(input.vadThreshold);
@@ -619,6 +633,8 @@ export function sanitizeLiveHudConfig(
       virtualCursorEnabled,
       cursorMode,
       followMode,
+      captionFontSize,
+      captionVisible,
     },
   };
 }
@@ -1054,6 +1070,10 @@ export function createLiveHudBus(
     };
     subtitles.push(item);
     while (subtitles.length > maxSubtitles) subtitles.shift();
+    if (config.captionVisible === false) {
+      config = { ...config, captionVisible: true };
+      emit({ type: 'config', config });
+    }
     emit({ type: 'subtitle', item });
     return item;
   }

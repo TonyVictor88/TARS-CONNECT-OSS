@@ -20,6 +20,7 @@ export interface HudBrainPlanInput {
   readonly hudMode: 'companion' | 'control' | 'passive';
   readonly withVision: boolean;
   readonly thinkMode: boolean;
+  readonly longHorizon?: boolean;
   readonly dshEffective?: 'cloud' | 'local' | null;
   readonly primaryBase: string;
   readonly primaryModel: string | null;
@@ -89,14 +90,50 @@ export function buildHudBrainPlan(input: HudBrainPlanInput): HudBrainCandidate[]
     });
   }
 
+  const forceCloudForHardTask =
+    input.routeMode !== 'local' &&
+    (input.longHorizon === true || input.thinkMode === true) &&
+    onlineList.length > 0;
+
+  if (forceCloudForHardTask) {
+    // Hard/long-horizon/game tasks MUST stay on capable cloud multimodal models when available;
+    // never silently fall back to small/3-bit local models.
+    return [...onlineList];
+  }
+
   const preferCloud =
     input.routeMode === 'cloud' ||
-    (input.routeMode === 'auto' && (input.dshEffective === 'cloud' || (input.thinkMode === true && onlineList.length > 0)));
+    (input.routeMode === 'auto' && input.dshEffective === 'cloud');
 
   if (preferCloud) {
     return [...onlineList, ...localPrimary, ...localTiny];
   }
   return [...localPrimary, ...onlineList, ...localTiny];
+}
+
+const GAME_TASK_RE = /(monument\s*valley|unity|unreal|steam|game|游戏|关卡|解谜|通关|过关|玩|压力板|机关|转盘|转杆|握把)/i;
+
+/**
+ * Identifies long-horizon or interactive game tasks that should never be routed
+ * to small quantized local models when a capable cloud multimodal model is configured.
+ */
+export function isLongHorizonOrGameTask(
+  text: string,
+  opts: {
+    mode: string;
+    hasActiveGoal: boolean;
+    windowTitle?: string;
+    marksCount?: number | null;
+    isCorrection?: boolean;
+    isMultiStep?: boolean;
+  },
+): boolean {
+  const s = String(text || '').trim();
+  if (opts.hasActiveGoal || opts.isCorrection || opts.isMultiStep) return true;
+  if (DEEP_PLAN_RE.test(s)) return true;
+  if (GAME_TASK_RE.test(opts.windowTitle || '') || GAME_TASK_RE.test(s)) return true;
+  if (opts.mode === 'control' && opts.marksCount === 0) return true;
+  return false;
 }
 
 /**

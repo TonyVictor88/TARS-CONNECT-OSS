@@ -134,6 +134,8 @@ $state = [hashtable]::Synchronized(@{
   ShowSpeakerLabel = $true
   VirtualCursorEnabled = $true
   FollowMode = 'orb'
+  CaptionFontSize = 15
+  CaptionVisible = $true
   Generation = 0
   SseConnected = $false
   Closing = $false
@@ -154,13 +156,13 @@ $state = [hashtable]::Synchronized(@{
   ReticleDirty = $false
 })
 
-# ==================== Window A: Fixed Always-Draggable Status Orb / Pill ====================
+# ==================== Window A: Rotated-Diamond Eye Emblem + Compact Control Bar ====================
 $orbXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="TARS ORB"
-        Width="300"
-        Height="50"
+        Width="316"
+        Height="68"
         WindowStyle="None"
         WindowStartupLocation="Manual"
         AllowsTransparency="True"
@@ -168,53 +170,96 @@ $orbXaml = @"
         Topmost="True"
         ShowInTaskbar="False"
         ResizeMode="NoResize">
-  <Border x:Name="OrbCard"
-          CornerRadius="3"
-          BorderBrush="#6658c4dc"
-          BorderThickness="1"
-          Background="#F00B1118"
-          Padding="8,4,6,4"
-          Margin="6"
-          Cursor="SizeAll">
-    <Border.Effect>
-      <DropShadowEffect x:Name="OrbGlow" BlurRadius="8" ShadowDepth="0" Color="#58c4dc" Opacity="0.18"/>
-    </Border.Effect>
-    <Grid x:Name="OrbDragBar" Background="Transparent">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="Auto"/>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="Auto"/>
-      </Grid.ColumnDefinitions>
-      <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Grid.Column="0">
-        <Rectangle x:Name="LedDot" Width="6" Height="6" Fill="#3fb950" Margin="0,0,6,0" VerticalAlignment="Center"/>
-        <TextBlock x:Name="OrbLabel" Text="TARS" FontFamily="Consolas" FontSize="11" FontWeight="SemiBold" Foreground="#58c4dc" VerticalAlignment="Center"/>
-        <Border x:Name="ModePill" Margin="6,0,0,0" Padding="4,1,4,1" CornerRadius="2" BorderBrush="#4458c4dc" BorderThickness="1" Background="#1458c4dc">
-          <TextBlock x:Name="ModeText" Text="只读" FontFamily="Microsoft YaHei UI" FontSize="9.5" Foreground="#b8dce8"/>
-        </Border>
-      </StackPanel>
-      <TextBlock x:Name="OrbStatus" Grid.Column="1" Text="" FontFamily="Microsoft YaHei UI" FontSize="9.5" Foreground="#e3b341" Margin="6,0,4,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-      <StackPanel Orientation="Horizontal" Grid.Column="2" VerticalAlignment="Center">
-        <Button x:Name="BtnStop" Content="停" ToolTip="打断 (Alt+Shift+X / Esc×2)" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,3,0" Background="#24f85149" Foreground="#ff9a95" BorderBrush="#66f85149" BorderThickness="1" Cursor="Hand"/>
-        <Button x:Name="BtnInput" Content="说" ToolTip="输入对话 (Alt+Shift+Space)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#1458c4dc" Foreground="#b9ecfa" BorderBrush="#4458c4dc" BorderThickness="1" Cursor="Hand"/>
-        <Button x:Name="BtnLock" Content="锁" ToolTip="切换穿透锁 (Alt+Shift+L)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#14ffffff" Foreground="#cfe4f0" BorderBrush="#35ffffff" BorderThickness="1" Cursor="Hand"/>
-        <Button x:Name="BtnClose" Content="×" ToolTip="关闭浮窗" FontFamily="Consolas" FontSize="11" Padding="4,0,4,1" Background="Transparent" Foreground="#9bb2c2" BorderBrush="Transparent" BorderThickness="0" Cursor="Hand"/>
-      </StackPanel>
+  <Grid x:Name="OrbDragBar" Background="Transparent" Cursor="SizeAll">
+    <!-- Right docked compact obsidian status & button bar -->
+    <Border x:Name="OrbCard"
+            Margin="34,17,8,17"
+            Height="34"
+            CornerRadius="3"
+            BorderBrush="#7758c4dc"
+            BorderThickness="1"
+            Background="#F504060A"
+            Padding="22,3,7,3">
+      <Border.Effect>
+        <DropShadowEffect x:Name="OrbGlow" BlurRadius="10" ShadowDepth="0" Color="#58c4dc" Opacity="0.24"/>
+      </Border.Effect>
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Grid.Column="0">
+          <Border x:Name="ModePill" Padding="5,1,5,1" CornerRadius="2" BorderBrush="#5558c4dc" BorderThickness="1" Background="#1A58c4dc">
+            <TextBlock x:Name="ModeText" Text="只读" FontFamily="Microsoft YaHei UI" FontSize="10" FontWeight="SemiBold" Foreground="#c8eef8"/>
+          </Border>
+        </StackPanel>
+        <TextBlock x:Name="OrbStatus" Grid.Column="1" Text="" FontFamily="Microsoft YaHei UI" FontSize="10" Foreground="#e3b341" Margin="6,0,4,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        <StackPanel Orientation="Horizontal" Grid.Column="2" VerticalAlignment="Center">
+          <Button x:Name="BtnStop" Content="停" ToolTip="打断 (Alt+Shift+X / Esc×2)" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,3,0" Background="#28f85149" Foreground="#ff9a95" BorderBrush="#77f85149" BorderThickness="1" Cursor="Hand"/>
+          <Button x:Name="BtnInput" Content="说" ToolTip="输入对话 (Alt+Shift+Space)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#1A58c4dc" Foreground="#c8f2fc" BorderBrush="#5558c4dc" BorderThickness="1" Cursor="Hand"/>
+          <Button x:Name="BtnLock" Content="锁" ToolTip="切换穿透锁 (Alt+Shift+L)" FontFamily="Microsoft YaHei UI" FontSize="9.5" Padding="5,1,5,1" Margin="0,0,2,0" Background="#18ffffff" Foreground="#d4e8f4" BorderBrush="#40ffffff" BorderThickness="1" Cursor="Hand"/>
+          <Button x:Name="BtnClose" Content="×" ToolTip="关闭浮窗" FontFamily="Consolas" FontSize="11.5" Padding="4,0,4,1" Background="Transparent" Foreground="#a8c2d2" BorderBrush="Transparent" BorderThickness="0" Cursor="Hand"/>
+        </StackPanel>
+      </Grid>
+    </Border>
+    <!-- Left rotated 45° Diamond Emblem housing the upright Virtual Eye & Companion Mode Icon -->
+    <Grid Width="42" Height="42" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="10,0,0,0">
+      <Border x:Name="DiamondFrame"
+              Width="40" Height="40"
+              CornerRadius="4"
+              Background="#FA04060A"
+              BorderBrush="#CC58c4dc"
+              BorderThickness="1.5"
+              RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform>
+          <RotateTransform Angle="45"/>
+        </Border.RenderTransform>
+        <Border.Effect>
+          <DropShadowEffect x:Name="DiamondGlow" BlurRadius="12" ShadowDepth="0" Color="#58c4dc" Opacity="0.35"/>
+        </Border.Effect>
+        <Border x:Name="DiamondInner"
+                Width="30" Height="30"
+                CornerRadius="2"
+                BorderBrush="#6658c4dc"
+                BorderThickness="0.8"
+                Background="Transparent"/>
+      </Border>
+      <!-- Upright vector eye icon centered inside the rotated diamond -->
+      <Canvas x:Name="EyeIcon" Width="26" Height="26" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+        <Path x:Name="EyeOutline"
+              Data="M 3,13 Q 13,5 23,13 Q 13,21 3,13 Z"
+              Stroke="#58c4dc"
+              StrokeThickness="1.4"
+              Fill="#2208121B"/>
+        <Ellipse x:Name="EyeIris" Width="8" Height="8" Canvas.Left="9" Canvas.Top="9" Stroke="#58c4dc" StrokeThickness="1.1" Fill="#3358c4dc"/>
+        <Ellipse x:Name="EyePupil" Width="4" Height="4" Canvas.Left="11" Canvas.Top="11" Fill="#d6f7ff"/>
+        <!-- Crosshair ticks shown in active control mode -->
+        <Canvas x:Name="ControlCrosshair" Width="26" Height="26" Visibility="Collapsed">
+          <Line X1="13" Y1="2" X2="13" Y2="6" Stroke="#e3b341" StrokeThickness="1.3"/>
+          <Line X1="13" Y1="20" X2="13" Y2="24" Stroke="#e3b341" StrokeThickness="1.3"/>
+          <Line X1="0" Y1="13" X2="3.5" Y2="13" Stroke="#e3b341" StrokeThickness="1.3"/>
+          <Line X1="22.5" Y1="13" X2="26" Y2="13" Stroke="#e3b341" StrokeThickness="1.3"/>
+        </Canvas>
+      </Canvas>
     </Grid>
-  </Border>
+    <!-- Tiny LED corner dot retained for state color compatibility -->
+    <Rectangle x:Name="LedDot" Width="5" Height="5" Fill="#3fb950" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="28.5,0,0,7" IsHitTestVisible="False"/>
+  </Grid>
 </Window>
 "@
 
-# ==================== Window C: Detached 100% Click-Through Subtitle Bubble ====================
+# ==================== Window C: High-Contrast Pure-Black Click-Through Subtitle Bubble ====================
 $captionXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="TARS CAPTION"
-        Width="440"
-        Height="64"
-        MinWidth="440"
-        MaxWidth="440"
-        MinHeight="44"
-        MaxHeight="280"
+        Width="460"
+        Height="72"
+        MinWidth="420"
+        MaxWidth="560"
+        MinHeight="46"
+        MaxHeight="360"
         SizeToContent="Manual"
         WindowStyle="None"
         WindowStartupLocation="Manual"
@@ -225,18 +270,21 @@ $captionXaml = @"
         ResizeMode="NoResize"
         IsHitTestVisible="False">
   <Border x:Name="CapBorder"
-          Width="436"
-          CornerRadius="3"
-          BorderBrush="#6658c4dc"
-          BorderThickness="1"
-          Background="#EC0B1118"
-          Padding="10,7,10,7"
-          Margin="2"
+          Width="452"
+          CornerRadius="4"
+          BorderBrush="#9958c4dc"
+          BorderThickness="1.2"
+          Background="#F704060A"
+          Padding="12,9,12,9"
+          Margin="4"
           VerticalAlignment="Top"
           IsHitTestVisible="False">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="12" ShadowDepth="0" Color="#000000" Opacity="0.72"/>
+    </Border.Effect>
     <StackPanel IsHitTestVisible="False">
       <StackPanel x:Name="SubBox" IsHitTestVisible="False"/>
-      <TextBlock x:Name="CapStatus" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="11" Foreground="#e3b341" Margin="0,4,0,0" TextWrapping="Wrap" IsHitTestVisible="False"/>
+      <TextBlock x:Name="CapStatus" Visibility="Collapsed" FontFamily="Microsoft YaHei UI" FontSize="11.5" Foreground="#e3b341" Margin="0,5,0,0" TextWrapping="Wrap" IsHitTestVisible="False"/>
     </StackPanel>
   </Border>
 </Window>
@@ -319,6 +367,13 @@ $orbWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader
 $orbCard = $orbWin.FindName('OrbCard')
 $orbGlow = $orbWin.FindName('OrbGlow')
 $orbDragBar = $orbWin.FindName('OrbDragBar')
+$diamondFrame = $orbWin.FindName('DiamondFrame')
+$diamondInner = $orbWin.FindName('DiamondInner')
+$diamondGlow = $orbWin.FindName('DiamondGlow')
+$eyeOutline = $orbWin.FindName('EyeOutline')
+$eyeIris = $orbWin.FindName('EyeIris')
+$eyePupil = $orbWin.FindName('EyePupil')
+$controlCrosshair = $orbWin.FindName('ControlCrosshair')
 $ledDot = $orbWin.FindName('LedDot')
 $modeText = $orbWin.FindName('ModeText')
 $orbStatus = $orbWin.FindName('OrbStatus')
@@ -332,12 +387,21 @@ $capBorder = $captionWin.FindName('CapBorder')
 $subBox = $captionWin.FindName('SubBox')
 $capStatus = $captionWin.FindName('CapStatus')
 
+function Get-CaptionWidth {
+  $fs = [Math]::Max(11.0, [Math]::Min(24.0, [double]$state.CaptionFontSize))
+  if ($fs -ge 20.0) { return 540.0 }
+  if ($fs -ge 17.0) { return 500.0 }
+  return 460.0
+}
+
 function Resize-CaptionBubble {
   if (-not $capBorder) { return }
-  $capBorder.Measure((New-Object System.Windows.Size(436, 272)))
+  $cw = Get-CaptionWidth
+  $capBorder.Width = $cw - 8.0
+  $capBorder.Measure((New-Object System.Windows.Size(($cw - 8.0), 350)))
   $dh = [double]$capBorder.DesiredSize.Height
-  $wantH = [Math]::Min(280.0, [Math]::Max(44.0, [Math]::Ceiling($dh) + 6.0))
-  $captionWin.Width = 440.0
+  $wantH = [Math]::Min(360.0, [Math]::Max(46.0, [Math]::Ceiling($dh) + 8.0))
+  $captionWin.Width = $cw
   if ([Math]::Abs($captionWin.Height - $wantH) -gt 1.0) { $captionWin.Height = $wantH }
 }
 
@@ -695,6 +759,8 @@ $ssePs.Runspace = $sseRunspace
                   $shared.ShowSpeakerLabel = [bool]$payload.config.showSpeakerLabel
                   if ($null -ne $payload.config.virtualCursorEnabled) { $shared.VirtualCursorEnabled = [bool]$payload.config.virtualCursorEnabled }
                   if ($payload.config.followMode) { $shared.FollowMode = [string]$payload.config.followMode }
+                  if ($null -ne $payload.config.captionFontSize) { $shared.CaptionFontSize = [Math]::Max(11, [Math]::Min(24, [int]$payload.config.captionFontSize)) }
+                  if ($null -ne $payload.config.captionVisible) { $shared.CaptionVisible = [bool]$payload.config.captionVisible }
                 }
                 if ($null -ne $payload.generation) { $shared.Generation = [int]$payload.generation }
                 $shared.Subtitles.Clear()
@@ -735,6 +801,9 @@ $ssePs.Runspace = $sseRunspace
                   $shared.ShowSpeakerLabel = [bool]$payload.config.showSpeakerLabel
                   if ($null -ne $payload.config.virtualCursorEnabled) { $shared.VirtualCursorEnabled = [bool]$payload.config.virtualCursorEnabled }
                   if ($payload.config.followMode) { $shared.FollowMode = [string]$payload.config.followMode }
+                  if ($null -ne $payload.config.captionFontSize) { $shared.CaptionFontSize = [Math]::Max(11, [Math]::Min(24, [int]$payload.config.captionFontSize)) }
+                  if ($null -ne $payload.config.captionVisible) { $shared.CaptionVisible = [bool]$payload.config.captionVisible }
+                  $shared.Dirty = $true
                   $shared.ConfigDirty = $true
                 }
               }
@@ -891,9 +960,10 @@ $orbWin.Add_SourceInitialized({
 
 # Caption window is ALWAYS 100% click-through (never blocks dragging or apps underneath!)
 $captionWin.Add_SourceInitialized({
-  $ch = (New-Object System.Windows.Interop.WindowInteropHelper($captionWin)).Handle
-  [TarsHudWin32]::SetClickThrough($ch, $true)
-  [TarsHudWin32]::ExcludeFromCapture($ch)
+  $script:capHwndRef = (New-Object System.Windows.Interop.WindowInteropHelper($captionWin)).Handle
+  [TarsHudWin32]::SetClickThrough($script:capHwndRef, $true)
+  [TarsHudWin32]::ExcludeFromCapture($script:capHwndRef)
+  [TarsHudWin32]::PinTopMost($script:capHwndRef)
 })
 
 $inputWin.Add_SourceInitialized({
@@ -1009,16 +1079,41 @@ $uiTimer.Add_Tick({
   $glowColor = ([System.Windows.Media.ColorConverter]::ConvertFromString($glowColorHex))
   $orbGlow.Color = $glowColor
   $orbCard.BorderBrush = $glowBrush
+  if ($diamondFrame) { $diamondFrame.BorderBrush = $glowBrush }
+  if ($diamondInner) { $diamondInner.BorderBrush = $glowBrush }
+  if ($diamondGlow) { $diamondGlow.Color = $glowColor }
+  if ($eyeOutline) { $eyeOutline.Stroke = $glowBrush }
+  if ($eyeIris) { $eyeIris.Stroke = $glowBrush }
+  if ($controlCrosshair) {
+    $controlCrosshair.Visibility = if ($state.Mode -eq 'control') { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+  }
   if ($agentBusy -or $isSpeakingNow) {
     $periodDiv = if ([string]$state.AgentStatus -in @('acting', 'retrying')) { 1100000.0 } else { 2200000.0 }
     $wave = 0.5 + 0.5 * [Math]::Sin($nowUtc.Ticks / $periodDiv)
     $orbGlow.BlurRadius = 6.0 + ($wave * 10.0)
     $orbGlow.Opacity = 0.25 + ($wave * 0.65)
+    if ($diamondGlow) {
+      $diamondGlow.BlurRadius = 10.0 + ($wave * 12.0)
+      $diamondGlow.Opacity = 0.35 + ($wave * 0.55)
+    }
+    if ($eyePupil) {
+      $scanX = [Math]::Sin($nowUtc.Ticks / 1900000.0) * 1.8
+      [System.Windows.Controls.Canvas]::SetLeft($eyePupil, 11.0 + $scanX)
+      [System.Windows.Controls.Canvas]::SetTop($eyePupil, 11.0)
+    }
     $ledDot.Fill = $glowBrush
     $ledDot.Opacity = 0.45 + ($wave * 0.55)
   } else {
     $orbGlow.BlurRadius = 5.0
-    $orbGlow.Opacity = if ($state.Mode -eq 'control') { 0.26 } else { 0.14 }
+    $orbGlow.Opacity = if ($state.Mode -eq 'control') { 0.28 } else { 0.16 }
+    if ($diamondGlow) {
+      $diamondGlow.BlurRadius = if ($state.Mode -eq 'control') { 12.0 } else { 9.0 }
+      $diamondGlow.Opacity = if ($state.Mode -eq 'control') { 0.45 } else { 0.28 }
+    }
+    if ($eyePupil) {
+      [System.Windows.Controls.Canvas]::SetLeft($eyePupil, 11.0)
+      [System.Windows.Controls.Canvas]::SetTop($eyePupil, 11.0)
+    }
     $ledDot.Opacity = 1.0
   }
   $btnStop.Visibility = if ($agentBusy -or $isSpeakingNow) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
@@ -1049,12 +1144,13 @@ $uiTimer.Add_Tick({
       $start = [Math]::Max(0, $count - 4)
       for ($i = $start; $i -lt $count; $i++) {
         $it = $state.Subtitles[$i]
+        $baseFs = [Math]::Max(11.0, [Math]::Min(24.0, [double]$state.CaptionFontSize))
         $tb = New-Object System.Windows.Controls.TextBlock
         $tb.TextWrapping = [System.Windows.TextWrapping]::Wrap
         $tb.FontFamily = New-Object System.Windows.Media.FontFamily('Microsoft YaHei UI')
-        $tb.FontSize = if ($i -eq ($count - 1)) { 13 } else { 11 }
+        $tb.FontSize = if ($i -eq ($count - 1)) { $baseFs } else { [Math]::Max(11.0, $baseFs - 2.0) }
         $tb.Opacity = if ($i -eq ($count - 1)) { 1.0 } else { 0.80 }
-        $tb.Margin = New-Object System.Windows.Thickness(0, 1, 0, 1)
+        $tb.Margin = New-Object System.Windows.Thickness(0, 1.5, 0, 1.5)
         if ($state.ShowSpeakerLabel) {
           $rWho = New-Object System.Windows.Documents.Run("[$($it.speaker)] ")
           $rWho.FontFamily = New-Object System.Windows.Media.FontFamily('Consolas')
@@ -1098,8 +1194,9 @@ $uiTimer.Add_Tick({
       $capStatus.Visibility = [System.Windows.Visibility]::Collapsed
     }
   }
-  $idleSec = ($nowUtc - $state.LastSubUtc).TotalSeconds
-  $showCap = ($agentBusy -or $isSpeakingNow -or ($state.StatusFlash -and $nowUtc -lt $state.StatusFlashUntil) -or ($state.Subtitles.Count -gt 0 -and $idleSec -lt 25.0))
+  # Agent-controlled caption lifetime: stays visible until Vivian hides it via [[CAPTION_HIDE]]
+  # or captionVisible=false (or user hides HUD with Alt+Shift+H). Always shown while busy/speaking.
+  $showCap = ($agentBusy -or $isSpeakingNow -or ($state.StatusFlash -and $nowUtc -lt $state.StatusFlashUntil) -or ([bool]$state.CaptionVisible -and $state.Subtitles.Count -gt 0))
   $script:capCurOpacity = if ($showCap) { 1.0 } else { 0.0 }
   $captionWin.Opacity = $script:capCurOpacity
   $wantCapVis = if ($showCap) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
@@ -1247,9 +1344,9 @@ $uiTimer.Add_Tick({
 
   # Dynamic Subtitle Bubble Tracking (Skydive-style smooth follow: AI cursor when active -> user mouse when idle)
   if ($capCurOpacity -gt 0.01) {
-    $cw = 440.0
+    $cw = Get-CaptionWidth
     if ([Math]::Abs($captionWin.Width - $cw) -gt 2.0) { $captionWin.Width = $cw }
-    $ch = if ($captionWin.ActualHeight -gt 24 -and $captionWin.ActualHeight -le 300) { $captionWin.ActualHeight } else { 88.0 }
+    $ch = if ($captionWin.ActualHeight -gt 24 -and $captionWin.ActualHeight -le 360) { $captionWin.ActualHeight } else { 88.0 }
     $vsL = [System.Windows.SystemParameters]::VirtualScreenLeft
     $vsT = [System.Windows.SystemParameters]::VirtualScreenTop
     $vsR = $vsL + [System.Windows.SystemParameters]::VirtualScreenWidth
@@ -1355,11 +1452,6 @@ $retWin.Show()
 $retWin.Visibility = [System.Windows.Visibility]::Collapsed
 $inputWin.Show()
 $inputWin.Visibility = [System.Windows.Visibility]::Collapsed
-$captionWin.Add_SourceInitialized({
-  $script:capHwndRef = (New-Object System.Windows.Interop.WindowInteropHelper($captionWin)).Handle
-  [TarsHudWin32]::SetClickThrough($script:capHwndRef, $true)
-  [TarsHudWin32]::PinTopMost($script:capHwndRef)
-})
 $captionWin.Show()
 $captionWin.Visibility = [System.Windows.Visibility]::Collapsed
 $uiTimer.Start()

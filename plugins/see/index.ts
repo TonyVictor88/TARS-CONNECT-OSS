@@ -49,6 +49,7 @@ import {
   createHudTaskMemory,
   formatElapsedBehaviorHint,
   formatTaskMemoryForPrompt,
+  isLongHorizonOrGameTask,
   isReadOnlyQuestion,
   recordTaskMemoryStep,
   shouldAutoEscalateToSystem2,
@@ -3122,6 +3123,67 @@ export default {
       });
     }, { readOnly: false, timeoutMs: 25_000, delegateTokenGate: true });
 
+    const applyCaptionDirectives = (raw: string): string => {
+      let out = String(raw || '');
+      const hideRe = /\[\[CAPTION_HIDE\]\]/gi;
+      if (hideRe.test(out)) {
+        out = out.replace(hideRe, '');
+        const r = hudBus.updateConfig({ captionVisible: false });
+        if (r.ok) saveHudConfig(r.config);
+      }
+      const styleRe = /\[\[CAPTION_STYLE:(\{[^\]]*\})\]\]/gi;
+      let m: RegExpExecArray | null;
+      while ((m = styleRe.exec(out)) !== null) {
+        try {
+          const parsed = JSON.parse(m[1]) as { fontSize?: unknown; visible?: unknown };
+          const patch: Record<string, unknown> = {};
+          if (parsed.fontSize !== undefined && Number.isFinite(Number(parsed.fontSize))) {
+            patch.captionFontSize = Math.round(Math.max(11, Math.min(24, Number(parsed.fontSize))));
+          }
+          if (typeof parsed.visible === 'boolean') {
+            patch.captionVisible = parsed.visible;
+          }
+          if (Object.keys(patch).length > 0) {
+            const r = hudBus.updateConfig(patch);
+            if (r.ok) saveHudConfig(r.config);
+          }
+        } catch {
+          /* ignore malformed caption style directive */
+        }
+      }
+      return out.replace(styleRe, '').trim();
+    };
+
+    ctx.addRoute('POST', '/api/see/hud/tool-caption-style', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['tool-caption-style', 'hud-tool-caption-style', 'hud-config', 'config'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const patch: Record<string, unknown> = {};
+          if (body?.fontSize !== undefined && Number.isFinite(Number(body.fontSize))) {
+            patch.captionFontSize = Math.round(Math.max(11, Math.min(24, Number(body.fontSize))));
+          }
+          if (typeof body?.visible === 'boolean') {
+            patch.captionVisible = body.visible;
+          }
+          if (Object.keys(patch).length === 0) {
+            return ctx.json(res, 400, { ok: false, error: 'empty_caption_style_patch' });
+          }
+          const updated = hudBus.updateConfig(patch);
+          if (!updated.ok) return ctx.json(res, 400, { ok: false, error: updated.error });
+          const persisted = saveHudConfig(updated.config);
+          ctx.json(res, 200, {
+            ok: true,
+            captionFontSize: updated.config.captionFontSize,
+            captionVisible: updated.config.captionVisible,
+            persisted,
+          });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
+
     ctx.addRoute('POST', '/api/see/hud/tool-caption-pos', async (req, res) => {
       await handleWrite(req, res, {
         pluginId: 'see',
@@ -3375,15 +3437,25 @@ export default {
           const wantsVisualOrAct = cfg.attachWatchContext !== false;
           const isCorrection = /(偏了|歪了|错了|不对|不行|没点到|没点下去|没点过去|没反应|重试|再试|再点|重来|重新定位|往左|往右|往上|往下|点了没)/.test(text);
           const isMultiStep = /(然后|接着|再帮我|先.*再|打开.*并|搜.*点|搜索|帮我找|步骤|计划)/.test(text);
-          // FlashCUA dual-lane latency tiering: simple actions/chat use fast_react (low effort, compact tokens);
-          // puzzles, corrections, multi-step plans, or stuck retries escalate to deep_plan (high effort, 10K budget).
-          const latencyDecision = classifyHudLatencyTier(text, {
+          const isLongHorizon = isLongHorizonOrGameTask(text, {
             mode: cfg.mode,
+            hasActiveGoal: Boolean(hudTaskMemory.goal),
+            windowTitle: String(lastToolObs?.window?.title || ''),
+            marksCount: lastToolObs ? (lastToolObs.marks?.length ?? 0) : null,
             isCorrection,
             isMultiStep,
-            consecutiveNoChange: 0,
-            shortcutMatched: false,
           });
+          // FlashCUA dual-lane latency tiering: simple actions/chat use fast_react (low effort, compact tokens);
+          // puzzles, games, long-horizon tasks, corrections, or multi-step plans force deep_plan on capable cloud models.
+          const latencyDecision = isLongHorizon
+            ? { tier: 'deep_plan' as const, reasoningEffort: 'high' as const, maxTokens: 10240, reason: 'long_horizon_or_game' }
+            : classifyHudLatencyTier(text, {
+                mode: cfg.mode,
+                isCorrection,
+                isMultiStep,
+                consecutiveNoChange: 0,
+                shortcutMatched: false,
+              });
           const needsThinking = latencyDecision.tier === 'deep_plan';
 
           // Route 2 Fast Path: if continuous 1 FPS Gemini Live stream is active (and not an explicit System 2 tool delegation),
@@ -3670,7 +3742,7 @@ export default {
                     }
                     const fdMs = Date.now() - brainStartedAt;
                     const activePersona = loadActivePersona();
-                    const cleanFd = parsed.cleanText;
+                    const cleanFd = applyCaptionDirectives(parsed.cleanText);
                     let fdSub: SubtitleItem | null = null;
                     let fdChunks: unknown[] = [];
                     if (cleanFd) {
@@ -3866,6 +3938,7 @@ export default {
               hudMode: cfg.mode,
               withVision,
               thinkMode,
+              longHorizon: isLongHorizon,
               dshEffective,
               primaryBase,
               primaryModel: chosenPrimary || null,
@@ -4050,7 +4123,7 @@ export default {
                   '5) 微调上次点击用 {"kind":"nudge","dx":0.04,"dy":0,"label":"向右微调"}；滚动 {"kind":"scroll","delta":-480,"label":"向下滚动"}；输入 {"kind":"type","text":"关键词","submit":true,"label":"输入"}；等待动画完成用 {"kind":"wait","ms":450,"label":"等人物走完"}。当前鼠标模式：' + (hudBus.getConfig().cursorMode === 'user' ? '你的鼠标（真实指针，操作后不弹回，最兼容游戏与悬停）' : '她的鼠标（虚拟准星，操作后弹回原位，不抢用户指针）') + '；若发现点击/拖动没生效或需要保留悬停，可用 {"kind":"cursor_mode","mode":"user","label":"切用真实鼠标"}（或 "ai" 切回虚拟鼠标）。\n' +
                   '6) 连续精细操作（Action Chunking）：如果一眼能看出连续几步（例如：先圆弧转90°→等400ms→点平台→点楼梯），**直接在同一条回复里按顺序输出多条 [[ACTION:...]]（最多 6 条）**，系统会毫秒级连贯执行，不必每点一下都停下来重问。\n' +
                   '7) 语音识别若有同音错字（如把屏幕上的“纪念碑谷”听成“纪念碑组”），直接结合画面纠错执行；若用户要求发 QQ 消息、查深度记忆/知识库/余额、改代码或调用主脑工具，先简短口语回应再附 [[DELEGATE:{"task":"具体任务"}]] 转交主脑。\n' +
-                  '8) 若执行完本批动作后仍需看新画面继续下一步，在最后一条 JSON 中加 "continue":true；若你想把给用户看的字幕框挪到当前画面最空旷不遮挡的角落，可在句尾附 [[CAPTION_POS:top-left]]（可选 top-left / top-right / bottom-left / bottom-center / bottom-right）。'
+                  '8) 若执行完本批动作后仍需看新画面继续下一步，在最后一条 JSON 中加 "continue":true；你还可以完全自主控制给用户看的字幕框：挪位置 [[CAPTION_POS:top-left]]（可选 top-left / top-right / bottom-left / bottom-center / bottom-right），调字号或显示 [[CAPTION_STYLE:{"fontSize":17}]]（范围 12–22），觉得不需要继续挂字幕时发送 [[CAPTION_HIDE]]（新回复会自动重新显示）。'
                 : '指向/圈选控件时可在句尾附加 [[ACTION:{"kind":"circle","x":0.42,"y":0.68,"label":"目标"}]]（或 box/arrow/highlight）。',
               recentActionHint,
               obs?.window?.title ? `目标窗口：${obs.window.title}` : '',
@@ -4255,7 +4328,7 @@ export default {
                 /* best-effort caption anchor */
               }
             }
-            const parsed = parseHudReplyAndActions(brainRes.raw.replace(/\[\[CAPTION_POS:[^\]]+\]\]/gi, ''));
+            const parsed = parseHudReplyAndActions(applyCaptionDirectives(brainRes.raw).replace(/\[\[CAPTION_POS:[^\]]+\]\]/gi, ''));
             const combinedThink = [brainRes.reasoning, parsed.thinking].filter(Boolean).join(' ').slice(0, 400);
             hudBus.pushTrace({
               step,

@@ -3541,6 +3541,12 @@ function buildLiveHudDock(ui, ctx, state) {
     if (c && c.cursorMode && cursorModeSelect && cursorModeSelect.value !== c.cursorMode) {
       cursorModeSelect.value = c.cursorMode;
     }
+    if (c && Number.isFinite(Number(c.captionFontSize)) && captionSizeSelect) {
+      const targetSz = String(Math.round(Number(c.captionFontSize)));
+      if (Array.from(captionSizeSelect.options).some((o) => o.value === targetSz) && captionSizeSelect.value !== targetSz) {
+        captionSizeSelect.value = targetSz;
+      }
+    }
     const asrOk = Boolean(hudState.probes.asr && hudState.probes.asr.reachable);
     asrBadge.textContent = asrOk ? 'ASR 就绪' : 'ASR 离线';
     asrBadge.style.color = asrOk ? 'var(--ok)' : 'var(--fg-3)';
@@ -3889,6 +3895,36 @@ function buildLiveHudDock(ui, ctx, state) {
   followWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-family:var(--font-mono);color:var(--fg-2);';
   followWrap.append(ui.el('span', null, '字幕位置'), followSelect);
   followWrap.setAttribute('data-tars-tip', '桌面浮窗停靠模式：固定底栏 / 跟随 AI 虚拟鼠标 / 跟随本机鼠标（自动防边缘裁剪）');
+  const captionSizeWrap = ui.el('label');
+  captionSizeWrap.style.cssText = 'display:inline-flex;align-items:center;gap:5px;font-family:var(--font-mono);font-size:11px;color:var(--fg-2);';
+  const captionSizeSelect = ui.el('select');
+  captionSizeSelect.className = 'nav-grp-select';
+  captionSizeSelect.style.cssText = 'height:24px;padding:0 20px 0 6px;border:1px solid var(--line-strong);background:var(--surface);color:var(--fg);font-family:var(--font-mono);font-size:11px;';
+  [
+    ['12', '12px'],
+    ['14', '14px'],
+    ['15', '15px (默认)'],
+    ['17', '17px'],
+    ['20', '20px'],
+    ['22', '22px'],
+  ].forEach(([v, lbl]) => {
+    const o = ui.el('option', null, lbl);
+    o.value = v;
+    captionSizeSelect.appendChild(o);
+  });
+  captionSizeSelect.value = '15';
+  captionSizeSelect.addEventListener('change', async () => {
+    const prev = String((hudState.config && hudState.config.captionFontSize) || 15);
+    const next = Number(captionSizeSelect.value);
+    const res = await saveHudPatch({ captionFontSize: next });
+    if (res && res.ok) {
+      setNote(msgEl, res.data && res.data.persisted !== false, `字幕字号已设为 ${next}px（Vivian 也可按需自动调整）。`);
+    } else {
+      captionSizeSelect.value = prev;
+    }
+  });
+  captionSizeWrap.append(ui.el('span', null, '字幕字号'), captionSizeSelect);
+  captionSizeWrap.setAttribute('data-tars-tip', '高对比纯黑背景字幕字号；Vivian 也可在对话中自动调整字号与何时隐藏');
   const cuaWrap = ui.el('span');
   cuaWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-family:var(--font-mono);color:var(--fg-2);';
   cuaWrap.append(ui.el('span', null, '操控引擎'), cuaSelect);
@@ -3956,7 +3992,7 @@ function buildLiveHudDock(ui, ctx, state) {
   });
   cursorModeWrap.append(ui.el('span', null, '鼠标控制'), cursorModeSelect);
   cursorModeWrap.setAttribute('data-tars-tip', '她的鼠标：操作后弹回原位不抢指针；我的鼠标：直接移动真实指针不弹回（游戏/拖拽/悬停更稳定），Vivian 也可按需自行切换');
-  optsRow.append(voiceWrap, brainRouteWrap, followWrap, resetPosBtn, cuaWrap, cursorModeWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
+  optsRow.append(voiceWrap, brainRouteWrap, followWrap, captionSizeWrap, resetPosBtn, cuaWrap, cursorModeWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
 
   /* --- 音频设备选择（收纳进设置抽屉） --- */
   const devPanel = ui.el('div');

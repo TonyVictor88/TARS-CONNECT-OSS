@@ -109,3 +109,28 @@ test('28-11 & HUD-02: fast-direct supports non-streaming JSON + fallback & built
   assert.match(see, /else if \(r\.ok\) \{\s*const j = \(await r\.json\(\)\.catch/);
   assert.match(see, /const isRepeatedSideEffect = Boolean\(stepSig && stepSig === lastSideEffectSig && !explicitDone\);/);
 });
+
+test('hud redesign: rotated diamond-eye, deep black caption, adjustable font, agent lifetime & long-horizon cloud guard', () => {
+  const ov = read('scripts/live-hud-overlay.ps1');
+  assert.match(ov, /<RotateTransform Angle="45"\/>/);
+  assert.match(ov, /x:Name="EyeOutline"/);
+  assert.match(ov, /x:Name="EyePupil"/);
+  assert.match(ov, /x:Name="ControlCrosshair"/);
+  assert.match(ov, /Background="#F704060A"/);
+  assert.doesNotMatch(ov, /\$idleSec -lt 25\.0/);
+
+  const bus = read('server/core/live-hud-bus.ts');
+  assert.match(bus, /readonly captionFontSize: number;/);
+  assert.match(bus, /readonly captionVisible: boolean;/);
+  assert.match(bus, /if \(config\.captionVisible === false\)/);
+
+  const router = read('server/core/hud-brain-router.ts');
+  assert.match(router, /export function isLongHorizonOrGameTask\(/);
+  assert.match(router, /if \(forceCloudForHardTask\) \{\s*[\s\S]{0,160}return \[\.\.\.onlineList\];/);
+
+  const see = read('plugins/see/index.ts');
+  assert.match(see, /\/api\/see\/hud\/tool-caption-style/);
+  assert.match(see, /CAPTION_HIDE/);
+  assert.match(see, /CAPTION_STYLE/);
+  assert.match(see, /longHorizon: isLongHorizon,/);
+});

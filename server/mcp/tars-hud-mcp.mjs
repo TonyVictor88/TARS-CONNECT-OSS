@@ -141,13 +141,23 @@ const TOOLS = [
   {
     name: 'hud_caption_pos',
     description:
-      'Move the user-facing TARS CAPTION bubble to an unobtrusive perimeter corner of the screen (never affects AI screenshots).',
+      'Move the user-facing TARS CAPTION bubble to an unobtrusive perimeter corner of the screen, and optionally adjust its font size (11-24) or hide/show visibility (never affects AI screenshots).',
     inputSchema: {
       type: 'object',
       properties: {
         anchor: {
           type: 'string',
           enum: ['auto', 'top-left', 'top-right', 'bottom-left', 'bottom-center', 'bottom-right'],
+        },
+        fontSize: {
+          type: 'integer',
+          minimum: 11,
+          maximum: 24,
+          description: 'Optional subtitle font size in px (11-24).',
+        },
+        visible: {
+          type: 'boolean',
+          description: 'Optional visibility toggle (false hides the caption bubble until your next message).',
         },
       },
       required: ['anchor'],
@@ -244,9 +254,16 @@ async function handleToolCall(name, args) {
   if (name === 'hud_caption_pos') {
     const anchor = String(args?.anchor || 'auto').trim().toLowerCase();
     const res = await postTars('/api/see/hud/tool-caption-pos', 'hud-config', { anchor }, 6000);
+    let styleRes = null;
+    if (args?.fontSize !== undefined || typeof args?.visible === 'boolean') {
+      styleRes = await postTars('/api/see/hud/tool-caption-style', 'hud-config', {
+        ...(args?.fontSize !== undefined ? { fontSize: Number(args.fontSize) } : {}),
+        ...(typeof args?.visible === 'boolean' ? { visible: args.visible } : {}),
+      }, 6000);
+    }
     return {
-      isError: res.ok === false,
-      content: [{ type: 'text', text: JSON.stringify(res) }],
+      isError: res.ok === false || (styleRes && styleRes.ok === false),
+      content: [{ type: 'text', text: JSON.stringify(styleRes ? { ...res, style: styleRes } : res) }],
     };
   }
 
