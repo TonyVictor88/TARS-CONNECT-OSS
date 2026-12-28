@@ -27,6 +27,7 @@ import argparse
 import io
 import os
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -899,6 +900,13 @@ def create_app(
 
 
 def main() -> None:
+    # Guard against pythonw.exe / detached headless launches where sys.stdout/stderr are None,
+    # which otherwise crashes uvicorn.logging.DefaultFormatter (NoneType has no attribute 'isatty').
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
     parser = argparse.ArgumentParser(description="TARS SenseVoice + Silero VAD + WASAPI Sidecar")
     parser.add_argument("--model-dir", required=True, help="SenseVoice ONNX directory")
     parser.add_argument("--vad-model", default="", help="Optional silero_vad.onnx path")
@@ -920,7 +928,7 @@ def main() -> None:
     recognizer = _build_recognizer(model_dir, args.num_threads, args.language)
     print(f"[sensevoice] Ready in {(time.perf_counter()-t0)*1000:.0f} ms | VAD={bool(vad_path and vad_path.is_file())} | WASAPI={pyaudio is not None}")
     app = create_app(recognizer, vad_path, args.tars_origin)
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning", use_colors=False)
 
 
 if __name__ == "__main__":

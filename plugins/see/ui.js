@@ -3852,7 +3852,17 @@ function buildLiveHudDock(ui, ctx, state) {
     }
   }
 
-  ctrlRow.append(duplexBtn, overlayBtn, liveStreamBtn, lockBtn, loopbackBtn, voiceToggleBtn, interruptBtn, settingsBtn);
+  const asrQuickToggleBtn = pseudoButton(ui, '启动 ASR', 'see-obs-btn is-primary', () => {
+    void runAsrService(audioDevState.asrReachable ? 'restart' : 'start');
+  });
+  asrQuickToggleBtn.setAttribute('data-tars-tip', '一键启动或重启本地 SenseVoice 语音识别服务 (:6006)');
+  const asrQuickStopBtn = pseudoButton(ui, '停 ASR', 'see-obs-btn is-danger', () => {
+    void runAsrService('stop');
+  });
+  asrQuickStopBtn.style.display = 'none';
+  asrQuickStopBtn.setAttribute('data-tars-tip', '停止本地 SenseVoice 语音识别服务 (:6006)');
+
+  ctrlRow.append(asrQuickToggleBtn, asrQuickStopBtn, duplexBtn, overlayBtn, liveStreamBtn, lockBtn, loopbackBtn, voiceToggleBtn, interruptBtn, settingsBtn);
 
   const advRow = ui.el('div');
   advRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
@@ -3932,12 +3942,14 @@ function buildLiveHudDock(ui, ctx, state) {
     const lbl = labelMap[action] || action;
     devStatus.textContent = `正在${lbl} :6006…`;
     devStatus.style.color = 'var(--fg-2)';
+    setNote(msgEl, null, `正在${lbl} SenseVoice 语音识别 (:6006)…`);
     const res = await postWithWriteGate(ctx, {
       pluginId: 'see', family: 'see', action: 'hud-asr-service',
       url: '/api/see/hud/asr-service', body: { action }, timeoutMs: 22_000,
     });
     if (!res.ok) {
-      setNote(msgEl, false, String(res.detail || res.error || `语音引擎${lbl}失败`));
+      const detail = (res.data && (res.data.detail || res.data.error)) || res.detail || res.error || `语音引擎${lbl}失败`;
+      setNote(msgEl, false, String(detail));
     } else {
       const okTxt = action === 'stop' ? 'SenseVoice :6006 已停止。' : `SenseVoice :6006 已${lbl}并在线。`;
       setNote(msgEl, true, okTxt);
@@ -4026,6 +4038,9 @@ function buildLiveHudDock(ui, ctx, state) {
   }
 
   function renderAudioDevButtons() {
+    asrQuickToggleBtn.textContent = audioDevState.asrReachable ? '重启 ASR' : '启动 ASR';
+    asrQuickToggleBtn.className = audioDevState.asrReachable ? 'see-obs-btn is-ghost' : 'see-obs-btn is-primary';
+    asrQuickStopBtn.style.display = audioDevState.asrReachable ? '' : 'none';
     duplexBtn.textContent = audioDevState.micListening ? '停止双工语音' : '开启双工语音';
     duplexBtn.className = audioDevState.micListening ? 'see-obs-btn is-warn' : 'see-obs-btn is-primary';
     loopbackBtn.textContent = audioDevState.loopbackListening ? '停止原声字幕' : '原声字幕';

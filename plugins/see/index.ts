@@ -111,7 +111,7 @@ import {
 import { handleWrite } from '../../server/plugins/write-gate.ts';
 import { readPersistedLiteRuntimeConfig } from '../../server/runtime/builtin-brains.ts';
 import { findListenerPid } from '../../server/data/local/proc.ts';
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
 export function guardSeeControlAction(
   action: EmbodimentAction,
@@ -1874,14 +1874,16 @@ export default {
       const repoRoot = process.cwd();
       const parentDir = path.dirname(repoRoot);
       const scriptPath = path.join(repoRoot, 'scripts', 'sensevoice-server.py');
+      // Prefer python.exe over pythonw.exe: Node spawn(..., { windowsHide: true }) already hides
+      // the console window cleanly, whereas pythonw.exe sets sys.stdout/stderr=None and crashes uvicorn.
       const pyCandidates = [
         process.env.TARS_ASR_PYTHON,
-        path.join(repoRoot, '.venv', 'Scripts', 'pythonw.exe'),
-        path.join(parentDir, 'voice-lab', 'tools', 'asr-venv', 'Scripts', 'pythonw.exe'),
         path.join(repoRoot, '.venv', 'Scripts', 'python.exe'),
         path.join(parentDir, 'voice-lab', 'tools', 'asr-venv', 'Scripts', 'python.exe'),
+        path.join(repoRoot, '.venv', 'Scripts', 'pythonw.exe'),
+        path.join(parentDir, 'voice-lab', 'tools', 'asr-venv', 'Scripts', 'pythonw.exe'),
       ].filter((p): p is string => Boolean(p && existsSync(p)));
-      const pythonBin = pyCandidates[0] || 'pythonw';
+      const pythonBin = pyCandidates[0] || 'python';
       const modelCandidates = [
         process.env.TARS_ASR_MODEL_DIR,
         path.join(parentDir, 'voice-lab', 'models', 'sensevoice-int8', 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17'),
@@ -1894,11 +1896,13 @@ export default {
         path.join(repoRoot, 'vivian', 'home', 'speech-to-text', 'sensevoice', 'models', 'silero', 'silero_vad.onnx'),
         path.join(repoRoot, 'user-data', 'models', 'silero_vad.onnx'),
       ].filter((p): p is string => Boolean(p && existsSync(p)));
+      const hotwordsPath = path.join(repoRoot, 'user-data', 'asr-hotwords.json');
       return {
         scriptPath: existsSync(scriptPath) ? scriptPath : null,
         pythonBin,
         modelDir: modelCandidates[0] || null,
         vadModel: vadCandidates[0] || null,
+        hotwordsFile: existsSync(hotwordsPath) ? hotwordsPath : null,
       };
     }
 
@@ -1978,42 +1982,78 @@ export default {
         rt.scriptPath,
         '--model-dir', rt.modelDir,
         ...(rt.vadModel ? ['--vad-model', rt.vadModel] : []),
+        ...(rt.hotwordsFile ? ['--hotwords-file', rt.hotwordsFile] : []),
         '--tars-origin', 'http://127.0.0.1:3210',
         '--host', host,
         '--port', port,
       ];
-      const useWindowless = process.platform === 'win32' && !/pythonw\.exe$/i.test(rt.pythonBin);
-      const child = useWindowless
-        ? spawn('powershell.exe', [
-            '-NoProfile', '-WindowStyle', 'Hidden', '-Command',
-            `Start-Process -FilePath '${rt.pythonBin.replace(/'/g, "''")}' -ArgumentList @(${args.map((a) => `'${a.replace(/'/g, "''")}'`).join(',')}) -WindowStyle Hidden`,
-          ], {
-            env: { ...process.env, PYTHONUNBUFFERED: '1' },
-            stdio: 'ignore',
-            windowsHide: true,
-          })
-        : spawn(rt.pythonBin, args, {
-            env: { ...process.env, PYTHONUNBUFFERED: '1' },
-            stdio: 'ignore',
-            detached: true,
-            windowsHide: true,
-          });
-      if (!useWindowless) child.unref();
-      child.on('exit', () => {
+      const logDir = path.join(process.cwd(), 'logs');
+      const logPath = path.join(logDir, 'sensevoice-asr.log');
+      let logFd: number | null = null;
+      try {
+        mkdirSync(logDir, { recursive: true });
+        logFd = openSync(logPath, 'w');
+      } catch {
+        logFd = null;
+      }
+      const child = spawn(rt.pythonBin, args, {
+        env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' },
+        stdio: logFd !== null ? ['ignore', logFd, logFd] : 'ignore',
+        detached: true,
+        windowsHide: true,
+      });
+      if (logFd !== null) {
+        try { closeSync(logFd); } catch { /* ignore */ }
+      }
+      let earlyExitCode: number | null = null;
+      let spawnErrMsg = '';
+      child.on('error', (err) => {
+        spawnErrMsg = err instanceof Error ? err.message : String(err);
+      });
+      child.on('exit', (code) => {
+        earlyExitCode = code ?? -1;
         if (ownedAsrProc === child) ownedAsrProc = null;
       });
+      child.unref();
       ownedAsrProc = child;
 
-      const deadline = Date.now() + 14_000;
+      const readTailLog = (): string => {
+        try {
+          if (!existsSync(logPath)) return '';
+          return readFileSync(logPath, 'utf8').trim().split(/\r?\n/).slice(-3).join(' | ').slice(0, 220);
+        } catch {
+          return '';
+        }
+      };
+
+      const deadline = Date.now() + 18_000;
       while (Date.now() < deadline) {
+        if (spawnErrMsg) {
+          return { ok: false, running: false, error: 'asr_spawn_failed', detail: `启动失败：${spawnErrMsg}` };
+        }
         const probe = await probeHudEndpoint(endpoint);
         if (probe.reachable) {
           const synced = await syncSavedAudioToAsr(endpoint);
           return { ok: true, running: true, pid: child.pid ?? null, synced };
         }
-        await new Promise((r) => setTimeout(r, 350));
+        if (earlyExitCode !== null) {
+          const tail = readTailLog();
+          return {
+            ok: false,
+            running: false,
+            error: 'asr_exited_early',
+            detail: `SenseVoice 进程提前退出 (code=${earlyExitCode})${tail ? `：${tail}` : ''}`,
+          };
+        }
+        await new Promise((r) => setTimeout(r, 300));
       }
-      return { ok: false, running: false, error: 'asr_start_timeout', detail: 'SenseVoice 启动超时，请检查 Python 环境（sherpa-onnx / pyaudiowpatch）' };
+      const tail = readTailLog();
+      return {
+        ok: false,
+        running: false,
+        error: 'asr_start_timeout',
+        detail: `SenseVoice 启动超时${tail ? `：${tail}` : '，请检查 logs/sensevoice-asr.log'}`,
+      };
     }
 
     ctx.addRoute('POST', '/api/see/hud/asr-service', async (req, res) => {
