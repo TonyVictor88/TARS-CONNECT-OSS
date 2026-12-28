@@ -3572,7 +3572,13 @@ function buildLiveHudDock(ui, ctx, state) {
     });
     if (res.ok && res.data && res.data.config) {
       hudState.config = res.data.config;
+      if (res.data.activeBrain) hudState.activeBrain = res.data.activeBrain;
       renderMeta();
+      if (patch && Object.prototype.hasOwnProperty.call(patch, 'brainRouteMode') && !res.data.activeBrain) {
+        apiGet('/api/see/hud/state').then((st) => {
+          if (st && st.activeBrain) { hudState.activeBrain = st.activeBrain; renderMeta(); }
+        }).catch(() => { /* ignore transient refresh error */ });
+      }
       if (res.data.persisted === false) {
         setNote(msgEl, false, '模式已临时生效，但落盘保存失败（重启后可能恢复旧值）。');
       }
@@ -3736,6 +3742,18 @@ function buildLiveHudDock(ui, ctx, state) {
     }
   };
 
+  const seenSpeechKeys = new Set();
+  const markSpeechSeen = (gen, chunk, idx) => {
+    const cid = chunk && (chunk.id || chunk.seq != null) ? String(chunk.id || chunk.seq) : `${idx}:${String(chunk?.text || '').trim()}`;
+    const key = `${gen}:${cid}`;
+    if (seenSpeechKeys.has(key)) return false;
+    seenSpeechKeys.add(key);
+    if (seenSpeechKeys.size > 120) {
+      const oldest = seenSpeechKeys.values().next().value;
+      if (oldest !== undefined) seenSpeechKeys.delete(oldest);
+    }
+    return true;
+  };
   const sendUtterance = async (text) => {
     setNote(msgEl, null, '正在发送伴随字幕至当前主脑…');
     const res = await postWithWriteGate(ctx, {
@@ -3743,14 +3761,16 @@ function buildLiveHudDock(ui, ctx, state) {
       url: '/api/see/hud/utterance', body: { text, forwardToBrain: true, fromMic: false }, timeoutMs: 120_000,
     });
     if (!res.ok) {
-      setNote(msgEl, false, String(res.error || '发送失败'));
+      if (typeof inp !== 'undefined' && inp && !inp.value.trim()) inp.value = text;
+      setNote(msgEl, false, `${String(res.error || '发送失败')}（已恢复草稿）`);
       return;
     }
     setNote(msgEl, true, res.data && res.data.interrupted ? '本轮回复已被打断。' : '伴随字幕已同步。');
     if (res.data && Array.isArray(res.data.speechChunks) && res.data.speechChunks.length) {
       const gen = res.data.generation != null ? Number(res.data.generation) : hudState.generation;
       hudState.generation = gen;
-      void speakQueuePipelined(res.data.speechChunks, gen);
+      const fresh = res.data.speechChunks.filter((c, i) => markSpeechSeen(gen, c, i));
+      if (fresh.length) void speakQueuePipelined(fresh, gen);
     }
   };
 
@@ -3853,7 +3873,7 @@ function buildLiveHudDock(ui, ctx, state) {
     });
     if (res.ok) {
       hudState.liveStream = (res.data && res.data.liveStream) || null;
-      renderHudConfig();
+      renderMeta();
       setNote(msgEl, true, running ? '已停止 1fps 实时视频流。' : '已开启 1fps 实时视频流（持续看屏，闲置 3 分钟自动断开）。');
     } else {
       const detail = (res.data && (res.data.detail || res.data.error)) || res.error || '连接失败';
@@ -4165,15 +4185,18 @@ function buildLiveHudDock(ui, ctx, state) {
     }
     const d = res.data || {};
     if (d.config) hudState.config = d.config;
-    const s = d.sidecarState || d.config || {};
-    audioDevState.micListening = s.micListening === true;
-    audioDevState.loopbackListening = s.loopbackListening === true;
+    const s = d.sidecarState || {};
+    audioDevState.micListening = d.sidecarSynced ? (s.micListening === true) : false;
+    audioDevState.loopbackListening = d.sidecarSynced ? (s.loopbackListening === true) : false;
     renderAudioDevButtons();
     renderMeta();
+    const persistWarn = d.persisted === false ? '（落盘失败，重启后可能恢复旧值）' : '';
     setNote(
       msgEl,
-      true,
-      d.sidecarSynced ? '音频设备与监听设置已实时同步到 SenseVoice :6006。' : '已保存设备偏好（待 :6006 启动后自动生效）。',
+      Boolean(d.sidecarSynced) && d.persisted !== false,
+      d.sidecarSynced
+        ? `音频设备与监听设置已实时同步到 SenseVoice :6006${persistWarn}。`
+        : `SenseVoice :6006 未就绪，当前未开始采集（偏好${d.persisted === false ? '未保存' : '已保存，待启动后生效'}）。`,
     );
   }
 
@@ -4189,7 +4212,10 @@ function buildLiveHudDock(ui, ctx, state) {
     inp.value = '';
     void sendUtterance(v);
   };
-  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendNow(); });
+  inp.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229 || e.repeat) return;
+    if (e.key === 'Enter') sendNow();
+  });
   sendRow.append(inp, pseudoButton(ui, '发送', 'see-obs-btn is-primary', sendNow));
 
   wrap.append(head, ctrlRow, drawer, feed, traceDetails, sendRow, msgEl, audioEl);
@@ -4257,19 +4283,40 @@ function buildLiveHudDock(ui, ctx, state) {
           if (data && Array.isArray(data.chunks) && data.chunks.length) {
             const gen = Number(data.generation || hudState.generation);
             hudState.generation = gen;
-            void speakQueuePipelined(data.chunks, gen);
+            const fresh = data.chunks.filter((c, i) => markSpeechSeen(gen, c, i));
+            if (fresh.length) void speakQueuePipelined(fresh, gen);
           }
         } catch { /* ignore malformed SSE */ }
       });
       es.addEventListener('interrupt', (ev) => {
+        let reason = '';
         try {
           const data = JSON.parse(ev.data);
           if (data && data.generation != null) hudState.generation = Number(data.generation);
           else hudState.generation += 1;
+          reason = String((data && data.reason) || '');
         } catch {
           hudState.generation += 1;
         }
         stopLocalAudio();
+        if (reason === 'slot_switch') {
+          hudState.subtitles = [];
+          hudState.traces = [];
+          seenSpeechKeys.clear();
+          renderFeed();
+          renderTraces();
+          apiGet('/api/see/hud/state').then((st) => {
+            if (!st) return;
+            hudState.config = st.config || hudState.config;
+            hudState.subtitles = Array.isArray(st.subtitles) ? st.subtitles : [];
+            hudState.traces = Array.isArray(st.traces) ? st.traces : [];
+            hudState.activeBrain = st.activeBrain || hudState.activeBrain;
+            hudState.generation = Number(st.generation || 0);
+            renderMeta();
+            renderFeed();
+            renderTraces();
+          }).catch(() => { /* ignore transient refresh */ });
+        }
       });
       es.addEventListener('mode', (ev) => {
         try {

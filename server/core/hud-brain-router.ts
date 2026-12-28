@@ -231,17 +231,23 @@ export function updateTaskMemoryFromUser(
   }
   mem.paused = false;
   const stale = mem.updatedAt > 0 && nowMs - mem.updatedAt > 15 * 60 * 1000;
+  const isCasualChitchat = /^(你好|您好|嗨|哈喽|早安|早上好|中午好|晚上好|晚安|在吗|在不在|在嘛|谢谢|多谢|哈哈+|呵呵+|嗯+|哦+|啊+|好吧|行吧|知道了|没事|拜拜|hi|hello|hey|ok|thanks)[。！!.,，\s~～?？]*$/i.test(s);
   const explicitNewGoal = /^(帮我|给我|现在|接下来|换一个|换个|打开|启动|去玩|开始玩|去搜|搜索|查一下)/.test(s);
   const isContinuation = intentKind === 'supplement' || /^(继续|再|然后|接着|偏了|歪了|错了|不对|重试|重来|点那|点这|转|按|按住)/.test(s);
 
-  if (!mem.goal || stale || (explicitNewGoal && !isContinuation)) {
-    if (stale) {
-      mem.userHints = [];
-      mem.milestones = [];
-    }
+  if (stale) {
+    mem.goal = '';
+    mem.userHints = [];
+    mem.milestones = [];
+  }
+  if (isCasualChitchat && !mem.goal) {
+    mem.updatedAt = nowMs;
+    return mem;
+  }
+  if ((!mem.goal && !isCasualChitchat) || (explicitNewGoal && !isContinuation)) {
     mem.goal = s.slice(0, 120);
     mem.startedAt = mem.startedAt || nowMs;
-  } else {
+  } else if (!isCasualChitchat) {
     const cleanHint = s.slice(0, 80);
     if (mem.userHints[mem.userHints.length - 1] !== cleanHint) {
       mem.userHints.push(cleanHint);

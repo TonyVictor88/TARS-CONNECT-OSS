@@ -1585,6 +1585,7 @@ export default {
         personaCache = null;
         recentActions = [];
         lastWindowHint = null;
+        activeLiveCleanup?.();
         hudBus.interrupt('slot_switch');
         cleanupHudActiveExecution();
         resetHudTaskMemory();
@@ -1839,7 +1840,7 @@ export default {
           }
           const updated = hudBus.updateConfig(patch);
           if (!updated.ok) return ctx.json(res, 400, { ok: false, error: updated.error, field: updated.field });
-          saveHudConfig(updated.config);
+          const persisted = saveHudConfig(updated.config);
 
           let sidecarSynced = false;
           let sidecarError: string | null = null;
@@ -1869,6 +1870,7 @@ export default {
           }
           ctx.json(res, 200, {
             ok: true,
+            persisted,
             config: updated.config,
             sidecarSynced,
             sidecarState,
@@ -2479,6 +2481,7 @@ export default {
               });
             }
             const persona = loadActivePersona();
+            const liveSlot = activeHudSlotId;
             const sysInst = [
               persona.personaText
                 ? `【你的身份与人设】\n${persona.personaText}`
@@ -2497,6 +2500,7 @@ export default {
               idleTimeoutMs: 180_000,
               tools: [buildDesktopToolDeclaration()],
               onTranscriptDelta: (delta, source) => {
+                if (liveSession !== session || readCurrentSlotId() !== liveSlot) return;
                 if (source !== 'model' || !delta) return;
                 hudBus.setStatus('thinking', '流式回应中…');
                 livePendingSpeech += delta;
@@ -2513,6 +2517,7 @@ export default {
                 }
               },
               onTurnComplete: (fullText) => {
+                if (liveSession !== session || readCurrentSlotId() !== liveSlot) return;
                 const cfgNow = hudBus.getConfig();
                 const tailClean = parseHudReplyAndActions(livePendingSpeech).cleanText;
                 const toEmit = liveSpokenAny ? tailClean : parseHudReplyAndActions(fullText).cleanText;
@@ -2529,11 +2534,13 @@ export default {
                 hudBus.setStatus('idle', '');
               },
               onInterrupted: () => {
+                if (liveSession !== session || readCurrentSlotId() !== liveSlot) return;
                 livePendingSpeech = '';
                 liveSpokenAny = false;
                 hudBus.interrupt('live_barge_in');
               },
               onFunctionCall: async (call) => {
+                if (liveSession !== session || readCurrentSlotId() !== liveSlot) return;
                 if (call.name !== 'desktop_action') {
                   session.sendFunctionResult(call.callId, call.name, { ok: false, error: 'unknown_tool' }, true);
                   return;
@@ -2605,11 +2612,15 @@ export default {
 
             // Start continuous 1 FPS screen streaming pump
             const pumpOneFrame = async () => {
-              if (liveFrameInflight || !liveSession || liveSession.getStatus().state !== 'live') return;
+              if (readCurrentSlotId() !== liveSlot) {
+                stopLiveStream('slot_switch');
+                return;
+              }
+              if (liveFrameInflight || liveSession !== session || liveSession.getStatus().state !== 'live') return;
               liveFrameInflight = true;
               try {
                 const cap = await captureScreenJpeg(640, 52, 'screen').catch(() => null);
-                if (cap && cap.ok && cap.imageBase64 && liveSession && liveSession.getStatus().state === 'live') {
+                if (cap && cap.ok && cap.imageBase64 && liveSession === session && readCurrentSlotId() === liveSlot && liveSession.getStatus().state === 'live') {
                   liveSession.sendVideoFrame(cap.imageBase64);
                 }
               } finally {
@@ -3541,6 +3552,8 @@ export default {
 
           // Smart Barge-In: when a turn is already active (or AI is speaking), distinguish
           // explicit STOP commands from supplemental guidance/encouragement.
+          // CP-03: Capture prior active goal BEFORE updating task memory so a single greeting never self-promotes.
+          const hadPriorGoal = Boolean(hudTaskMemory.goal && !hudTaskMemory.paused);
           const intentKind = classifyUserInterruptIntent(text);
           updateTaskMemoryFromUser(hudTaskMemory, text, intentKind);
           if (intentKind === 'stop') {
@@ -3668,7 +3681,7 @@ export default {
           const isMultiStep = /(然后|接着|再帮我|先.*再|打开.*并|搜.*点|搜索|帮我找|步骤|计划)/.test(text);
           const isLongHorizon = isLongHorizonOrGameTask(text, {
             mode: cfg.mode,
-            hasActiveGoal: Boolean(hudTaskMemory.goal),
+            hasActiveGoal: hadPriorGoal,
             windowTitle: String(lastToolObs?.window?.title || ''),
             marksCount: lastToolObs ? (lastToolObs.marks?.length ?? 0) : null,
             isCorrection,
@@ -3690,7 +3703,7 @@ export default {
           // Route 2 Fast Path: if continuous 1 FPS Gemini Live stream is active (and not an explicit System 2 tool delegation),
           // inject text immediately with mode="immediate" into the already-hot video stream (<1s latency!).
           const autoEscCheck = shouldAutoEscalateToSystem2(text);
-          if (!autoEscCheck.escalate && liveSession && liveSession.getStatus().state === 'live') {
+          if (!autoEscCheck.escalate && liveSession && readCurrentSlotId() === activeHudSlotId && liveSession.getStatus().state === 'live') {
             hudBus.setStatus('thinking', '实时流思考中…');
             livePendingSpeech = '';
             liveSpokenAny = false;
