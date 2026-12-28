@@ -211,21 +211,28 @@ internal static class TarsDesktopDaemon
         return best;
     }
 
-    private static void SendMouseAbs(int px, int py, uint flags, int wheelDelta)
+    private static bool LastInputBlocked = false;
+
+    private static bool SendMouseAbs(int px, int py, uint flags, int wheelDelta)
     {
-        SetCursorPos(px, py);
+        bool posOk = SetCursorPos(px, py);
         var inp = new INPUT { type = INPUT_MOUSE };
         inp.u.mi.mouseData = wheelDelta;
         inp.u.mi.dwFlags = flags;
-        SendInput(1, new INPUT[] { inp }, Marshal.SizeOf(typeof(INPUT)));
+        uint sent = SendInput(1, new INPUT[] { inp }, Marshal.SizeOf(typeof(INPUT)));
+        bool ok = sent > 0 && posOk;
+        if (!ok) LastInputBlocked = true;
+        return ok;
     }
 
-    private static void SendVk(ushort vk, bool keyUp)
+    private static bool SendVk(ushort vk, bool keyUp)
     {
         var inp = new INPUT { type = INPUT_KEYBOARD };
         inp.u.ki.wVk = vk;
         inp.u.ki.dwFlags = keyUp ? KEYEVENTF_KEYUP : 0;
-        SendInput(1, new INPUT[] { inp }, Marshal.SizeOf(typeof(INPUT)));
+        uint sent = SendInput(1, new INPUT[] { inp }, Marshal.SizeOf(typeof(INPUT)));
+        if (sent == 0) LastInputBlocked = true;
+        return sent > 0;
     }
 
     private static int ReleaseAllHeldKeys()
@@ -238,9 +245,9 @@ internal static class TarsDesktopDaemon
         return count;
     }
 
-    private static void SendUnicodeString(string text)
+    private static bool SendUnicodeString(string text)
     {
-        if (string.IsNullOrEmpty(text)) return;
+        if (string.IsNullOrEmpty(text)) return true;
         var list = new List<INPUT>(text.Length * 2);
         foreach (char ch in text)
         {
@@ -253,7 +260,9 @@ internal static class TarsDesktopDaemon
             u.u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
             list.Add(u);
         }
-        SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+        uint sent = SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+        if (sent == 0) LastInputBlocked = true;
+        return sent > 0;
     }
 
     private static byte[] SampleGrayscale(int left, int top, int width, int height, int gw, int gh)
@@ -663,6 +672,7 @@ internal static class TarsDesktopDaemon
             ? SampleGrayscale(Math.Max(vs.Left, px - 80), Math.Max(vs.Top, py - 80), 160, 160, 32, 32)
             : null;
 
+        LastInputBlocked = false;
         Dictionary<string, object> res;
         if (mode == "key" || mode == "hold_key" || mode == "key_down" || mode == "key_up")
         {
@@ -795,6 +805,11 @@ internal static class TarsDesktopDaemon
             return new Dictionary<string, object> { { "ok", false }, { "error", "unknown_mode: " + mode } };
         }
 
+        if (LastInputBlocked && res != null)
+        {
+            res["ok"] = false;
+            res["error"] = "sendinput_blocked_uipi";
+        }
         if (verifyDiff && preFull != null)
         {
             Thread.Sleep(220);

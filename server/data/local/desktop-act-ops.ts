@@ -119,12 +119,22 @@ function resolveScript(): string {
   return path.join(resolveRepoRoot(), 'scripts', 'desktop-act.ps1');
 }
 
+function resolveDaemonBinDir(repoRoot: string): string {
+  // Store the compiled native daemon under %LOCALAPPDATA%\TARS-CONNECT\bin when available
+  // rather than repo/runtime/bin: on Windows, repo trees with Low/Medium Mandatory Labels (NW)
+  // force child EXEs down in integrity level, causing UIPI to silently block SetCursorPos/SendInput.
+  const base = process.platform === 'win32' && process.env.LOCALAPPDATA
+    ? path.join(process.env.LOCALAPPDATA, 'TARS-CONNECT', 'bin')
+    : path.join(repoRoot, 'runtime', 'bin');
+  return base;
+}
+
 function ensureNativeDaemonBinary(): string | null {
   if (process.platform !== 'win32' || process.env.TARS_DISABLE_NATIVE_DAEMON === '1') return null;
   const repoRoot = resolveRepoRoot();
   const csPath = path.join(repoRoot, 'scripts', 'desktop-act-native.cs');
   if (!existsSync(csPath)) return null;
-  const binDir = path.join(repoRoot, 'runtime', 'bin');
+  const binDir = resolveDaemonBinDir(repoRoot);
   const exePath = path.join(binDir, 'tars-desktop-daemon.exe');
   try {
     let needBuild = !existsSync(exePath);
