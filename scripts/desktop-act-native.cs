@@ -506,8 +506,11 @@ internal static class TarsDesktopDaemon
         Dictionary<string, object> winInfo;
         IntPtr chosenHwnd;
         Rectangle capRect = ResolveCaptureRect(scope, windowHint, screenIndex, out winInfo, out chosenHwnd);
+        Rectangle fullRect = capRect;
+        bool isRegionZoom = false;
         if (regX >= 0.0 && regY >= 0.0 && regW > 0.05 && regH > 0.05)
         {
+            isRegionZoom = true;
             int rl = capRect.Left + (int)Math.Round(regX * capRect.Width);
             int rt = capRect.Top + (int)Math.Round(regY * capRect.Height);
             int rw = Math.Max(32, (int)Math.Round(regW * capRect.Width));
@@ -548,9 +551,12 @@ internal static class TarsDesktopDaemon
                                 float gy = outH * i / 10f;
                                 g2.DrawLine(gridPen, gx, 0, gx, outH);
                                 g2.DrawLine(gridPen, 0, gy, outW, gy);
-                                string lbl = "0." + i;
-                                g2.DrawString(lbl, font, txtBrush, gx + 2, 2);
-                                g2.DrawString(lbl, font, txtBrush, 2, gy + 2);
+                                double lx = isRegionZoom ? ((capRect.Left - fullRect.Left + (capRect.Width * i / 10.0)) / Math.Max(1.0, (double)fullRect.Width)) : (i / 10.0);
+                                double ly = isRegionZoom ? ((capRect.Top - fullRect.Top + (capRect.Height * i / 10.0)) / Math.Max(1.0, (double)fullRect.Height)) : (i / 10.0);
+                                string lblX = isRegionZoom ? lx.ToString("0.00") : ("0." + i);
+                                string lblY = isRegionZoom ? ly.ToString("0.00") : ("0." + i);
+                                g2.DrawString(lblX, font, txtBrush, gx + 2, 2);
+                                g2.DrawString(lblY, font, txtBrush, 2, gy + 2);
                             }
                         }
                         double drawClickX = -1.0;
@@ -598,6 +604,8 @@ internal static class TarsDesktopDaemon
             { "width", outW },
             { "height", outH },
             { "rect", GetRectDict(capRect) },
+            { "fullRect", GetRectDict(fullRect) },
+            { "isRegionZoom", isRegionZoom },
             { "vs", GetRectDict(vs) },
             { "window", winInfo },
             { "markCount", marks.Count },
@@ -669,8 +677,23 @@ internal static class TarsDesktopDaemon
             IntPtr hwnd = fh > 0 ? new IntPtr(fh) : (!string.IsNullOrWhiteSpace(hint) ? FindWindowByHint(hint) : IntPtr.Zero);
             if (hwnd == IntPtr.Zero) return new Dictionary<string, object> { { "ok", false }, { "mode", "focus_window" }, { "error", "window_not_found" } };
             bool ok = BringToFront(hwnd);
+            Dictionary<string, object> rectDict = null;
+            RECT fwr;
+            if (GetVisibleWindowRect(hwnd, out fwr) && (fwr.Right - fwr.Left) > 40 && (fwr.Bottom - fwr.Top) > 40)
+                rectDict = GetRectDict(new Rectangle(fwr.Left, fwr.Top, fwr.Right - fwr.Left, fwr.Bottom - fwr.Top));
+            var fvs = SystemInformation.VirtualScreen;
             sw.Stop();
-            return new Dictionary<string, object> { { "ok", true }, { "mode", "focus_window" }, { "hwnd", hwnd.ToInt64() }, { "title", GetTitle(hwnd) }, { "focused", ok }, { "elapsedMs", (int)sw.ElapsedMilliseconds } };
+            return new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "mode", "focus_window" },
+                { "hwnd", hwnd.ToInt64() },
+                { "title", GetTitle(hwnd) },
+                { "focused", ok },
+                { "rect", rectDict },
+                { "vs", GetRectDict(fvs) },
+                { "elapsedMs", (int)sw.ElapsedMilliseconds }
+            };
         }
 
         var vs = SystemInformation.VirtualScreen;

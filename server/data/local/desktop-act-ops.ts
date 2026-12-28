@@ -59,6 +59,8 @@ export interface ScreenCaptureResult {
   readonly width?: number;
   readonly height?: number;
   readonly rect?: ScreenRect;
+  readonly fullRect?: ScreenRect;
+  readonly isRegionZoom?: boolean;
   readonly vs?: ScreenRect;
   readonly screens?: readonly ScreenInfo[];
   readonly window?: ObservedWindow | null;
@@ -874,16 +876,16 @@ export async function releaseAllDesktopHeldKeys(): Promise<{ ok: boolean; releas
 
 export async function performDesktopFocusWindow(
   hintOrHwnd: string | number,
-): Promise<{ ok: boolean; hwnd?: number; title?: string; focused?: boolean; elapsedMs?: number; error?: string }> {
+): Promise<{ ok: boolean; hwnd?: number; title?: string; focused?: boolean; rect?: ScreenRect; vs?: ScreenRect; elapsedMs?: number; error?: string }> {
   const payload = typeof hintOrHwnd === 'number' && Number.isFinite(hintOrHwnd) && hintOrHwnd > 0
     ? { mode: 'focus_window', focusHwnd: Math.round(hintOrHwnd) }
     : { mode: 'focus_window', windowHint: String(hintOrHwnd || '').trim().slice(0, 80) };
-  const fast = await callDaemon<{ ok: boolean; hwnd?: number; title?: string; focused?: boolean; elapsedMs?: number; error?: string }>(payload, 3500);
+  const fast = await callDaemon<{ ok: boolean; hwnd?: number; title?: string; focused?: boolean; rect?: ScreenRect; vs?: ScreenRect; elapsedMs?: number; error?: string }>(payload, 3500);
   if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
   const args = ['-Mode', 'focus_window'];
   if ('focusHwnd' in payload && payload.focusHwnd) args.push('-FocusHwnd', String(payload.focusHwnd));
   if ('windowHint' in payload && payload.windowHint) args.push('-WindowHint', payload.windowHint);
-  return runScript<{ ok: boolean; hwnd?: number; title?: string; focused?: boolean; elapsedMs?: number; error?: string }>(args, 4000);
+  return runScript<{ ok: boolean; hwnd?: number; title?: string; focused?: boolean; rect?: ScreenRect; vs?: ScreenRect; elapsedMs?: number; error?: string }>(args, 4000);
 }
 
 export async function performLocalShortcutAction(

@@ -2905,8 +2905,23 @@ export default {
           if (!obs || !obs.ok) {
             return ctx.json(res, 502, { ok: false, error: obs?.error || 'observe_failed' });
           }
-          // Retain geometry/marks for subsequent tool-act without hoarding stale base64 frames in RAM
-          lastToolObs = { ...obs, imageBase64: undefined };
+          // Keep lastToolObs anchored to the FULL window/screen rect (never let a region zoom hijack tool-act coordinates)
+          const isZoom = Boolean(region || obs.isRegionZoom);
+          const fullRect = obs.fullRect || (isZoom ? (lastToolObs?.rect || obs.rect) : obs.rect);
+          if (isZoom) {
+            lastToolObs = {
+              ...obs,
+              rect: fullRect,
+              fullRect,
+              isRegionZoom: false,
+              marks: (lastToolObs?.window?.hwnd && obs.window?.hwnd && lastToolObs.window.hwnd === obs.window.hwnd)
+                ? (lastToolObs.marks || obs.marks)
+                : obs.marks,
+              imageBase64: undefined,
+            };
+          } else {
+            lastToolObs = { ...obs, rect: obs.rect, fullRect: obs.rect, imageBase64: undefined };
+          }
           if (obs.imageBase64) recordFrame(obs.imageBase64, windowHint);
           if (hudObserveCountSinceCompact >= 8) scheduleIdleAotCompact(true);
           const winShort = String(obs.window?.title || '').slice(0, 32);
@@ -2915,7 +2930,7 @@ export default {
           hudBus.pushTrace({
             step: 1,
             kind: 'observe',
-            summary: `DSH看屏(${obs.scope}${prefetchedObs ? '·预取' : ''}) · ${obs.markCount ?? 0}个编号框 · ${winShort || '无窗口标题'}`,
+            summary: `DSH看屏(${obs.scope}${isZoom ? '·局部放大' : ''}${prefetchedObs ? '·预取' : ''}) · ${obs.markCount ?? 0}个编号框 · ${winShort || '无窗口标题'}`,
             ok: true,
           });
           const supp = pendingSupplements.splice(0, pendingSupplements.length);
@@ -2927,6 +2942,9 @@ export default {
             width: obs.width,
             height: obs.height,
             rect: obs.rect,
+            fullRect,
+            isRegionZoom: isZoom,
+            region: region || null,
             vs: obs.vs,
             window: obs.window,
             marks: obs.marks,
@@ -2974,14 +2992,15 @@ export default {
             return ctx.json(res, 409, { ok: false, error: 'interrupted_by_user', hint: '用户刚刚喊停，请立刻停止鼠标操作并汇报当前状态。' });
           }
           const genAtStart = hudBus.getSnapshot().generation;
-          const capRect: ScreenRect | null = lastToolObs?.rect || null;
-          const capVs: ScreenRect | null = lastToolObs?.vs || null;
-          const focusHwnd = lastToolObs?.window?.hwnd || null;
+          let capRect: ScreenRect | null = lastToolObs?.rect || null;
+          let capVs: ScreenRect | null = lastToolObs?.vs || null;
+          let focusHwnd = lastToolObs?.window?.hwnd || null;
+          const firstFocusAct = rawActs.some((a) => String((a as Record<string, unknown>)?.kind || '').trim().toLowerCase() === 'focus_window');
           const needsCoords = rawActs.some((a) => {
             const k = String((a as Record<string, unknown>)?.kind || '').trim().toLowerCase();
             return k === 'click' || k === 'dclick' || k === 'rclick' || k === 'move' || k === 'drag' || k === 'arc' || k === 'mark';
           });
-          if (needsCoords && (!capRect || !capVs || capVs.width <= 0 || capVs.height <= 0)) {
+          if (needsCoords && !firstFocusAct && (!capRect || !capVs || capVs.width <= 0 || capVs.height <= 0)) {
             return ctx.json(res, 409, { ok: false, error: 'observe_required_before_act', hint: '请先调用 tool-observe 看屏后再执行鼠标操作，避免多屏坐标失准。' });
           }
           const results: Array<Record<string, unknown>> = [];
@@ -3011,7 +3030,27 @@ export default {
             }
             if (kind === 'focus_window' && typeof act.windowHint === 'string') {
               const dr = await performDesktopFocusWindow(act.windowHint);
-              results.push({ kind: 'focus_window', windowHint: act.windowHint, ok: Boolean(dr.ok), hwnd: dr.hwnd, title: dr.title, elapsedMs: dr.elapsedMs, error: dr.error });
+              if (dr.ok && dr.hwnd && dr.rect && dr.vs && dr.vs.width > 0 && dr.vs.height > 0) {
+                focusHwnd = dr.hwnd;
+                capRect = dr.rect;
+                capVs = dr.vs;
+                lastToolObs = {
+                  ...(lastToolObs || { ok: true, scope: 'window' }),
+                  scope: 'window',
+                  rect: dr.rect,
+                  fullRect: dr.rect,
+                  vs: dr.vs,
+                  window: {
+                    title: dr.title || act.windowHint,
+                    className: lastToolObs?.window?.className || '',
+                    processId: lastToolObs?.window?.processId || 0,
+                    hwnd: dr.hwnd,
+                    rect: dr.rect,
+                  },
+                  imageBase64: undefined,
+                };
+              }
+              results.push({ kind: 'focus_window', windowHint: act.windowHint, ok: Boolean(dr.ok), hwnd: dr.hwnd, title: dr.title, rect: dr.rect, elapsedMs: dr.elapsedMs, error: dr.error });
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH切窗口「${act.windowHint}」`, ok: Boolean(dr.ok) });
               continue;
             }

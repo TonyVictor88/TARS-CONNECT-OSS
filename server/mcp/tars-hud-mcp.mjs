@@ -210,9 +210,17 @@ async function handleToolCall(name, args) {
     if (res.elapsedSinceLastActionMs != null) extra.push(`elapsedMs=${res.elapsedSinceLastActionMs}`);
     if (Array.isArray(res.heldKeys) && res.heldKeys.length > 0) extra.push(`heldKeys=${res.heldKeys.join(',')}`);
     if (res.prefetched) extra.push('prefetched=true');
+    const rectInfo = res.fullRect
+      ? `fullRect=(${res.fullRect.left},${res.fullRect.top},${res.fullRect.width}x${res.fullRect.height})`
+      : (res.rect ? `rect=(${res.rect.left},${res.rect.top},${res.rect.width}x${res.rect.height})` : '');
+    const zoomBanner = res.isRegionZoom && res.region
+      ? `ZOOMED_REGION(crop x=${res.region.x},y=${res.region.y},w=${res.region.w},h=${res.region.h}): ruler labels & ALL hud_act coordinates use the FULL window [0..1], NOT crop-relative.\n`
+      : '';
     const meta =
+      zoomBanner +
       `mode=${res.mode} gateAllowed=${res.desktopGateAllowed} scope=${res.scope} ` +
       `window="${res.window?.title || ''}" size=${res.width}x${res.height}` +
+      (rectInfo ? ` ${rectInfo}` : '') +
       (extra.length ? ` ${extra.join(' ')}` : '') +
       (res.behaviorHint ? `\n${res.behaviorHint}` : '') +
       (res.pendingSupplements?.length ? `\nUser live supplements: ${res.pendingSupplements.join(' ; ')}` : '') +
