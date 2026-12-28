@@ -199,6 +199,8 @@ export type RouteOpts = {
   gate?: 'auto' | 'perAction';
   /** 普通控制路由显式选择 JSON 对象，保留委托门和流式 handler 自行消费的行为。 */
   jsonBody?: boolean;
+  /** 允许并发调用（跳过默认同 METHOD+PATH 单飞 409 inflight 互斥），用于需在忙时仍可达的停止/打断入口。 */
+  allowConcurrent?: boolean;
   /**
    * 门链委托标记：true = 路由 handler 内部已接入 write-gate 的 handleWrite，
    * runtime 不再前置核销 token（避免单次 token 被消费两次 → 二次 403）；
@@ -798,7 +800,8 @@ export function createRuntime(input: { record: PluginRecord; features: FeatureGe
     }
 
     const flightKey = `${route.method} ${route.path}`;
-    const existingFlight = inflight.get(flightKey);
+    const allowConcurrent = internal.opts.allowConcurrent === true;
+    const existingFlight = allowConcurrent ? undefined : inflight.get(flightKey);
     if (existingFlight) {
       // 单飞命中：先补齐审计盲区（与正常落库同冻结形状：ok:false、ms:0），再回 409。
       recordAction({
@@ -829,7 +832,7 @@ export function createRuntime(input: { record: PluginRecord; features: FeatureGe
       return;
     }
     const startedAt = Date.now();
-    inflight.set(flightKey, { startedAt });
+    if (!allowConcurrent) inflight.set(flightKey, { startedAt });
     try {
       await dispatch(internal, req, res, query);
     } finally {

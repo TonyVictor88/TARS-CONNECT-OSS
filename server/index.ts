@@ -257,6 +257,7 @@ type PluginMatch =
   | { kind: 'rescan' }
   | { kind: 'import' }
   | { kind: 'install' }
+  | { kind: 'install-github' }
   | { kind: 'detail'; id: string }
   | { kind: 'export'; id: string }
   | { kind: 'action'; id: string; action: PluginAction };
@@ -278,6 +279,7 @@ function matchPluginsRoute(pathname: string): PluginMatch | null {
   if (pathname === '/api/plugins/verify') return { kind: 'verify' };
   if (pathname === '/api/plugins/rescan') return { kind: 'rescan' };
   if (pathname === '/api/plugins/install') return { kind: 'install' };
+  if (pathname === '/api/plugins/install-github') return { kind: 'install-github' };
   if (pathname === '/api/plugins/import') return { kind: 'import' };
   const prefix = '/api/plugins/';
   if (!pathname.startsWith(prefix)) return null;
@@ -588,7 +590,8 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
         pluginRoute.kind === 'action' ||
         pluginRoute.kind === 'rescan' ||
         pluginRoute.kind === 'import' ||
-        pluginRoute.kind === 'install';
+        pluginRoute.kind === 'install' ||
+        pluginRoute.kind === 'install-github';
       const allowed = isPostOnly ? ['POST'] : ['GET', 'HEAD'];
       const allowHeader = isPostOnly ? 'POST' : 'GET';
       if (!allowed.includes(method)) {

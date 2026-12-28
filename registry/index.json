@@ -45,6 +45,7 @@
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
       "installMode": "bundled",
+      "distribution": "full-bundle",
       "riskTier": "medium",
       "description": "独立 DSH 旗舰核接入（360K KV 热槽与多房间模型隔离）。"
     },
@@ -84,6 +85,7 @@
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
       "permissions": ["api:register:get", "api:register:post", "legacy:proxy:get", "privacy:screen-read", "ui:render"],
       "installMode": "bundled",
+      "distribution": "full-bundle",
       "riskTier": "high",
       "description": "自主陪伴：四源陪看 + Skydive 伴随字幕浮窗/双工语音（sherpa-onnx SenseVoice + ZipVoice）+ 5Hz/30Hz 自主陪玩与一键急停。"
     },
@@ -97,6 +99,7 @@
       "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 2048 },
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
       "installMode": "bundled",
+      "distribution": "full-bundle",
       "riskTier": "medium",
       "description": "本地图像标签识别 Sidecar（按需下载 ONNX 模型）。"
     },

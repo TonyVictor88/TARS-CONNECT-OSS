@@ -390,7 +390,8 @@ export async function observeDesktop(opts?: {
     mode: 'observe', maxWidth, quality, scope, maxMarks, windowHint, screenIndex, lastClickX, lastClickY,
     x: rx, y: ry, toX: rw, toY: rh,
   }, 6000);
-  if (fast && typeof fast.ok === 'boolean') return fast;
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
 
   const args = [
     '-Mode', 'observe',
@@ -725,12 +726,14 @@ export async function listDesktopWindows(): Promise<{ ok: boolean; windows?: Arr
 // ==================== Warm Telemetry, Held Keys & Pipelined Prefetch ====================
 
 let lastActionAtMs = 0;
+let actionSeq = 0;
 let lastActionSummary = '';
 const heldKeys = new Set<string>();
 const heldKeyTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 export function markDesktopActionExecuted(summary: string): void {
   lastActionAtMs = Date.now();
+  actionSeq += 1;
   lastActionSummary = String(summary || '').trim().slice(0, 64);
 }
 
@@ -788,6 +791,7 @@ export async function performDesktopKeyDown(
     key: k,
     focusHwnd: opts?.focusHwnd || 0,
   }, 3500);
+  if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
   const res = fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean'
     ? fast.value
     : await runScript<DesktopActionResult>(['-Mode', 'key_down', '-Key', k], 4000);
@@ -873,6 +877,7 @@ export async function performLocalShortcutAction(
   }
   if (action.kind === 'open_app') {
     const fast = await callDaemon<DesktopActionResult>({ mode: 'open_app', text: action.app }, 3000);
+    if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
     const res = fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean'
       ? fast.value
       : await runScript<DesktopActionResult>(['-Mode', 'open_app', '-Text', action.app], 3500);
@@ -881,6 +886,7 @@ export async function performLocalShortcutAction(
   }
   if (action.kind === 'open_uri') {
     const fast = await callDaemon<DesktopActionResult>({ mode: 'open_uri', text: action.uri }, 3000);
+    if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
     const res = fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean'
       ? fast.value
       : await runScript<DesktopActionResult>(['-Mode', 'open_uri', '-Text', action.uri], 3500);
@@ -895,12 +901,23 @@ interface PrefetchEntry {
   scope: 'active' | 'window' | 'screen' | 'full';
   windowHint: string;
   capturedAt: number;
+  actionSeq: number;
   result: ScreenCaptureResult;
 }
 
 let prefetchedObserve: PrefetchEntry | null = null;
 let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
 let prefetchInflight = false;
+let prefetchGen = 0;
+
+export function clearPrefetchedObserve(): void {
+  prefetchGen += 1;
+  if (prefetchTimer) {
+    clearTimeout(prefetchTimer);
+    prefetchTimer = null;
+  }
+  prefetchedObserve = null;
+}
 
 export function scheduleObservePrefetch(opts?: {
   scope?: 'active' | 'window' | 'screen' | 'full';
@@ -914,10 +931,13 @@ export function scheduleObservePrefetch(opts?: {
     clearTimeout(prefetchTimer);
     prefetchTimer = null;
   }
+  const snapGen = prefetchGen;
   prefetchTimer = setTimeout(() => {
     prefetchTimer = null;
-    if (prefetchInflight) return;
+    if (prefetchInflight || snapGen !== prefetchGen) return;
     prefetchInflight = true;
+    const snapActionSeq = actionSeq;
+    const snapStartedAt = Date.now();
     void observeDesktop({
       maxWidth: 1600,
       quality: 88,
@@ -926,11 +946,12 @@ export function scheduleObservePrefetch(opts?: {
       maxMarks: 42,
     })
       .then((res) => {
-        if (res && res.ok) {
+        if (res && res.ok && snapGen === prefetchGen && snapActionSeq === actionSeq) {
           prefetchedObserve = {
             scope,
             windowHint,
-            capturedAt: Date.now(),
+            capturedAt: snapStartedAt,
+            actionSeq: snapActionSeq,
             result: res,
           };
         }
@@ -956,7 +977,7 @@ export function consumePrefetchedObserve(opts?: {
     prefetchedObserve = null;
     return null;
   }
-  if (lastActionAtMs > 0 && entry.capturedAt <= lastActionAtMs) {
+  if (entry.actionSeq !== actionSeq || (lastActionAtMs > 0 && entry.capturedAt <= lastActionAtMs)) {
     prefetchedObserve = null;
     return null;
   }
@@ -972,7 +993,8 @@ export function consumePrefetchedObserve(opts?: {
 let pipelineTimer: ReturnType<typeof setInterval> | null = null;
 let pipelineBusy = false;
 let pipelineScope: 'active' | 'window' | 'screen' | 'full' = 'active';
-let pipelineLatest: { capturedAt: number; scope: string; result: ScreenCaptureResult } | null = null;
+let pipelineGen = 0;
+let pipelineLatest: { capturedAt: number; scope: string; actionSeq: number; gen: number; result: ScreenCaptureResult } | null = null;
 let pipelineFrames = 0;
 let pipelineHits = 0;
 let pipelineLastCaptureMs = 0;
@@ -983,7 +1005,12 @@ export function startFramePipeline(opts?: {
   intervalMs?: number;
   idleStopMs?: number;
 }): void {
-  pipelineScope = opts?.scope || 'active';
+  const nextScope = opts?.scope || 'active';
+  if (pipelineScope !== nextScope) {
+    pipelineScope = nextScope;
+    pipelineGen += 1;
+    pipelineLatest = null;
+  }
   pipelineLastActivityAt = Date.now();
   const intervalMs = Math.max(180, Math.min(1000, Math.round(opts?.intervalMs ?? 260)));
   const idleStopMs = Math.max(5_000, Math.min(120_000, Math.round(opts?.idleStopMs ?? 25_000)));
@@ -995,18 +1022,34 @@ export function startFramePipeline(opts?: {
     }
     if (pipelineBusy || daemonPending.size > 0 || prefetchInflight) return;
     pipelineBusy = true;
+    const snapGen = pipelineGen;
+    const snapScope = pipelineScope;
+    const snapActionSeq = actionSeq;
     const t0 = Date.now();
     void observeDesktop({
       maxWidth: 1280,
       quality: 74,
-      scope: pipelineScope,
+      scope: snapScope,
       maxMarks: 0,
     })
       .then((res) => {
-        if (res && res.ok) {
+        if (
+          res &&
+          res.ok &&
+          pipelineTimer !== null &&
+          snapGen === pipelineGen &&
+          snapScope === pipelineScope &&
+          snapActionSeq === actionSeq
+        ) {
           pipelineFrames += 1;
           pipelineLastCaptureMs = Date.now() - t0;
-          pipelineLatest = { capturedAt: Date.now(), scope: pipelineScope, result: res };
+          pipelineLatest = {
+            capturedAt: t0,
+            scope: snapScope,
+            actionSeq: snapActionSeq,
+            gen: snapGen,
+            result: res,
+          };
         }
       })
       .catch(() => {})
@@ -1022,6 +1065,8 @@ export function stopFramePipeline(): void {
     clearInterval(pipelineTimer);
     pipelineTimer = null;
   }
+  pipelineGen += 1;
+  pipelineLatest = null;
 }
 
 export function getLatestPipelineFrame(opts?: {
@@ -1030,6 +1075,7 @@ export function getLatestPipelineFrame(opts?: {
 }): ScreenCaptureResult | null {
   const entry = pipelineLatest;
   if (!entry) return null;
+  if (entry.gen !== pipelineGen || entry.actionSeq !== actionSeq) return null;
   const maxAgeMs = Math.max(150, Math.min(2000, Math.round(opts?.maxAgeMs ?? 750)));
   if (Date.now() - entry.capturedAt > maxAgeMs) return null;
   if (lastActionAtMs > 0 && entry.capturedAt <= lastActionAtMs) return null;

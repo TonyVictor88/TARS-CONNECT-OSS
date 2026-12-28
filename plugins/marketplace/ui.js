@@ -390,7 +390,7 @@ function buildMarketplace(ctx) {
     const res = await postWithWriteGate(c, {
       pluginId: 'plugins',
       family: 'import',
-      action: 'install-github',
+      action: 'import',
       url: '/api/plugins/install-github',
       body: {
         ...(src ? { source: src } : {}),
@@ -558,7 +558,8 @@ function buildMarketplace(ctx) {
         ? '随发行包内置'
         : '可直装 ZIP';
     const permText = (item.permissions || []).length ? item.permissions.join(', ') : '无特殊权限';
-    const perms = el('div', 'setting-hint', `方式：${modeLabel} · 风险：${riskLabel} · 权限：${permText}`);
+    const distTag = item.distribution === 'full-bundle' ? ' · 完整版内置' : '';
+    const perms = el('div', 'setting-hint', `方式：${modeLabel}${distTag} · 风险：${riskLabel} · 权限：${permText}`);
     perms.style.wordBreak = 'break-all';
 
     const body = el('div', '');

@@ -55,7 +55,9 @@ jobs:
             'server/test-memory-write-gate.mjs', 'server/test-tui-log-filter.mjs',
             'server/test-archive.mjs', 'server/test-archive-harden.mjs', 'qq-bridge/src/core/session-router.test.mjs',
             'server/test-mood-inner-state.mjs', 'server/test-w248-brain-route.mjs',
-            'server/test-live-hud-agent.mjs', 'server/test-github-plugin-install.mjs'
+            'server/test-live-hud-agent.mjs', 'server/test-github-plugin-install.mjs',
+            'server/test-hub-brain-config.mjs', 'server/test-hud-flash-pipeline.mjs',
+            'tests/test-6466d81-retest-fixes.mjs'
           )
           foreach ($file in $tests) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing test $file" }

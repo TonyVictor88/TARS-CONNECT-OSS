@@ -3903,8 +3903,17 @@ function buildLiveHudDock(ui, ctx, state) {
     o.value = v;
     brainRouteSelect.appendChild(o);
   });
-  brainRouteSelect.addEventListener('change', () => {
-    void updateHudConfig({ brainRouteMode: brainRouteSelect.value }, '已切换自主陪伴大脑路由策略。');
+  brainRouteSelect.addEventListener('change', async () => {
+    const prev = (hudState.config && hudState.config.brainRouteMode) || 'auto';
+    const next = brainRouteSelect.value;
+    const res = await saveHudPatch({ brainRouteMode: next });
+    if (res && res.ok) {
+      setNote(msgEl, res.data && res.data.persisted !== false, res.data && res.data.persisted === false
+        ? '大脑路由已临时生效，但落盘保存失败（重启后可能恢复旧值）。'
+        : '已切换自主陪伴大脑路由策略。');
+    } else {
+      brainRouteSelect.value = prev;
+    }
   });
   brainRouteWrap.append(ui.el('span', null, '大脑路由'), brainRouteSelect);
   optsRow.append(voiceWrap, brainRouteWrap, followWrap, resetPosBtn, cuaWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
