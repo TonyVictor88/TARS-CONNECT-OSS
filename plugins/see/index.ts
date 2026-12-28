@@ -2887,7 +2887,7 @@ export default {
             scope,
             windowHint: windowHint || undefined,
             maxMarks: 42,
-            lastClick: lastPtr ? { x: lastPtr.localX, y: lastPtr.localY } : null,
+            lastClick: lastPtr ? { x: lastPtr.localX, y: lastPtr.localY, vsX: lastPtr.vsX, vsY: lastPtr.vsY } : null,
             region,
           }).catch(() => null);
           if (!obs || !obs.ok) {
@@ -4182,7 +4182,7 @@ export default {
                 } else {
                   hudBus.setStatus(step === 1 ? 'observing' : 'retrying', step === 1 ? '看屏中…' : `重看第${step}步…`);
                   const showLastClick = (isCorrection || step > 1) && lastPointerAct
-                    ? { x: lastPointerAct.localX, y: lastPointerAct.localY }
+                    ? { x: lastPointerAct.localX, y: lastPointerAct.localY, vsX: lastPointerAct.vsX, vsY: lastPointerAct.vsY }
                     : null;
                   obs = await observeDesktop({
                     maxWidth: 1600,

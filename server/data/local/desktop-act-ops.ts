@@ -380,7 +380,7 @@ export async function observeDesktop(opts?: {
   windowHint?: string;
   screenIndex?: number;
   maxMarks?: number;
-  lastClick?: { x: number; y: number } | null;
+  lastClick?: { x: number; y: number; vsX?: number; vsY?: number } | null;
   region?: { x: number; y: number; w: number; h: number } | null;
 }): Promise<ScreenCaptureResult> {
   const maxWidth = Math.max(320, Math.min(1600, Math.round(opts?.maxWidth ?? 1280)));
@@ -392,6 +392,15 @@ export async function observeDesktop(opts?: {
   const hasLc = Boolean(opts?.lastClick && Number.isFinite(opts.lastClick.x) && Number.isFinite(opts.lastClick.y));
   const lastClickX = hasLc ? Math.max(0, Math.min(1, Number(opts?.lastClick?.x))) : -1;
   const lastClickY = hasLc ? Math.max(0, Math.min(1, Number(opts?.lastClick?.y))) : -1;
+  const hasLcVs = Boolean(
+    opts?.lastClick &&
+    Number.isFinite(opts.lastClick.vsX) &&
+    Number.isFinite(opts.lastClick.vsY) &&
+    Number(opts.lastClick.vsX) >= 0 &&
+    Number(opts.lastClick.vsY) >= 0,
+  );
+  const lastClickVsX = hasLcVs ? Math.max(0, Math.min(1, Number(opts?.lastClick?.vsX))) : -1;
+  const lastClickVsY = hasLcVs ? Math.max(0, Math.min(1, Number(opts?.lastClick?.vsY))) : -1;
   const reg = opts?.region;
   const hasReg = Boolean(reg && Number.isFinite(reg.x) && Number.isFinite(reg.y) && Number.isFinite(reg.w) && Number.isFinite(reg.h) && reg.w > 0.05 && reg.h > 0.05);
   const rx = hasReg ? Math.max(0, Math.min(0.95, Number(reg!.x))) : -1;
@@ -400,7 +409,7 @@ export async function observeDesktop(opts?: {
   const rh = hasReg ? Math.max(0.06, Math.min(1, Number(reg!.h))) : 0;
 
   const fast = await callDaemon<ScreenCaptureResult>({
-    mode: 'observe', maxWidth, quality, scope, maxMarks, windowHint, screenIndex, lastClickX, lastClickY,
+    mode: 'observe', maxWidth, quality, scope, maxMarks, windowHint, screenIndex, lastClickX, lastClickY, lastClickVsX, lastClickVsY,
     x: rx, y: ry, toX: rw, toY: rh,
   }, 6000);
   if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;

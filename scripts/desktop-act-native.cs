@@ -496,6 +496,8 @@ internal static class TarsDesktopDaemon
         int maxMarks = Math.Max(0, Math.Min(60, Int(req, "maxMarks", 24)));
         double lastClickX = Num(req, "lastClickX", -1.0);
         double lastClickY = Num(req, "lastClickY", -1.0);
+        double lastClickVsX = Num(req, "lastClickVsX", -1.0);
+        double lastClickVsY = Num(req, "lastClickVsY", -1.0);
         double regX = Num(req, "x", -1.0);
         double regY = Num(req, "y", -1.0);
         double regW = Num(req, "toX", 0.0);
@@ -551,10 +553,29 @@ internal static class TarsDesktopDaemon
                                 g2.DrawString(lbl, font, txtBrush, 2, gy + 2);
                             }
                         }
-                        if (lastClickX >= 0.0 && lastClickY >= 0.0)
+                        double drawClickX = -1.0;
+                        double drawClickY = -1.0;
+                        if (lastClickVsX >= 0.0 && lastClickVsY >= 0.0 && vs.Width > 0 && vs.Height > 0)
                         {
-                            float cx = (float)(lastClickX * outW);
-                            float cy = (float)(lastClickY * outH);
+                            double lpx = vs.Left + lastClickVsX * vs.Width;
+                            double lpy = vs.Top + lastClickVsY * vs.Height;
+                            double projX = (lpx - capRect.Left) / Math.Max(1.0, (double)capRect.Width);
+                            double projY = (lpy - capRect.Top) / Math.Max(1.0, (double)capRect.Height);
+                            if (projX >= 0.0 && projX <= 1.0 && projY >= 0.0 && projY <= 1.0)
+                            {
+                                drawClickX = projX;
+                                drawClickY = projY;
+                            }
+                        }
+                        else if (lastClickX >= 0.0 && lastClickY >= 0.0)
+                        {
+                            drawClickX = lastClickX;
+                            drawClickY = lastClickY;
+                        }
+                        if (drawClickX >= 0.0 && drawClickY >= 0.0)
+                        {
+                            float cx = (float)(drawClickX * outW);
+                            float cy = (float)(drawClickY * outH);
                             using (var rp = new Pen(Color.FromArgb(210, 255, 70, 70), 2f))
                             {
                                 g2.DrawLine(rp, cx - 10, cy - 10, cx + 10, cy + 10);

@@ -673,8 +673,9 @@ function Trigger-Interrupt([string]$reason = 'overlay_hotkey', [string]$flashMsg
   $state.SpeechQueue.Clear()
   Stop-LocalAudio
   $state.PendingReticle = $null
+  $state.ReticleHideAt = [DateTime]::MinValue
+  $script:vcActiveUntil = [DateTime]::MinValue
   $state.ReticleDirty = $true
-  $shimmerRing.Opacity = 0.0
   Set-Flash $flashMsg
   Invoke-BgAction 'POST' '/api/see/hud/interrupt' @{ reason = $reason } 'see' 'see' 'hud-interrupt'
 }
@@ -844,6 +845,7 @@ $ssePs.Runspace = $sseRunspace
                 $p = $shared.ActivePlayer
                 if ($p) { try { $p.Stop() } catch { }; $shared.ActivePlayer = $null }
                 $shared.PendingReticle = $null
+                $shared.ReticleHideAt = [DateTime]::MinValue
                 $shared.ReticleDirty = $true
                 $shared.StatusFlash = '已打断'
                 $shared.StatusFlashUntil = [DateTime]::UtcNow.AddSeconds(2)
@@ -1387,7 +1389,7 @@ $uiTimer.Add_Tick({
         $script:vcLastSeq = [int]$state.CursorSeq
         $script:vcTargetX = $rx; $script:vcTargetY = $ry
         $script:vcIsControl = -not $isDrawOnly
-        $script:vcActiveUntil = $nowUtc.AddSeconds(60.0)
+        $script:vcActiveUntil = $nowUtc.AddSeconds(2.6)
         $script:vcOpacity = 1.0
         if ($ret.kind -in @('click', 'double_click', 'arc_drag', 'circle', 'box', 'highlight')) { $script:vcRippleStart = $nowUtc }
         $cursorLabel.Text = if ($ret.label) { [string]$ret.label } else { '' }
@@ -1400,28 +1402,30 @@ $uiTimer.Add_Tick({
     $state.PendingReticle = $null
   }
 
-  # Persistent AI virtual cursor (stays visible for 60s after last action, and never hides while agent is busy)
-  if ($agentBusy -and $script:vcActiveUntil -gt [DateTime]::MinValue) {
-    $script:vcActiveUntil = $nowUtc.AddSeconds(60.0)
+  # Dynamic AI virtual cursor: appears on action/reticle, stays active while acting, smoothly fades out after ~2.6s idle
+  if ([string]$state.AgentStatus -eq 'acting' -and $script:vcActiveUntil -gt [DateTime]::MinValue) {
+    $script:vcActiveUntil = $nowUtc.AddSeconds(1.8)
   }
-  $vcActive = [bool]$state.VirtualCursorEnabled -and ($nowUtc -lt $vcActiveUntil)
+  $vcRemSec = if ($state.ReticleHideAt -eq [DateTime]::MinValue) { -1.0 } else { ($script:vcActiveUntil - $nowUtc).TotalSeconds }
+  $vcActive = [bool]$state.VirtualCursorEnabled -and ($vcRemSec -gt 0.0)
   if ($vcActive) {
     $script:vcCurX = $vcTargetX; $script:vcCurY = $vcTargetY
-    $script:vcOpacity = 1.0
+    $vcAlpha = if ($vcRemSec -lt 0.8) { [Math]::Max(0.0, [Math]::Min(1.0, $vcRemSec / 0.8)) } else { 1.0 }
+    $script:vcOpacity = $vcAlpha
     $cursorArrow.Stroke = $glowBrush; $cursorBadge.BorderBrush = $glowBrush; $cursorLabel.Foreground = $glowBrush
     $cursorGlow.Color = $glowColor
     if ($agentBusy -or $isSpeakingNow) {
       $cursorGlow.BlurRadius = 7.0 + ($wave * 9.0)
-      $cursorGlow.Opacity = 0.35 + ($wave * 0.60)
+      $cursorGlow.Opacity = (0.35 + ($wave * 0.60)) * $vcAlpha
     } else {
       $cursorGlow.BlurRadius = 7.0
-      $cursorGlow.Opacity = 0.40
+      $cursorGlow.Opacity = 0.40 * $vcAlpha
     }
-    $cursorArrow.Opacity = 1.0
+    $cursorArrow.Opacity = $vcAlpha
     [System.Windows.Controls.Canvas]::SetLeft($cursorArrow, $vcCurX)
     [System.Windows.Controls.Canvas]::SetTop($cursorArrow, $vcCurY)
     $showBadge = ($cursorLabel.Text -ne '')
-    $cursorBadge.Opacity = if ($showBadge) { 1.0 } else { 0.0 }
+    $cursorBadge.Opacity = if ($showBadge) { $vcAlpha } else { 0.0 }
     if ($showBadge) {
       [System.Windows.Controls.Canvas]::SetLeft($cursorBadge, $vcCurX + 16)
       [System.Windows.Controls.Canvas]::SetTop($cursorBadge, $vcCurY + 14)
