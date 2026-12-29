@@ -1425,7 +1425,7 @@ function buildSourcesDock(ui, state) {
   const dock = ui.el('div', 'see-obs-dock see-obs-dock-sources');
   dock.dataset.wf = 'frame';
   dock.appendChild(ui.el('div', 'see-obs-dock__title', '① 选择画面来源'));
-  dock.appendChild(ui.el('div', 'see-obs-note', '先选屏幕或窗口，确认上方实时预览画面无误'));
+  dock.appendChild(ui.el('div', 'see-obs-note', '选择来源后，在②确认预览画面'));
 
   const list = ui.el('div', 'see-obs-source-list');
   dock.appendChild(list);
@@ -3591,18 +3591,40 @@ function buildLiveHudDock(ui, ctx, state) {
   let hudStateReqSeq = 0;
   let currentSlotId = '__default__';
   const slotDrafts = new Map();
-  let lastFailedDraft = '';
+  const slotFailedDrafts = new Map();
+  const slotInputRev = new Map();
+  let slotSwitchPending = false;
+  let lastNoteKind = '';
+  const setTrackedNote = (ok, text, kind = '') => {
+    lastNoteKind = kind;
+    setNote(msgEl, ok, text);
+  };
+  const syncRestoreDraftBtn = () => {
+    if (typeof restoreDraftBtn !== 'undefined' && restoreDraftBtn) {
+      restoreDraftBtn.hidden = !(slotFailedDrafts.get(currentSlotId));
+    }
+  };
 
   const applyHudStateSnapshot = (res) => {
     if (!res || res.ok === false) return;
     if (res.activePersona && res.activePersona.slotId) {
       const nextSlot = String(res.activePersona.slotId);
       if (nextSlot !== currentSlotId) {
-        if (typeof inp !== 'undefined' && inp) {
+        if (!slotSwitchPending && typeof inp !== 'undefined' && inp) {
           slotDrafts.set(currentSlotId, inp.value);
+        }
+        slotSwitchPending = false;
+        currentSlotId = nextSlot;
+        if (typeof inp !== 'undefined' && inp) {
           inp.value = slotDrafts.get(nextSlot) || '';
         }
-        currentSlotId = nextSlot;
+        syncRestoreDraftBtn();
+      } else if (slotSwitchPending) {
+        slotSwitchPending = false;
+        if (typeof inp !== 'undefined' && inp) {
+          inp.value = slotDrafts.get(currentSlotId) || '';
+        }
+        syncRestoreDraftBtn();
       }
     }
     hudState.config = res.config || null;
@@ -3825,22 +3847,34 @@ function buildLiveHudDock(ui, ctx, state) {
     return true;
   };
   const sendUtterance = async (text) => {
-    setNote(msgEl, null, '正在发送伴随字幕至当前主脑…');
+    const sendSlot = currentSlotId;
+    const sendRev = slotInputRev.get(sendSlot) || 0;
+    setTrackedNote(null, '正在发送伴随字幕至当前主脑…');
     const res = await postWithWriteGate(ctx, {
       pluginId: 'see', family: 'see', action: 'hud-utterance',
       url: '/api/see/hud/utterance', body: { text, forwardToBrain: true, fromMic: false }, timeoutMs: 120_000,
     });
     if (!res.ok) {
-      if (typeof inp !== 'undefined' && inp && !inp.value.trim()) {
+      const sameSlot = currentSlotId === sendSlot;
+      const unchangedEmpty = sameSlot
+        && typeof inp !== 'undefined'
+        && inp
+        && !inp.value.trim()
+        && (slotInputRev.get(sendSlot) || 0) === sendRev;
+      if (unchangedEmpty) {
         inp.value = text;
-        slotDrafts.set(currentSlotId, inp.value);
-        lastFailedDraft = '';
-        if (typeof restoreDraftBtn !== 'undefined' && restoreDraftBtn) restoreDraftBtn.hidden = true;
-        setNote(msgEl, false, `${String(res.error || '发送失败')}（已恢复草稿）`);
+        slotDrafts.set(sendSlot, text);
+        slotFailedDrafts.delete(sendSlot);
+        syncRestoreDraftBtn();
+        setTrackedNote(false, `${String(res.error || '发送失败')}（已恢复草稿）`);
       } else {
-        lastFailedDraft = text;
-        if (typeof restoreDraftBtn !== 'undefined' && restoreDraftBtn) restoreDraftBtn.hidden = false;
-        setNote(msgEl, false, `${String(res.error || '发送失败')}（已保留当前新输入，未覆盖）`);
+        slotFailedDrafts.set(sendSlot, text);
+        if (sameSlot) {
+          syncRestoreDraftBtn();
+          setTrackedNote(false, `${String(res.error || '发送失败')}（已保留当前新输入，未覆盖）`);
+        } else {
+          setTrackedNote(false, '上一槽发送失败，切回后可取回草稿。');
+        }
       }
       return;
     }
@@ -3982,19 +4016,27 @@ function buildLiveHudDock(ui, ctx, state) {
   ctrlRow.style.alignItems = 'center';
   async function toggleLiveStream() {
     const running = Boolean(hudState.liveStream && hudState.liveStream.running);
-    const action = running ? 'stop' : 'start';
-    setNote(msgEl, true, running ? '正在停止 1fps 实时视频流…' : '正在建立 Gemini Live 1fps 实时视频流…');
-    const res = await postWithWriteGate(ctx, {
-      pluginId: 'see', family: 'see', action: 'hud-live-stream',
-      url: '/api/see/hud/live-stream', body: { action }, buttonEl: liveStreamBtn, timeoutMs: 22_000,
-    });
+    setTrackedNote(true, running ? '正在停止 1fps 实时视频流…' : '正在建立 Gemini Live 1fps 实时视频流…', 'live_stream');
+    const res = running
+      ? await postWithWriteGate(ctx, {
+          pluginId: 'see', family: 'see', action: 'hud-live-stream-stop',
+          url: '/api/see/hud/live-stream/stop', body: { reason: 'ui_stop_live_stream' }, buttonEl: liveStreamBtn, timeoutMs: 10_000,
+        })
+      : await postWithWriteGate(ctx, {
+          pluginId: 'see', family: 'see', action: 'hud-live-stream',
+          url: '/api/see/hud/live-stream', body: { action: 'start' }, buttonEl: liveStreamBtn, timeoutMs: 22_000,
+        });
     if (res.ok) {
       hudState.liveStream = (res.data && res.data.liveStream) || null;
       renderMeta();
-      setNote(msgEl, true, running ? '已停止 1fps 实时视频流。' : '已开启 1fps 实时视频流（持续看屏，闲置 3 分钟自动断开）。');
+      setTrackedNote(
+        true,
+        running ? '已停止 1fps 实时视频流。' : '已开启 1fps 实时视频流（持续看屏，闲置 3 分钟自动断开）。',
+        running ? '' : 'live_stream',
+      );
     } else {
       const detail = (res.data && (res.data.detail || res.data.error)) || res.error || '连接失败';
-      setNote(msgEl, false, `实时流${running ? '停止' : '启动'}失败：${detail}`);
+      setTrackedNote(false, `实时流${running ? '停止' : '启动'}失败：${detail}`, 'live_stream');
     }
   }
 
@@ -4333,11 +4375,13 @@ function buildLiveHudDock(ui, ctx, state) {
   inp.placeholder = '输入对话，回车发送…';
   inp.style.cssText = 'flex:1 1 auto;min-width:0;width:auto;padding:5px 8px;border:1px solid var(--line-strong);background:var(--bg);color:var(--fg);font-family:var(--font-mono);font-size:12px;';
   const restoreDraftBtn = pseudoButton(ui, '取回失败草稿', 'see-obs-btn is-ghost', () => {
-    if (!lastFailedDraft) { restoreDraftBtn.hidden = true; return; }
-    inp.value = lastFailedDraft;
-    slotDrafts.set(currentSlotId, inp.value);
-    lastFailedDraft = '';
-    restoreDraftBtn.hidden = true;
+    const fd = slotFailedDrafts.get(currentSlotId) || '';
+    if (!fd) { syncRestoreDraftBtn(); return; }
+    inp.value = fd;
+    slotDrafts.set(currentSlotId, fd);
+    slotInputRev.set(currentSlotId, (slotInputRev.get(currentSlotId) || 0) + 1);
+    slotFailedDrafts.delete(currentSlotId);
+    syncRestoreDraftBtn();
     inp.focus();
   });
   restoreDraftBtn.hidden = true;
@@ -4350,6 +4394,7 @@ function buildLiveHudDock(ui, ctx, state) {
   };
   inp.addEventListener('input', () => {
     slotDrafts.set(currentSlotId, inp.value);
+    slotInputRev.set(currentSlotId, (slotInputRev.get(currentSlotId) || 0) + 1);
   });
   inp.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229 || e.repeat) return;
@@ -4428,10 +4473,15 @@ function buildLiveHudDock(ui, ctx, state) {
         }
         stopLocalAudio();
         if (reason === 'slot_switch') {
-          slotDrafts.set(currentSlotId, inp.value);
+          if (!slotSwitchPending) {
+            slotDrafts.set(currentSlotId, inp.value);
+          }
+          slotSwitchPending = true;
           inp.value = '';
-          lastFailedDraft = '';
           restoreDraftBtn.hidden = true;
+          if (lastNoteKind === 'live_stream') {
+            setTrackedNote(null, '');
+          }
           hudState.subtitles = [];
           hudState.traces = [];
           hudState.liveStream = { state: 'stopped', running: false };
@@ -4477,6 +4527,9 @@ function buildLiveHudDock(ui, ctx, state) {
           if (data && Object.prototype.hasOwnProperty.call(data, 'liveStream')) {
             hudState.liveStream = data.liveStream || { state: 'stopped', running: false };
             renderMeta();
+            if (!hudState.liveStream.running && lastNoteKind === 'live_stream') {
+              setTrackedNote(null, '1fps 实时视频流已停止。');
+            }
           }
         } catch { /* ignore malformed SSE */ }
       });

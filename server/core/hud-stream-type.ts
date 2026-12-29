@@ -159,23 +159,48 @@ export function createStreamingTypeExtractor(): {
   };
 }
 
-/**
- * Parses compact action batch syntax for `hud_act` to cut JSON tool_call token overhead.
- * Supports either wrapped tags (`<<click!512,340>> <<arc!420,550,80,0,90>> <<wait!200>>`)
- * or bare semicolon-separated commands (`click!512,340; wait!200; key!space`).
- * Raw coordinate numbers are preserved so tool-act's normalizeHudCoord handles [0..1] and [0..1000].
- */
-export function parseCompactActionBatch(compact: string, maxActions = 6): Array<Record<string, unknown>> {
-  const src = String(compact || '').trim();
-  if (!src) return [];
-  const cap = Math.max(1, Math.min(12, Math.round(Number(maxActions) || 6)));
-  const out: Array<Record<string, unknown>> = [];
+export interface CompactBatchParseResult {
+  actions: Array<Record<string, unknown>>;
+  errors: Array<{ index: number; raw: string; reason: string }>;
+  truncatedCount: number;
+  totalTokens: number;
+  mixedSyntax: boolean;
+}
 
-  const tokens: Array<{ kind: string; args: string }> = [];
-  const wrapped = [...src.matchAll(/<<([a-z_]+)(?:!([^>]*?))?>>/gi)];
+/**
+ * Detailed compact action batch parser that validates every token and reports
+ * invalid items, mixed syntax, and truncation instead of silently dropping steps.
+ */
+export function parseCompactActionBatchDetailed(compact: string, maxActions = 6): CompactBatchParseResult {
+  const src = String(compact || '').trim();
+  if (!src) {
+    return { actions: [], errors: [], truncatedCount: 0, totalTokens: 0, mixedSyntax: false };
+  }
+  const cap = Math.max(1, Math.min(12, Math.round(Number(maxActions) || 6)));
+  const actions: Array<Record<string, unknown>> = [];
+  const errors: Array<{ index: number; raw: string; reason: string }> = [];
+  let mixedSyntax = false;
+
+  const rawTokens: Array<{ kind: string; args: string; raw: string }> = [];
+  const wrapped = [...src.matchAll(/<<([^>]*)>>/g)];
   if (wrapped.length > 0) {
+    const remainder = src.replace(/<<[^>]*>>/g, '').replace(/[\s;]+/g, '');
+    if (remainder.length > 0) {
+      mixedSyntax = true;
+      errors.push({ index: -1, raw: src.replace(/<<[^>]*>>/g, '').trim().slice(0, 60), reason: 'mixed_compact_syntax' });
+    }
     for (const m of wrapped) {
-      tokens.push({ kind: String(m[1] || '').toLowerCase(), args: String(m[2] ?? '').trim() });
+      const inner = String(m[1] ?? '').trim();
+      const bang = inner.indexOf('!');
+      if (bang >= 0) {
+        rawTokens.push({
+          kind: inner.slice(0, bang).trim().toLowerCase(),
+          args: inner.slice(bang + 1).trim(),
+          raw: inner,
+        });
+      } else {
+        rawTokens.push({ kind: inner.toLowerCase(), args: '', raw: inner });
+      }
     }
   } else {
     for (const part of src.split(/[;\n]+/)) {
@@ -183,49 +208,95 @@ export function parseCompactActionBatch(compact: string, maxActions = 6): Array<
       if (!seg) continue;
       const bang = seg.indexOf('!');
       if (bang >= 0) {
-        tokens.push({ kind: seg.slice(0, bang).trim().toLowerCase(), args: seg.slice(bang + 1).trim() });
+        rawTokens.push({
+          kind: seg.slice(0, bang).trim().toLowerCase(),
+          args: seg.slice(bang + 1).trim(),
+          raw: seg,
+        });
       } else {
-        tokens.push({ kind: seg.toLowerCase(), args: '' });
+        rawTokens.push({ kind: seg.toLowerCase(), args: '', raw: seg });
       }
     }
   }
 
-  for (const tok of tokens) {
-    if (out.length >= cap) break;
-    const { kind, args } = tok;
+  const totalTokens = rawTokens.length;
+  const truncatedCount = Math.max(0, totalTokens - cap);
+  const limit = Math.min(totalTokens, cap);
+
+  for (let i = 0; i < limit; i++) {
+    const { kind, args, raw } = rawTokens[i];
+    if (!kind) {
+      errors.push({ index: i, raw, reason: 'empty_action' });
+      continue;
+    }
     if (kind === 'click' || kind === 'dclick' || kind === 'rclick' || kind === 'move') {
-      const p = args.split(',').map((x) => Number(x.trim()));
-      if (p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1])) {
-        out.push({ kind, x: p[0], y: p[1], ...(args.split(',').length >= 3 ? { label: args.split(',').slice(2).join(',').trim() } : {}) });
+      const parts = args.split(',');
+      const p = parts.map((x) => Number(x.trim()));
+      if (parts.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1])) {
+        actions.push({ kind, x: p[0], y: p[1], ...(parts.length >= 3 ? { label: parts.slice(2).join(',').trim() } : {}) });
+      } else {
+        errors.push({ index: i, raw, reason: 'invalid_coords' });
       }
     } else if (kind === 'drag') {
-      const p = args.split(',').map((x) => Number(x.trim()));
-      if (p.length >= 4 && p.slice(0, 4).every((n) => Number.isFinite(n))) {
-        out.push({ kind: 'drag', x: p[0], y: p[1], toX: p[2], toY: p[3] });
+      const parts = args.split(',');
+      const p = parts.map((x) => Number(x.trim()));
+      if (parts.length >= 4 && p.slice(0, 4).every((n) => Number.isFinite(n))) {
+        actions.push({ kind: 'drag', x: p[0], y: p[1], toX: p[2], toY: p[3] });
+      } else {
+        errors.push({ index: i, raw, reason: 'invalid_drag_coords' });
       }
     } else if (kind === 'arc') {
-      const p = args.split(',').map((x) => Number(x.trim()));
-      if (p.length >= 5 && p.slice(0, 5).every((n) => Number.isFinite(n))) {
+      const parts = args.split(',');
+      const p = parts.map((x) => Number(x.trim()));
+      if (parts.length >= 5 && p.slice(0, 5).every((n) => Number.isFinite(n))) {
         const rad = p[2] > 1 ? p[2] / 1000 : p[2];
-        out.push({ kind: 'arc', cx: p[0], cy: p[1], radius: rad, startDeg: p[3], sweepDeg: p[4] });
+        actions.push({ kind: 'arc', cx: p[0], cy: p[1], radius: rad, startDeg: p[3], sweepDeg: p[4] });
+      } else {
+        errors.push({ index: i, raw, reason: 'invalid_arc_args' });
       }
-    } else if (kind === 'click_text' && args) {
-      out.push({ kind: 'click_text', text: args });
-    } else if (kind === 'key' && args) {
-      out.push({ kind: 'key', key: args.toLowerCase() });
-    } else if (kind === 'hotkey' && args) {
-      out.push({ kind: 'hotkey', combo: args.toLowerCase().replace(/\s+/g, '') });
-    } else if ((kind === 'type' || kind === 'type_enter') && args) {
-      out.push({ kind: 'type', text: args, ...(kind === 'type_enter' ? { submit: true } : {}) });
+    } else if (kind === 'click_text') {
+      if (args) actions.push({ kind: 'click_text', text: args });
+      else errors.push({ index: i, raw, reason: 'missing_text' });
+    } else if (kind === 'key') {
+      if (args) actions.push({ kind: 'key', key: args.toLowerCase() });
+      else errors.push({ index: i, raw, reason: 'missing_key' });
+    } else if (kind === 'hotkey') {
+      if (args) actions.push({ kind: 'hotkey', combo: args.toLowerCase().replace(/\s+/g, '') });
+      else errors.push({ index: i, raw, reason: 'missing_hotkey' });
+    } else if (kind === 'type' || kind === 'type_enter') {
+      if (args) actions.push({ kind: 'type', text: args, ...(kind === 'type_enter' ? { submit: true } : {}) });
+      else errors.push({ index: i, raw, reason: 'missing_text' });
     } else if (kind === 'scroll') {
-      const d = Number(args);
-      if (Number.isFinite(d)) out.push({ kind: 'scroll', delta: Math.max(-1200, Math.min(1200, Math.round(d))) });
+      if (!args) {
+        errors.push({ index: i, raw, reason: 'invalid_scroll_delta' });
+      } else {
+        const d = Number(args);
+        if (Number.isFinite(d)) actions.push({ kind: 'scroll', delta: Math.max(-1200, Math.min(1200, Math.round(d))) });
+        else errors.push({ index: i, raw, reason: 'invalid_scroll_delta' });
+      }
     } else if (kind === 'wait') {
-      const ms = Number(args);
-      if (Number.isFinite(ms)) out.push({ kind: 'wait', ms: Math.max(50, Math.min(2500, Math.round(ms))) });
+      if (!args) {
+        errors.push({ index: i, raw, reason: 'invalid_wait_ms' });
+      } else {
+        const ms = Number(args);
+        if (Number.isFinite(ms)) actions.push({ kind: 'wait', ms: Math.max(50, Math.min(2500, Math.round(ms))) });
+        else errors.push({ index: i, raw, reason: 'invalid_wait_ms' });
+      }
     } else if (kind === 'release_all') {
-      out.push({ kind: 'release_all' });
+      actions.push({ kind: 'release_all' });
+    } else {
+      errors.push({ index: i, raw, reason: 'unknown_action' });
     }
   }
-  return out;
+  return { actions, errors, truncatedCount, totalTokens, mixedSyntax };
+}
+
+/**
+ * Parses compact action batch syntax for `hud_act` to cut JSON tool_call token overhead.
+ * Supports either wrapped tags (`<<click!512,340>> <<arc!420,550,80,0,90>> <<wait!200>>`)
+ * or bare semicolon-separated commands (`click!512,340; wait!200; key!space`).
+ * Raw coordinate numbers are preserved so tool-act's normalizeHudCoord handles [0..1] and [0..1000].
+ */
+export function parseCompactActionBatch(compact: string, maxActions = 6): Array<Record<string, unknown>> {
+  return parseCompactActionBatchDetailed(compact, maxActions).actions;
 }

@@ -4,12 +4,15 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { createGeminiLiveSession } from '../server/core/gemini-live-session.ts';
-import { createLiveHudBus } from '../server/core/live-hud-bus.ts';
-import { parseCompactActionBatch } from '../server/core/hud-stream-type.ts';
+import { createLiveHudBus, normalizeLoopbackEndpoint } from '../server/core/live-hud-bus.ts';
+import { parseCompactActionBatch, parseCompactActionBatchDetailed } from '../server/core/hud-stream-type.ts';
+import { handleWrite } from '../server/plugins/write-gate.ts';
+import { issueBoundToken } from '../server/plugins/runtime.ts';
 import {
   buildHudBrainPlan,
   createHudTaskMemory,
@@ -70,7 +73,7 @@ test('R2: strict local-only blocks all online/cloud bypasses while keeping auto 
   const src = readText('plugins/see/index.ts');
   assert.ok(src.includes("error: 'local_only_blocks_cloud_live'"), 'live-stream start must reject local-only');
   assert.ok(src.includes("cfg.brainRouteMode === 'local-only'") && src.includes('禁止在线并发'), 'parallel-qa must block online candidates in local-only');
-  assert.ok(src.includes("const allowDshPassthrough = dshEffective !== null && (cfg.brainRouteMode !== 'local-only' || dshEffective === 'local');"), 'dsh-harness must require local effective route under local-only');
+  assert.ok(src.includes("eff !== null && (c.brainRouteMode !== 'local-only' || eff === 'local')") && src.includes('const allowDshPassthrough = isDshPassthroughEligible(cfg, dshEffective);'), 'dsh-harness must require local effective route under local-only');
   assert.ok(src.includes("cfg.brainRouteMode !== 'local-only' &&\n            !autoEscCheck.escalate") || src.includes("cfg.brainRouteMode !== 'local-only' &&\r\n            !autoEscCheck.escalate"), 'utterance must not forward to gemini-live under local-only');
   assert.ok(src.includes("stopLiveStream('local_only_enforced')"), 'switching to local-only must stop active live stream');
   assert.ok(src.includes("error: isLocalOnlyGround ? 'local_only_no_grounding_backend' : 'no_grounding_backend'"), 'tool-ground must not fall back to cloud under local-only');
@@ -201,11 +204,11 @@ test('OPT-1: live_stream SSE event propagates through bus, plugin, and UI', () =
   assert.ok(ui.includes("es.addEventListener('live_stream'"), 'ui.js must subscribe to live_stream SSE events');
 });
 
-test('OPT-2: verify-live-hud-overlay.ps1 validates 6 multi-monitor and mixed-DPI layouts', () => {
+test('OPT-2: verify-live-hud-overlay.ps1 validates 7 multi-monitor, mixed-DPI, and narrow layouts', () => {
   if (process.platform !== 'win32') return;
   const verifier = path.join(ROOT, 'scripts', 'verify-live-hud-overlay.ps1');
   const out = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', verifier], { encoding: 'utf8' });
-  assert.ok(out.includes('VERIFY_HUD_OVERLAY_OK: 6/6'), out);
+  assert.ok(out.includes('VERIFY_HUD_OVERLAY_OK: 7/7'), out);
 });
 
 test('OPT-3: tool-ground includes local 8085 fallback and zero-model local-uia-marks fallback', () => {
@@ -233,4 +236,174 @@ test('OPT-4: parseCompactActionBatch parses wrapped & semicolon syntax and MCP a
   assert.ok(mcpSrc.includes('compact:'), 'MCP hud_act schema must expose compact');
   const idxSrc = readText('plugins/see/index.ts');
   assert.ok(idxSrc.includes('pipelineOverlapMs') && idxSrc.includes('compactUsed'), 'tool-act must report pipelineOverlapMs and compactUsed');
+});
+
+test('93468a1 P1-01: stop-all passes write-gate pathTail check, orders local stops first, and live-stream/stop is declared', async () => {
+  const manifest = JSON.parse(readText('plugins/see/manifest.json'));
+  assert.ok((manifest.routes || []).some((r) => r.method === 'POST' && r.path === '/api/see/hud/live-stream/stop'));
+  assert.ok((manifest.actions || []).some((a) => a.id === 'hud-live-stream-stop' && a.path === '/api/see/hud/live-stream/stop'));
+
+  // Run REAL handleWrite + REAL issueBoundToken with actionFrom: 'pathTail' on /api/see/hud/stop-all
+  const tok = issueBoundToken('see', 'see');
+  const makeReq = (url, token, bodyObj) => {
+    const req = Readable.from([JSON.stringify(bodyObj)]);
+    req.method = 'POST';
+    req.url = url;
+    req.headers = { 'content-type': 'application/json', 'x-tars-token': token };
+    return req;
+  };
+  const makeRes = () => {
+    const out = { status: 0, headers: {}, body: '' };
+    out.writeHead = (code, h) => { out.status = code; out.headers = h || {}; };
+    out.setHeader = (k, v) => { out.headers[k] = v; };
+    out.end = (chunk) => { out.body += chunk ? String(chunk) : ''; };
+    return out;
+  };
+
+  let handlerRan = false;
+  const resStopAll = makeRes();
+  await handleWrite(makeReq('/api/see/hud/stop-all', tok.token, { reason: 'ui_stop_all' }), resStopAll, {
+    pluginId: 'see',
+    tokenFamily: 'see',
+    allowedActions: ['stop-all', 'hud-stop-all', 'hud-interrupt', 'interrupt'],
+    actionFrom: 'pathTail',
+    handler: async () => { handlerRan = true; resStopAll.writeHead(200); resStopAll.end(JSON.stringify({ ok: true })); },
+  });
+  assert.equal(handlerRan, true, 'real handleWrite must accept pathTail stop-all');
+  assert.equal(resStopAll.status, 200);
+
+  // Also test real handleWrite on /api/see/hud/live-stream/stop
+  const tok2 = issueBoundToken('see', 'see');
+  let stopStreamRan = false;
+  const resStopStream = makeRes();
+  await handleWrite(makeReq('/api/see/hud/live-stream/stop', tok2.token, { reason: 'ui_stop_live_stream' }), resStopStream, {
+    pluginId: 'see',
+    tokenFamily: 'see',
+    allowedActions: ['stop', 'hud-live-stream-stop', 'hud-live-stream'],
+    actionFrom: 'pathTail',
+    handler: async () => { stopStreamRan = true; resStopStream.writeHead(200); resStopStream.end(JSON.stringify({ ok: true })); },
+  });
+  assert.equal(stopStreamRan, true, 'real handleWrite must accept pathTail stop on /live-stream/stop');
+  assert.equal(resStopStream.status, 200);
+
+  // Verify local stops run BEFORE external DSH cancel
+  const idxSrc = readText('plugins/see/index.ts');
+  const stopAllStart = idxSrc.indexOf("ctx.addRoute('POST', '/api/see/hud/stop-all'");
+  const stopAllChunk = idxSrc.slice(stopAllStart, stopAllStart + 2500);
+  const localLiveIdx = stopAllChunk.indexOf('stopLiveStream(reason)');
+  const heldKeysIdx = stopAllChunk.indexOf('releaseAllDesktopHeldKeys()');
+  const dshCancelIdx = stopAllChunk.indexOf('/api/vivian/hud-cancel');
+  assert.ok(localLiveIdx > 0 && heldKeysIdx > 0 && dshCancelIdx > localLiveIdx && dshCancelIdx > heldKeysIdx, 'stop-all must run local stops before DSH cancel');
+
+  // Verify UI uses dedicated live-stream/stop endpoint
+  const ui = readText('plugins/see/ui.js');
+  assert.ok(ui.includes("url: '/api/see/hud/live-stream/stop'"), 'UI stop must use dedicated /live-stream/stop route');
+});
+
+test('93468a1 P1-02: local-only final fallback refuses cloud or unknown DSH routes', () => {
+  const idxSrc = readText('plugins/see/index.ts');
+  assert.ok(idxSrc.includes('const isDshPassthroughEligible = (c: LiveHudConfig, eff: string | null): boolean =>'));
+  assert.ok(idxSrc.includes('const cfgFallback = hudBus.getConfig();'));
+  assert.ok(idxSrc.includes('if (!isDshPassthroughEligible(cfgFallback, dshEffective))'));
+  assert.ok(idxSrc.includes("brainError = brainError || 'local_only_models_unavailable';"));
+});
+
+test('93468a1 P1-03: cross-slot draft state machine preserves drafts and blocks delayed cross-slot overwrite', () => {
+  const ui = readText('plugins/see/ui.js');
+  assert.ok(ui.includes('const slotFailedDrafts = new Map();'), 'failed drafts must be keyed per slot');
+  assert.ok(ui.includes('const slotInputRev = new Map();'), 'input revisions must be tracked per slot');
+  assert.ok(ui.includes('let slotSwitchPending = false;'), 'slot_switch must guard refresh snapshot against wiping saved draft');
+  assert.ok(ui.includes('const sendSlot = currentSlotId;'), 'sendUtterance must capture originating slotId');
+  assert.ok(ui.includes('const sameSlot = currentSlotId === sendSlot;'), 'sendUtterance failure must check sameSlot');
+
+  // Behavioral simulation of the exact state machine
+  let currentSlotId = 'alpha';
+  let slotSwitchPending = false;
+  const inp = { value: '' };
+  const slotDrafts = new Map();
+  const slotFailedDrafts = new Map();
+  const slotInputRev = new Map();
+
+  const onInput = (v) => { inp.value = v; slotDrafts.set(currentSlotId, v); slotInputRev.set(currentSlotId, (slotInputRev.get(currentSlotId) || 0) + 1); };
+  const onSlotSwitchEvent = () => { if (!slotSwitchPending) slotDrafts.set(currentSlotId, inp.value); slotSwitchPending = true; inp.value = ''; };
+  const onSnapshot = (nextSlot) => {
+    if (nextSlot !== currentSlotId) {
+      if (!slotSwitchPending) slotDrafts.set(currentSlotId, inp.value);
+      slotSwitchPending = false;
+      currentSlotId = nextSlot;
+      inp.value = slotDrafts.get(nextSlot) || '';
+    } else if (slotSwitchPending) {
+      slotSwitchPending = false;
+      inp.value = slotDrafts.get(currentSlotId) || '';
+    }
+  };
+  const onSendFail = (sendSlot, sendRev, text) => {
+    const sameSlot = currentSlotId === sendSlot;
+    const unchangedEmpty = sameSlot && !inp.value.trim() && (slotInputRev.get(sendSlot) || 0) === sendRev;
+    if (unchangedEmpty) { inp.value = text; slotDrafts.set(sendSlot, text); slotFailedDrafts.delete(sendSlot); }
+    else { slotFailedDrafts.set(sendSlot, text); }
+  };
+
+  // Roundtrip A -> B -> A -> B
+  onInput('draft-A');
+  onSlotSwitchEvent();
+  onSnapshot('beta');
+  assert.equal(inp.value, '');
+  onInput('draft-B');
+  onSlotSwitchEvent();
+  onSnapshot('alpha');
+  assert.equal(inp.value, 'draft-A');
+  onSlotSwitchEvent();
+  onSnapshot('beta');
+  assert.equal(inp.value, 'draft-B');
+
+  // Delayed failure from A while active slot is B
+  inp.value = '';
+  slotDrafts.set('beta', '');
+  onSendFail('alpha', 1, 'delayed-from-alpha');
+  assert.equal(inp.value, '', 'delayed failure from alpha must NEVER pollute beta input');
+  assert.equal(slotFailedDrafts.get('alpha'), 'delayed-from-alpha');
+  assert.equal(slotFailedDrafts.get('beta'), undefined);
+});
+
+test('93468a1 P1-04: normalizeLoopbackEndpoint is imported in plugins/see/index.ts and rejects non-loopback URLs', () => {
+  const idxSrc = readText('plugins/see/index.ts');
+  const importBlock = idxSrc.slice(idxSrc.indexOf('createLiveHudBus,'), idxSrc.indexOf("from '../../server/core/live-hud-bus.ts';"));
+  assert.ok(importBlock.includes('normalizeLoopbackEndpoint'), 'plugins/see/index.ts must import normalizeLoopbackEndpoint');
+  assert.equal(normalizeLoopbackEndpoint('http://127.0.0.1:8085/v1', '').ok, true);
+  assert.equal(normalizeLoopbackEndpoint('https://remote.example.com/v1', '').ok, false);
+});
+
+test('93468a1 P2-05: parseCompactActionBatchDetailed reports bad items, truncation, and mixed syntax', () => {
+  const bad = parseCompactActionBatchDetailed('wait!bad; wait!120', 6);
+  assert.equal(bad.errors.length, 1);
+  assert.equal(bad.errors[0].index, 0);
+  assert.equal(bad.errors[0].reason, 'invalid_wait_ms');
+
+  const over = parseCompactActionBatchDetailed('wait!50; wait!50; wait!50; wait!50; wait!50; wait!50; wait!50', 6);
+  assert.equal(over.totalTokens, 7);
+  assert.equal(over.truncatedCount, 1);
+  assert.equal(over.actions.length, 6);
+
+  const mixed = parseCompactActionBatchDetailed('<<wait!100>>; wait!200', 6);
+  assert.equal(mixed.mixedSyntax, true);
+  assert.ok(mixed.errors.length >= 1);
+
+  const goodWrapped = parseCompactActionBatchDetailed('<<wait!100>><<wait!150>>', 6);
+  assert.equal(goodWrapped.errors.length, 0);
+  assert.equal(goodWrapped.truncatedCount, 0);
+  assert.equal(goodWrapped.actions.length, 2);
+
+  const goodBare = parseCompactActionBatchDetailed('wait!100; wait!150', 6);
+  assert.equal(goodBare.errors.length, 0);
+  assert.equal(goodBare.truncatedCount, 0);
+  assert.equal(goodBare.actions.length, 2);
+});
+
+test('93468a1 P2-06 & P3-08: stale live_stream note clears on stop/slot_switch and step 1 copy points to step 2', () => {
+  const ui = readText('plugins/see/ui.js');
+  assert.ok(ui.includes('选择来源后，在②确认预览画面'), 'P3-08: step 1 guidance must point to step 2 below');
+  assert.equal(ui.includes('确认上方实时预览画面无误'), false, 'P3-08: old direction copy must be removed');
+  assert.ok(ui.includes("if (!hudState.liveStream.running && lastNoteKind === 'live_stream')"), 'P2-06: must clear stale live_stream note when stream stops');
+  assert.ok(ui.includes("if (lastNoteKind === 'live_stream')"), 'P2-06: must clear stale live_stream note on slot_switch');
 });

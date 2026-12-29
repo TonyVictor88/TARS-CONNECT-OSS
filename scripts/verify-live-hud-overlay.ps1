@@ -89,6 +89,15 @@ $cases = @(
     mons = @(
       @{ name = 'main'; Left = 64; Top = 40; Right = 1920; Bottom = 1080; Width = 1856; Height = 1040 }
     )
+  },
+  @{
+    name = 'narrow-480-large-font-clamped'
+    mode = 'orb'; anchor = ''; vc = $false
+    orbL = 194; orbT = 14; aiX = 0; aiY = 0; hasM = $false; mX = 0; mY = 0
+    cw = 540; ch = 120; wantScr = 'narrow'
+    mons = @(
+      @{ name = 'narrow'; Left = 0; Top = 0; Right = 480; Bottom = 800; Width = 480; Height = 800 }
+    )
   }
 )
 
@@ -114,7 +123,11 @@ foreach ($c in $cases) {
     throw "FAIL [$($c.name)]: expected screen $($c.wantScr), got $($res.ScreenName)"
   }
   $targetWa = $mons | Where-Object { $_.name -eq $c.wantScr } | Select-Object -First 1
-  Assert-InsideWa $res $targetWa $c.cw $c.ch $c.name
+  $effW = if ($res.ContainsKey('Width')) { [double]$res.Width } else { [double]$c.cw }
+  if ($c.name -eq 'narrow-480-large-font-clamped' -and $effW -gt 464.0) {
+    throw "FAIL [$($c.name)]: expected clamped Width <= 464, got $effW"
+  }
+  Assert-InsideWa $res $targetWa $effW $c.ch $c.name
   $passed++
 }
 

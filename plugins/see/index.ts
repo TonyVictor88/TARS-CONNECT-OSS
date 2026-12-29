@@ -31,6 +31,7 @@ import {
   DEFAULT_LIVE_HUD_CONFIG,
   extractCompletedSentences,
   isLikelySelfEcho,
+  normalizeLoopbackEndpoint,
   parseHudReplyAndActions,
   pickDynamicModels,
   resolveMonitorIntent,
@@ -63,7 +64,7 @@ import {
   type HudCoordSpace,
 } from '../../server/core/hud-frame-registry.ts';
 import { matchLocalShortcut } from '../../server/core/hud-local-shortcuts.ts';
-import { createStreamingTypeExtractor, parseCompactActionBatch, parseCompactHudActions } from '../../server/core/hud-stream-type.ts';
+import { createStreamingTypeExtractor, parseCompactActionBatch, parseCompactActionBatchDetailed, parseCompactHudActions } from '../../server/core/hud-stream-type.ts';
 import {
   buildDesktopToolDeclaration,
   createGeminiLiveSession,
@@ -2664,11 +2665,14 @@ export default {
             // R3: Re-verify ownership after async connect; stale start only cleans up ITSELF.
             if (!isOwned()) {
               session.stop('stale_start');
+              const staleError = readCurrentSlotId() !== liveSlot
+                ? 'slot_switched_during_start'
+                : (hudBus.getConfig().brainRouteMode === 'local-only' ? 'local_only_blocks_cloud_live' : 'live_start_cancelled');
               return ctx.json(res, 409, {
                 ok: false,
                 action: 'start',
                 stale: true,
-                error: 'slot_switched_during_start',
+                error: staleError,
                 liveStream: getLiveStreamStatus(),
               });
             }
@@ -2719,7 +2723,10 @@ export default {
               } else {
                 session.stop('stale_start');
               }
-              return ctx.json(res, 409, { ok: false, action: 'start', stale: true, error: 'slot_switched_during_start', liveStream: getLiveStreamStatus() });
+              const staleError = readCurrentSlotId() !== liveSlot
+                ? 'slot_switched_during_start'
+                : (hudBus.getConfig().brainRouteMode === 'local-only' ? 'local_only_blocks_cloud_live' : 'live_start_cancelled');
+              return ctx.json(res, 409, { ok: false, action: 'start', stale: true, error: staleError, liveStream: getLiveStreamStatus() });
             }
             void pumpOneFrame();
             myTimer = setInterval(() => { void pumpOneFrame(); }, 1000);
@@ -2732,6 +2739,22 @@ export default {
         },
       });
     }, { readOnly: false, timeoutMs: 20_000, delegateTokenGate: true });
+
+    // Dedicated stop endpoint so cancelling an in-flight start is never blocked by the per-path inflight lock.
+    ctx.addRoute('POST', '/api/see/hud/live-stream/stop', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['stop', 'hud-live-stream-stop', 'hud-live-stream'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          syncSlotIsolation();
+          const reason = typeof body?.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'manual';
+          const st = stopLiveStream(reason);
+          return ctx.json(res, 200, { ok: true, action: 'stop', liveStream: st });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 8000, delegateTokenGate: true });
 
     ctx.addRoute('GET', '/api/see/hud/stream', async (req, res) => {
       syncSlotIsolation();
@@ -2844,11 +2867,12 @@ export default {
     }, { readOnly: false, timeoutMs: 6000, delegateTokenGate: true });
 
     // One-click explicit "Stop All" across every autonomous subsystem with independent receipts.
+    // Execute local stops FIRST so slow/unreachable external DSH never delays emergency halt.
     ctx.addRoute('POST', '/api/see/hud/stop-all', async (req, res) => {
       await handleWrite(req, res, {
         pluginId: 'see',
         tokenFamily: 'see',
-        allowedActions: ['hud-stop-all', 'hud-interrupt', 'interrupt'],
+        allowedActions: ['stop-all', 'hud-stop-all', 'hud-interrupt', 'interrupt'],
         actionFrom: 'pathTail',
         handler: async ({ body }) => {
           const reason = typeof body?.reason === 'string' ? body.reason : 'user_stop_all';
@@ -2860,17 +2884,6 @@ export default {
             receipts.turnInterrupted = { ok: true };
           } catch (e) {
             receipts.turnInterrupted = { ok: false, detail: String((e as Error)?.message || e) };
-          }
-          try {
-            const dshRes = await fetch('http://127.0.0.1:3220/api/vivian/hud-cancel', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: '{}',
-              signal: AbortSignal.timeout(3000),
-            });
-            receipts.dshCancelled = { ok: dshRes.ok, detail: dshRes.ok ? 'ok' : `http_${dshRes.status}` };
-          } catch {
-            receipts.dshCancelled = { ok: false, detail: 'unreachable' };
           }
           try {
             const ls = stopLiveStream(reason);
@@ -2893,6 +2906,17 @@ export default {
             receipts.heldKeysReleased = { ok: Boolean(rk.ok), detail: `released=${rk.released ?? 0}` };
           } catch (e) {
             receipts.heldKeysReleased = { ok: false, detail: String((e as Error)?.message || e) };
+          }
+          try {
+            const dshRes = await fetch('http://127.0.0.1:3220/api/vivian/hud-cancel', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+              signal: AbortSignal.timeout(3000),
+            });
+            receipts.dshCancelled = { ok: dshRes.ok, detail: dshRes.ok ? 'ok' : `http_${dshRes.status}` };
+          } catch {
+            receipts.dshCancelled = { ok: false, detail: 'unreachable' };
           }
           const allOk = Object.values(receipts).every((r) => r.ok);
           hudBus.pushTrace({
@@ -3190,10 +3214,25 @@ export default {
             return ctx.json(res, 403, { ok: false, error: 'desktop_gate_blocked' });
           }
           const compactStr = typeof body?.compact === 'string' ? body.compact.trim() : '';
-          const rawActs = Array.isArray(body?.actions) && body.actions.length > 0
-            ? body.actions.slice(0, 6)
-            : (compactStr ? parseCompactActionBatch(compactStr, 6) : []);
           const compactUsed = (!Array.isArray(body?.actions) || body.actions.length === 0) && compactStr.length > 0;
+          let rawActs: Array<Record<string, unknown>> = [];
+          if (Array.isArray(body?.actions) && body.actions.length > 0) {
+            rawActs = body.actions.slice(0, 6);
+          } else if (compactStr) {
+            const compactParsed = parseCompactActionBatchDetailed(compactStr, 6);
+            if (compactParsed.errors.length > 0 || compactParsed.truncatedCount > 0) {
+              return ctx.json(res, 400, {
+                ok: false,
+                error: 'compact_batch_invalid',
+                errors: compactParsed.errors,
+                truncatedCount: compactParsed.truncatedCount,
+                maxActions: 6,
+                totalTokens: compactParsed.totalTokens,
+                mixedSyntax: compactParsed.mixedSyntax,
+              });
+            }
+            rawActs = compactParsed.actions;
+          }
           if (rawActs.length === 0) {
             return ctx.json(res, 400, { ok: false, error: 'actions_empty' });
           }
@@ -4373,7 +4412,9 @@ export default {
           // DSH-First Mature Harness Passthrough: send DIRECTLY to DSH :3220's dedicated visible session
           // (`hud-companion-live` / "桌面自主陪伴 (HUD)") — zero qq-bridge hop!
           // R2: Under strict local-only mode, ONLY allow DSH passthrough when dshEffective is explicitly 'local'.
-          const allowDshPassthrough = dshEffective !== null && (cfg.brainRouteMode !== 'local-only' || dshEffective === 'local');
+          const isDshPassthroughEligible = (c: LiveHudConfig, eff: string | null): boolean =>
+            eff !== null && (c.brainRouteMode !== 'local-only' || eff === 'local');
+          const allowDshPassthrough = isDshPassthroughEligible(cfg, dshEffective);
           if (dshEffective !== null && !allowDshPassthrough && process.env.TARS_HUD_FORCE_BUILTIN_LOOP !== '1') {
             hudBus.pushTrace({ step: 1, kind: 'loop', summary: '仅本地模式：DSH 当前为云端/未知路由，已改走本地内置通道', ok: true });
           }
@@ -5348,6 +5389,11 @@ export default {
           }
 
           if ((!replyText || delegateRequest) && hudBus.getSnapshot().generation === genBefore) {
+            const cfgFallback = hudBus.getConfig();
+            if (!isDshPassthroughEligible(cfgFallback, dshEffective)) {
+              brainError = brainError || 'local_only_models_unavailable';
+              hudBus.pushTrace({ step: 1, kind: 'loop', summary: '仅本地模式：本地候选模型均不可用，已禁止回退至云端或未知路由 DSH', ok: false });
+            } else {
             hudBus.setStatus('thinking', delegateRequest ? 'DSH 专属会话深度处理中…' : 'DSH 专属会话响应中…');
             const delegateText = delegateRequest
               ? (lastObs?.window?.title ? `[桌面当前窗口：${lastObs.window.title}] ${delegateRequest.task}` : delegateRequest.task)
@@ -5388,6 +5434,13 @@ export default {
                   const nowSeq = Number(nowSnap.latestAssistantSeq ?? 0);
                   if (nowSeq > beforeSeq && !nowSnap.busy && typeof nowSnap.latestAssistantText === 'string' && nowSnap.latestAssistantText.trim()) {
                     replyText = nowSnap.latestAssistantText.trim();
+                    lastUsedBrain = {
+                      lane: 'dsh-fallback',
+                      model: dshEffective === 'local' ? 'DSH 本地' : 'DSH 主脑',
+                      label: `DSH (${dshEffective})`,
+                      withVision: false,
+                      ts: Date.now(),
+                    };
                     break;
                   }
                 }
@@ -5399,6 +5452,7 @@ export default {
             }
             if (replyText && delegateRequest) {
               streamedSpeechUsed = false;
+            }
             }
           }
           const brainMs = Date.now() - brainStartedAt;

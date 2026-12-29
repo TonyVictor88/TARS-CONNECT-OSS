@@ -234,6 +234,11 @@
     },
     {
       "method": "POST",
+      "path": "/api/see/hud/live-stream/stop",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
       "path": "/api/see/hud/stop-all",
       "readOnly": false
     }
@@ -482,6 +487,17 @@
       "enableWhen": "always",
       "multi": "single",
       "body": {}
+    },
+    {
+      "id": "hud-live-stream-stop",
+      "family": "see",
+      "label": "停止实时流式看屏",
+      "path": "/api/see/hud/live-stream/stop",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "reason": "ui_stop_live_stream" }
     },
     {
       "id": "hud-stop-all",

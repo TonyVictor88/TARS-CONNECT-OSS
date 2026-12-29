@@ -461,16 +461,19 @@ $capBorder = $captionWin.FindName('CapBorder')
 $subBox = $captionWin.FindName('SubBox')
 $capStatus = $captionWin.FindName('CapStatus')
 
-function Get-CaptionWidth {
+function Get-CaptionWidth([double]$MaxWorkWidth = 0) {
   $fs = [Math]::Max(11.0, [Math]::Min(24.0, [double]$state.CaptionFontSize))
-  if ($fs -ge 20.0) { return 540.0 }
-  if ($fs -ge 17.0) { return 500.0 }
-  return 460.0
+  $baseW = if ($fs -ge 20.0) { 540.0 } elseif ($fs -ge 17.0) { 500.0 } else { 460.0 }
+  if ($MaxWorkWidth -gt 0.0) {
+    return [Math]::Max(200.0, [Math]::Min($baseW, $MaxWorkWidth - 16.0))
+  }
+  return $baseW
 }
 
 function Resize-CaptionBubble {
   if (-not $capBorder) { return }
-  $cw = Get-CaptionWidth
+  $waPick = Get-ScreenWorkingAreaForPoint ($orbWin.Left + ($orbWin.Width / 2.0)) ($orbWin.Top + ($orbWin.Height / 2.0))
+  $cw = Get-CaptionWidth ([double]$waPick.Wa.Width)
   $capBorder.Width = $cw - 8.0
   $capBorder.Measure((New-Object System.Windows.Size(($cw - 8.0), 350)))
   $dh = [double]$capBorder.DesiredSize.Height
@@ -788,6 +791,7 @@ function Resolve-HudCaptionPlacement {
   $scrName = [string]$picked.Name
   $waL = [double]$wa.Left; $waT = [double]$wa.Top; $waR = [double]$wa.Right; $waB = [double]$wa.Bottom
   $waW = [double]$wa.Width; $waH = [double]$wa.Height
+  $effCapW = if ($waW -gt 32.0) { [Math]::Min($CapWidth, [Math]::Max(200.0, $waW - 16.0)) } else { $CapWidth }
 
   $curL = if ($null -ne $SmoothL -and $LastScreenName -eq $scrName) { [double]$SmoothL } else { $null }
   $curT = if ($null -ne $SmoothT -and $LastScreenName -eq $scrName) { [double]$SmoothT } else { $null }
@@ -795,22 +799,22 @@ function Resolve-HudCaptionPlacement {
   if ($hasAnchor) {
     switch ($AiAnchor) {
       'top-left'      { $wantL = $waL + 24.0; $wantT = $waT + 24.0 }
-      'top-right'     { $wantL = $waR - $CapWidth - 24.0; $wantT = $waT + 24.0 }
+      'top-right'     { $wantL = $waR - $effCapW - 24.0; $wantT = $waT + 24.0 }
       'bottom-left'   { $wantL = $waL + 24.0; $wantT = $waB - $CapHeight - 26.0 }
-      'bottom-right'  { $wantL = $waR - $CapWidth - 24.0; $wantT = $waB - $CapHeight - 26.0 }
-      default         { $wantL = $waL + ($waW - $CapWidth) / 2.0; $wantT = $waB - $CapHeight - 26.0 }
+      'bottom-right'  { $wantL = $waR - $effCapW - 24.0; $wantT = $waB - $CapHeight - 26.0 }
+      default         { $wantL = $waL + ($waW - $effCapW) / 2.0; $wantT = $waB - $CapHeight - 26.0 }
     }
   } elseif ($FollowMode -eq 'bottom') {
-    $seedL = if ($null -ne $curL) { $curL } else { $waL + ($waW - $CapWidth) / 2.0 }
+    $seedL = if ($null -ne $curL) { $curL } else { $waL + ($waW - $effCapW) / 2.0 }
     $seedT = if ($null -ne $curT) { $curT } else { $waB - $CapHeight - 28.0 }
-    $wantL = [Math]::Max($waL + 16.0, [Math]::Min($waR - $CapWidth - 16.0, $seedL))
+    $wantL = [Math]::Max($waL + 16.0, [Math]::Min($waR - $effCapW - 16.0, $seedL))
     $wantT = [Math]::Max($waT + 16.0, [Math]::Min($waB - $CapHeight - 16.0, $seedT))
     $pad = 36.0
-    $hitsCur = ($HasMouse -and $MouseX -ge ($wantL - $pad) -and $MouseX -le ($wantL + $CapWidth + $pad) -and $MouseY -ge ($wantT - $pad) -and $MouseY -le ($wantT + $CapHeight + $pad))
-    $hitsAi  = ($VcActive -and $AiX -ge ($wantL - $pad) -and $AiX -le ($wantL + $CapWidth + $pad) -and $AiY -ge ($wantT - $pad) -and $AiY -le ($wantT + $CapHeight + $pad))
-    $hitsOrb = ($orbCx -ge ($wantL - 28.0) -and $orbCx -le ($wantL + $CapWidth + 28.0) -and $orbCy -ge ($wantT - 28.0) -and $orbCy -le ($wantT + $CapHeight + 28.0))
+    $hitsCur = ($HasMouse -and $MouseX -ge ($wantL - $pad) -and $MouseX -le ($wantL + $effCapW + $pad) -and $MouseY -ge ($wantT - $pad) -and $MouseY -le ($wantT + $CapHeight + $pad))
+    $hitsAi  = ($VcActive -and $AiX -ge ($wantL - $pad) -and $AiX -le ($wantL + $effCapW + $pad) -and $AiY -ge ($wantT - $pad) -and $AiY -le ($wantT + $CapHeight + $pad))
+    $hitsOrb = ($orbCx -ge ($wantL - 28.0) -and $orbCx -le ($wantL + $effCapW + 28.0) -and $orbCy -ge ($wantT - 28.0) -and $orbCy -le ($wantT + $CapHeight + 28.0))
     if ($hitsCur -or $hitsAi -or $hitsOrb) {
-      $spanX = [Math]::Max(1.0, ($waW - $CapWidth - 32.0))
+      $spanX = [Math]::Max(1.0, ($waW - $effCapW - 32.0))
       $spanY = [Math]::Max(1.0, ($waH - $CapHeight - 32.0))
       $bestScore = -1.0e9
       $bestL = $wantL; $bestT = $wantT
@@ -818,7 +822,7 @@ function Resolve-HudCaptionPlacement {
         for ($gy = 0; $gy -le 3; $gy++) {
           $cl = $waL + 16.0 + ($spanX * $gx / 4.0)
           $ct = $waT + 16.0 + ($spanY * $gy / 3.0)
-          $ccx = $cl + ($CapWidth / 2.0); $ccy = $ct + ($CapHeight / 2.0)
+          $ccx = $cl + ($effCapW / 2.0); $ccy = $ct + ($CapHeight / 2.0)
           $dCur = if ($HasMouse) { [Math]::Sqrt([Math]::Pow($MouseX - $ccx, 2) + [Math]::Pow($MouseY - $ccy, 2)) } else { 800.0 }
           $dAi  = if ($VcActive) { [Math]::Sqrt([Math]::Pow($AiX - $ccx, 2) + [Math]::Pow($AiY - $ccy, 2)) } else { 800.0 }
           $dOrb = [Math]::Sqrt([Math]::Pow($orbCx - $ccx, 2) + [Math]::Pow($orbCy - $ccy, 2))
@@ -832,20 +836,20 @@ function Resolve-HudCaptionPlacement {
     }
   } elseif ($FollowMode -eq 'virtual-cursor' -and $VcActive) {
     $wantL = $AiX + 26.0; $wantT = $AiY + 24.0
-    if (($wantL + $CapWidth) -gt ($waR - 8.0)) { $wantL = $AiX - $CapWidth - 20.0 }
+    if (($wantL + $effCapW) -gt ($waR - 8.0)) { $wantL = $AiX - $effCapW - 20.0 }
     if (($wantT + $CapHeight) -gt ($waB - 8.0)) { $wantT = $AiY - $CapHeight - 18.0 }
   } elseif (($FollowMode -eq 'mouse' -or $FollowMode -eq 'virtual-cursor') -and $HasMouse) {
     $wantL = $MouseX + 24.0; $wantT = $MouseY + 26.0
-    if (($wantL + $CapWidth) -gt ($waR - 8.0)) { $wantL = $MouseX - $CapWidth - 20.0 }
+    if (($wantL + $effCapW) -gt ($waR - 8.0)) { $wantL = $MouseX - $effCapW - 20.0 }
     if (($wantT + $CapHeight) -gt ($waB - 8.0)) { $wantT = $MouseY - $CapHeight - 18.0 }
   } else {
     # 'orb': center cleanly below/above the compact 92x92 diamond, strictly inside the orb's monitor
-    $wantL = $OrbLeft + ($OrbWidth - $CapWidth) / 2.0
+    $wantL = $OrbLeft + ($OrbWidth - $effCapW) / 2.0
     $wantT = $OrbTop + $OrbHeight + 6.0
     if (($wantT + $CapHeight) -gt ($waB - 8.0)) { $wantT = $OrbTop - $CapHeight - 6.0 }
   }
 
-  $maxL = [Math]::Max($waL + 8.0, $waR - $CapWidth - 8.0)
+  $maxL = [Math]::Max($waL + 8.0, $waR - $effCapW - 8.0)
   $maxT = [Math]::Max($waT + 8.0, $waB - $CapHeight - 8.0)
   $wantL = [Math]::Max($waL + 8.0, [Math]::Min($maxL, $wantL))
   $wantT = [Math]::Max($waT + 8.0, [Math]::Min($maxT, $wantT))
@@ -861,7 +865,7 @@ function Resolve-HudCaptionPlacement {
   # R5: Clamp again AFTER smoothing so captions never drift outside the active monitor's working area.
   $outL = [Math]::Max($waL + 8.0, [Math]::Min($maxL, $outL))
   $outT = [Math]::Max($waT + 8.0, [Math]::Min($maxT, $outT))
-  return @{ Left = [Math]::Round($outL, 1); Top = [Math]::Round($outT, 1); SmoothL = $outL; SmoothT = $outT; ScreenName = $scrName }
+  return @{ Left = [Math]::Round($outL, 1); Top = [Math]::Round($outT, 1); Width = [Math]::Round($effCapW, 1); SmoothL = $outL; SmoothT = $outT; ScreenName = $scrName }
 }
 
 function Position-InputPopover {
