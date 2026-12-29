@@ -705,16 +705,190 @@ function Set-Flash([string]$msg) {
   $state.ConfigDirty = $true
 }
 
+$script:userHidden = $false
+
+function Get-WpfDpiScale {
+  try {
+    $ps = [System.Windows.PresentationSource]::FromVisual($orbWin)
+    if ($null -ne $ps -and $null -ne $ps.CompositionTarget) {
+      $m = $ps.CompositionTarget.TransformToDevice
+      $sx = if ($m.M11 -gt 0.25) { [double]$m.M11 } else { 1.0 }
+      $sy = if ($m.M22 -gt 0.25) { [double]$m.M22 } else { 1.0 }
+      return @{ X = $sx; Y = $sy }
+    }
+  } catch { }
+  return @{ X = 1.0; Y = 1.0 }
+}
+
+function Get-ScreenWorkingAreaForPoint([double]$dipX, [double]$dipY) {
+  $dpi = Get-WpfDpiScale
+  try {
+    $px = [int][Math]::Round($dipX * $dpi.X)
+    $py = [int][Math]::Round($dipY * $dpi.Y)
+    $scr = [System.Windows.Forms.Screen]::FromPoint((New-Object System.Drawing.Point($px, $py)))
+    if ($scr) {
+      $w = $scr.WorkingArea
+      return @{
+        Name = [string]$scr.DeviceName
+        Wa = [pscustomobject]@{
+          Left   = [double]$w.Left / $dpi.X
+          Top    = [double]$w.Top / $dpi.Y
+          Right  = [double]$w.Right / $dpi.X
+          Bottom = [double]$w.Bottom / $dpi.Y
+          Width  = [double]$w.Width / $dpi.X
+          Height = [double]$w.Height / $dpi.Y
+        }
+      }
+    }
+  } catch { }
+  return @{ Name = 'default'; Wa = $work }
+}
+
+function Resolve-HudCaptionPlacement {
+  param(
+    [string]$FollowMode,
+    [string]$AiAnchor,
+    [bool]$VcActive,
+    [double]$OrbLeft,
+    [double]$OrbTop,
+    [double]$OrbWidth,
+    [double]$OrbHeight,
+    [double]$AiX,
+    [double]$AiY,
+    [bool]$HasMouse,
+    [double]$MouseX,
+    [double]$MouseY,
+    [double]$CapWidth,
+    [double]$CapHeight,
+    $SmoothL,
+    $SmoothT,
+    [string]$LastScreenName,
+    [scriptblock]$PickWorkingArea
+  )
+  $orbCx = $OrbLeft + ($OrbWidth / 2.0)
+  $orbCy = $OrbTop + ($OrbHeight / 2.0)
+
+  # R5: Select the target monitor STRICTLY from the object being followed.
+  $hasAnchor = ($AiAnchor -in @('top-left', 'top-right', 'bottom-left', 'bottom-center', 'bottom-right'))
+  $refX = $orbCx; $refY = $orbCy
+  if ($hasAnchor) {
+    if ($VcActive) { $refX = $AiX; $refY = $AiY }
+  } elseif ($FollowMode -eq 'orb') {
+    $refX = $orbCx; $refY = $orbCy
+  } elseif ($FollowMode -eq 'virtual-cursor' -and $VcActive) {
+    $refX = $AiX; $refY = $AiY
+  } elseif (($FollowMode -eq 'mouse' -or $FollowMode -eq 'virtual-cursor') -and $HasMouse) {
+    $refX = $MouseX; $refY = $MouseY
+  } elseif ($VcActive) {
+    $refX = $AiX; $refY = $AiY
+  }
+
+  $picked = & $PickWorkingArea $refX $refY
+  $wa = $picked.Wa
+  $scrName = [string]$picked.Name
+  $waL = [double]$wa.Left; $waT = [double]$wa.Top; $waR = [double]$wa.Right; $waB = [double]$wa.Bottom
+  $waW = [double]$wa.Width; $waH = [double]$wa.Height
+
+  $curL = if ($null -ne $SmoothL -and $LastScreenName -eq $scrName) { [double]$SmoothL } else { $null }
+  $curT = if ($null -ne $SmoothT -and $LastScreenName -eq $scrName) { [double]$SmoothT } else { $null }
+
+  if ($hasAnchor) {
+    switch ($AiAnchor) {
+      'top-left'      { $wantL = $waL + 24.0; $wantT = $waT + 24.0 }
+      'top-right'     { $wantL = $waR - $CapWidth - 24.0; $wantT = $waT + 24.0 }
+      'bottom-left'   { $wantL = $waL + 24.0; $wantT = $waB - $CapHeight - 26.0 }
+      'bottom-right'  { $wantL = $waR - $CapWidth - 24.0; $wantT = $waB - $CapHeight - 26.0 }
+      default         { $wantL = $waL + ($waW - $CapWidth) / 2.0; $wantT = $waB - $CapHeight - 26.0 }
+    }
+  } elseif ($FollowMode -eq 'bottom') {
+    $seedL = if ($null -ne $curL) { $curL } else { $waL + ($waW - $CapWidth) / 2.0 }
+    $seedT = if ($null -ne $curT) { $curT } else { $waB - $CapHeight - 28.0 }
+    $wantL = [Math]::Max($waL + 16.0, [Math]::Min($waR - $CapWidth - 16.0, $seedL))
+    $wantT = [Math]::Max($waT + 16.0, [Math]::Min($waB - $CapHeight - 16.0, $seedT))
+    $pad = 36.0
+    $hitsCur = ($HasMouse -and $MouseX -ge ($wantL - $pad) -and $MouseX -le ($wantL + $CapWidth + $pad) -and $MouseY -ge ($wantT - $pad) -and $MouseY -le ($wantT + $CapHeight + $pad))
+    $hitsAi  = ($VcActive -and $AiX -ge ($wantL - $pad) -and $AiX -le ($wantL + $CapWidth + $pad) -and $AiY -ge ($wantT - $pad) -and $AiY -le ($wantT + $CapHeight + $pad))
+    $hitsOrb = ($orbCx -ge ($wantL - 28.0) -and $orbCx -le ($wantL + $CapWidth + 28.0) -and $orbCy -ge ($wantT - 28.0) -and $orbCy -le ($wantT + $CapHeight + 28.0))
+    if ($hitsCur -or $hitsAi -or $hitsOrb) {
+      $spanX = [Math]::Max(1.0, ($waW - $CapWidth - 32.0))
+      $spanY = [Math]::Max(1.0, ($waH - $CapHeight - 32.0))
+      $bestScore = -1.0e9
+      $bestL = $wantL; $bestT = $wantT
+      for ($gx = 0; $gx -le 4; $gx++) {
+        for ($gy = 0; $gy -le 3; $gy++) {
+          $cl = $waL + 16.0 + ($spanX * $gx / 4.0)
+          $ct = $waT + 16.0 + ($spanY * $gy / 3.0)
+          $ccx = $cl + ($CapWidth / 2.0); $ccy = $ct + ($CapHeight / 2.0)
+          $dCur = if ($HasMouse) { [Math]::Sqrt([Math]::Pow($MouseX - $ccx, 2) + [Math]::Pow($MouseY - $ccy, 2)) } else { 800.0 }
+          $dAi  = if ($VcActive) { [Math]::Sqrt([Math]::Pow($AiX - $ccx, 2) + [Math]::Pow($AiY - $ccy, 2)) } else { 800.0 }
+          $dOrb = [Math]::Sqrt([Math]::Pow($orbCx - $ccx, 2) + [Math]::Pow($orbCy - $ccy, 2))
+          $dMove = [Math]::Sqrt([Math]::Pow($cl - $wantL, 2) + [Math]::Pow($ct - $wantT, 2))
+          $edgeBias = if ($gy -eq 3 -or $gy -eq 0 -or $gx -eq 0 -or $gx -eq 4) { 120.0 } else { 0.0 }
+          $score = [Math]::Min([Math]::Min($dCur, $dAi), $dOrb) * 1.4 + $edgeBias - ($dMove * 0.28)
+          if ($score -gt $bestScore) { $bestScore = $score; $bestL = $cl; $bestT = $ct }
+        }
+      }
+      $wantL = $bestL; $wantT = $bestT
+    }
+  } elseif ($FollowMode -eq 'virtual-cursor' -and $VcActive) {
+    $wantL = $AiX + 26.0; $wantT = $AiY + 24.0
+    if (($wantL + $CapWidth) -gt ($waR - 8.0)) { $wantL = $AiX - $CapWidth - 20.0 }
+    if (($wantT + $CapHeight) -gt ($waB - 8.0)) { $wantT = $AiY - $CapHeight - 18.0 }
+  } elseif (($FollowMode -eq 'mouse' -or $FollowMode -eq 'virtual-cursor') -and $HasMouse) {
+    $wantL = $MouseX + 24.0; $wantT = $MouseY + 26.0
+    if (($wantL + $CapWidth) -gt ($waR - 8.0)) { $wantL = $MouseX - $CapWidth - 20.0 }
+    if (($wantT + $CapHeight) -gt ($waB - 8.0)) { $wantT = $MouseY - $CapHeight - 18.0 }
+  } else {
+    # 'orb': center cleanly below/above the compact 92x92 diamond, strictly inside the orb's monitor
+    $wantL = $OrbLeft + ($OrbWidth - $CapWidth) / 2.0
+    $wantT = $OrbTop + $OrbHeight + 6.0
+    if (($wantT + $CapHeight) -gt ($waB - 8.0)) { $wantT = $OrbTop - $CapHeight - 6.0 }
+  }
+
+  $maxL = [Math]::Max($waL + 8.0, $waR - $CapWidth - 8.0)
+  $maxT = [Math]::Max($waT + 8.0, $waB - $CapHeight - 8.0)
+  $wantL = [Math]::Max($waL + 8.0, [Math]::Min($maxL, $wantL))
+  $wantT = [Math]::Max($waT + 8.0, [Math]::Min($maxT, $wantT))
+
+  $useSmooth = ($FollowMode -eq 'virtual-cursor' -or $FollowMode -eq 'mouse' -or $FollowMode -eq 'bottom' -or $hasAnchor)
+  if ($useSmooth -and $null -ne $curL -and [Math]::Abs($wantL - $curL) -le 650 -and [Math]::Abs($wantT - $curT) -le 450) {
+    $outL = $curL + ($wantL - $curL) * 0.24
+    $outT = $curT + ($wantT - $curT) * 0.24
+  } else {
+    $outL = $wantL
+    $outT = $wantT
+  }
+  # R5: Clamp again AFTER smoothing so captions never drift outside the active monitor's working area.
+  $outL = [Math]::Max($waL + 8.0, [Math]::Min($maxL, $outL))
+  $outT = [Math]::Max($waT + 8.0, [Math]::Min($maxT, $outT))
+  return @{ Left = [Math]::Round($outL, 1); Top = [Math]::Round($outT, 1); SmoothL = $outL; SmoothT = $outT; ScreenName = $scrName }
+}
+
 function Position-InputPopover {
-  $vsL = [System.Windows.SystemParameters]::VirtualScreenLeft
-  $vsT = [System.Windows.SystemParameters]::VirtualScreenTop
-  $vsR = $vsL + [System.Windows.SystemParameters]::VirtualScreenWidth
-  $vsB = $vsT + [System.Windows.SystemParameters]::VirtualScreenHeight
-  $wantL = $orbWin.Left + ($orbWin.Width - $inputWin.Width) / 2.0
-  $wantT = $orbWin.Top - $inputWin.Height - 6
-  if ($wantT -lt ($vsT + 8)) { $wantT = $orbWin.Top + $orbWin.Height + 6 }
-  $inputWin.Left = [Math]::Max($vsL + 8, [Math]::Min($vsR - $inputWin.Width - 8, $wantL))
-  $inputWin.Top = [Math]::Max($vsT + 8, [Math]::Min($vsB - $inputWin.Height - 8, $wantT))
+  $orbPick = Get-ScreenWorkingAreaForPoint ($orbWin.Left + ($orbWin.Width / 2.0)) ($orbWin.Top + ($orbWin.Height / 2.0))
+  $wa = $orbPick.Wa
+  $iw = [double]$inputWin.Width
+  $ih = [double]$inputWin.Height
+  $wantL = $orbWin.Left + ($orbWin.Width - $iw) / 2.0
+  $wantT = $orbWin.Top - $ih - 6
+  if ($wantT -lt ($wa.Top + 8)) { $wantT = $orbWin.Top + $orbWin.Height + 6 }
+  # R6: Prevent input popover from overlapping visible caption bubble.
+  if ($captionWin.Visibility -eq [System.Windows.Visibility]::Visible) {
+    $cL = [double]$captionWin.Left; $cT = [double]$captionWin.Top
+    $cW = if ($captionWin.ActualWidth -gt 20) { [double]$captionWin.ActualWidth } else { [double]$captionWin.Width }
+    $cH = if ($captionWin.ActualHeight -gt 20) { [double]$captionWin.ActualHeight } else { 88.0 }
+    $overlaps = ($wantL -lt ($cL + $cW) -and ($wantL + $iw) -gt $cL -and $wantT -lt ($cT + $cH) -and ($wantT + $ih) -gt $cT)
+    if ($overlaps) {
+      $belowT = $cT + $cH + 6.0
+      $aboveT = $cT - $ih - 6.0
+      if (($belowT + $ih) -le ($wa.Bottom - 8.0)) { $wantT = $belowT }
+      elseif ($aboveT -ge ($wa.Top + 8.0)) { $wantT = $aboveT }
+    }
+  }
+  $maxL = [Math]::Max($wa.Left + 8.0, $wa.Right - $iw - 8.0)
+  $maxT = [Math]::Max($wa.Top + 8.0, $wa.Bottom - $ih - 8.0)
+  $inputWin.Left = [Math]::Max($wa.Left + 8.0, [Math]::Min($maxL, $wantL))
+  $inputWin.Top = [Math]::Max($wa.Top + 8.0, [Math]::Min($maxT, $wantT))
 }
 
 function Set-InputOpen([bool]$open) {
@@ -1035,15 +1209,22 @@ $orbWin.Add_SourceInitialized({
     if ($msg -eq [TarsHudWin32]::WM_HOTKEY) {
       switch ($wParam.ToInt32()) {
         9001 {
-          $nextVis = if ($orbWin.Visibility -eq [System.Windows.Visibility]::Visible) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
-          $orbWin.Visibility = $nextVis
-          $captionWin.Visibility = $nextVis
-          if ($nextVis -ne [System.Windows.Visibility]::Visible) { Set-InputOpen $false }
+          $script:userHidden = -not [bool]$script:userHidden
+          if ($script:userHidden) {
+            $orbWin.Visibility = [System.Windows.Visibility]::Collapsed
+            $captionWin.Visibility = [System.Windows.Visibility]::Collapsed
+            $menuWin.Visibility = [System.Windows.Visibility]::Collapsed
+            $retWin.Visibility = [System.Windows.Visibility]::Collapsed
+            Set-InputOpen $false
+          } else {
+            $orbWin.Visibility = [System.Windows.Visibility]::Visible
+          }
           $handled.Value = $true
         }
         9002 { Toggle-ClickThrough $true; $handled.Value = $true }
         9003 { Trigger-Interrupt 'overlay_hotkey' '已打断'; $handled.Value = $true }
         9004 {
+          $script:userHidden = $false
           $orbWin.Visibility = [System.Windows.Visibility]::Visible
           $captionWin.Visibility = [System.Windows.Visibility]::Visible
           Set-InputOpen $true
@@ -1111,8 +1292,12 @@ $uiTimer.Add_Tick({
           if ($state.InputOpen) { Position-InputPopover }
           Remove-Item -Path $posFile -Force -ErrorAction SilentlyContinue
           Set-Flash '位置已重置'
-        } elseif ($pf.captionAnchor -and [string]$pf.captionAnchor -ne $script:aiCaptionAnchor) {
-          $script:aiCaptionAnchor = [string]$pf.captionAnchor
+        } elseif ($null -ne $pf) {
+          $hasKey = ($pf.PSObject.Properties.Name -contains 'captionAnchor')
+          $nextAnchor = if ($hasKey -and $pf.captionAnchor) { [string]$pf.captionAnchor } else { '' }
+          if ($nextAnchor -ne $script:aiCaptionAnchor) {
+            $script:aiCaptionAnchor = $nextAnchor
+          }
         }
       } catch { }
     }
@@ -1419,7 +1604,8 @@ $uiTimer.Add_Tick({
   }
   # Agent-controlled caption lifetime: stays visible until Vivian hides it via [[CAPTION_HIDE]]
   # or captionVisible=false (or user hides HUD with Alt+Shift+H). Always shown while busy/speaking.
-  $showCap = ($agentBusy -or $isSpeakingNow -or ($state.StatusFlash -and $nowUtc -lt $state.StatusFlashUntil) -or ([bool]$state.CaptionVisible -and $state.Subtitles.Count -gt 0))
+  # R6: Explicit user hide (Alt+Shift+H) gates visibility of ALL overlay windows until shown again.
+  $showCap = (-not [bool]$script:userHidden) -and ($agentBusy -or $isSpeakingNow -or ($state.StatusFlash -and $nowUtc -lt $state.StatusFlashUntil) -or ([bool]$state.CaptionVisible -and $state.Subtitles.Count -gt 0))
   $script:capCurOpacity = if ($showCap) { 1.0 } else { 0.0 }
   $captionWin.Opacity = $script:capCurOpacity
   $wantCapVis = if ($showCap) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
@@ -1431,10 +1617,11 @@ $uiTimer.Add_Tick({
       $captionWin.UpdateLayout()
       if ($script:capHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:capHwndRef) }
     }
+    if ($state.InputOpen) { Position-InputPopover }
   }
 
   # Re-assert HWND_TOPMOST every 400ms so Orb, Captions, and Virtual Cursor stay strictly above borderless fullscreen games
-  if (($nowUtc - $script:lastTopMostPinUtc).TotalMilliseconds -ge 400) {
+  if ((-not [bool]$script:userHidden) -and ($nowUtc - $script:lastTopMostPinUtc).TotalMilliseconds -ge 400) {
     $script:lastTopMostPinUtc = $nowUtc
     if ($script:orbHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:orbHwndRef) }
     if ($menuWin.Visibility -eq [System.Windows.Visibility]::Visible -and $script:menuHwndRef -ne [IntPtr]::Zero) { [TarsHudWin32]::PinTopMost($script:menuHwndRef) }
@@ -1571,109 +1758,40 @@ $uiTimer.Add_Tick({
     }
   }
 
-  # Dynamic Subtitle Bubble Tracking (Skydive-style smooth follow: AI cursor when active -> user mouse when idle)
+  if ([bool]$script:userHidden) {
+    if ($menuWin.Visibility -eq [System.Windows.Visibility]::Visible) { $menuWin.Visibility = [System.Windows.Visibility]::Collapsed }
+    if ($retWin.Visibility -eq [System.Windows.Visibility]::Visible) { $retWin.Visibility = [System.Windows.Visibility]::Collapsed }
+  }
+
+  # Dynamic Subtitle Bubble Tracking (unified monitor selection & strict WorkingArea clamping)
   if ($capCurOpacity -gt 0.01) {
     $cw = Get-CaptionWidth
     if ([Math]::Abs($captionWin.Width - $cw) -gt 2.0) { $captionWin.Width = $cw }
     $ch = if ($captionWin.ActualHeight -gt 24 -and $captionWin.ActualHeight -le 360) { $captionWin.ActualHeight } else { 88.0 }
-    $vsL = [System.Windows.SystemParameters]::VirtualScreenLeft
-    $vsT = [System.Windows.SystemParameters]::VirtualScreenTop
-    $vsR = $vsL + [System.Windows.SystemParameters]::VirtualScreenWidth
-    $vsB = $vsT + [System.Windows.SystemParameters]::VirtualScreenHeight
-    $fm = [string]$state.FollowMode
-
-    # Always keep the caption on the active monitor (AI cursor monitor when active, else orb monitor)
-    $refX = if ($vcActive) { $retWin.Left + $vcCurX } else { $orbWin.Left + ($orbWin.Width / 2.0) }
-    $refY = if ($vcActive) { $retWin.Top + $vcCurY } else { $orbWin.Top + ($orbWin.Height / 2.0) }
-    $capScr = [System.Windows.Forms.Screen]::FromPoint((New-Object System.Drawing.Point([int][Math]::Round($refX), [int][Math]::Round($refY))))
-    $capWa = if ($capScr) { $capScr.WorkingArea } else { $work }
-
-    if ($script:aiCaptionAnchor -in @('top-left', 'top-right', 'bottom-left', 'bottom-center', 'bottom-right')) {
-      switch ($script:aiCaptionAnchor) {
-        'top-left'      { $wantL = $capWa.Left + 24.0; $wantT = $capWa.Top + 24.0 }
-        'top-right'     { $wantL = $capWa.Right - $cw - 24.0; $wantT = $capWa.Top + 24.0 }
-        'bottom-left'   { $wantL = $capWa.Left + 24.0; $wantT = $capWa.Bottom - $ch - 26.0 }
-        'bottom-right'  { $wantL = $capWa.Right - $cw - 24.0; $wantT = $capWa.Bottom - $ch - 26.0 }
-        default         { $wantL = $capWa.Left + ($capWa.Width - $cw) / 2.0; $wantT = $capWa.Bottom - $ch - 26.0 }
-      }
-    } elseif ($fm -eq 'bottom') {
-      # Dynamic free-placement across the active monitor: softly stays near current position while
-      # clearing user cursor, AI virtual cursor, and the diamond orb (no fixed 4-corner slots!)
-      if ($null -eq $script:capSmoothL -or $null -eq $script:capSmoothT) {
-        $script:capSmoothL = $capWa.Left + ($capWa.Width - $cw) / 2.0
-        $script:capSmoothT = $capWa.Bottom - $ch - 28.0
-      }
-      $wantL = [Math]::Max($capWa.Left + 16.0, [Math]::Min($capWa.Right - $cw - 16.0, $script:capSmoothL))
-      $wantT = [Math]::Max($capWa.Top + 16.0, [Math]::Min($capWa.Bottom - $ch - 16.0, $script:capSmoothT))
-      $pt = New-Object TarsHudWin32+POINT
-      $hasPt = [TarsHudWin32]::GetCursorPos([ref]$pt)
-      $ax = if ($vcActive) { $retWin.Left + $vcCurX } else { -99999.0 }
-      $ay = if ($vcActive) { $retWin.Top + $vcCurY } else { -99999.0 }
-      $ox = $orbWin.Left + ($orbWin.Width / 2.0)
-      $oy = $orbWin.Top + ($orbWin.Height / 2.0)
-      $pad = 36.0
-      $hitsCur = ($hasPt -and $pt.X -ge ($wantL - $pad) -and $pt.X -le ($wantL + $cw + $pad) -and $pt.Y -ge ($wantT - $pad) -and $pt.Y -le ($wantT + $ch + $pad))
-      $hitsAi  = ($vcActive -and $ax -ge ($wantL - $pad) -and $ax -le ($wantL + $cw + $pad) -and $ay -ge ($wantT - $pad) -and $ay -le ($wantT + $ch + $pad))
-      $hitsOrb = ($ox -ge ($wantL - 28.0) -and $ox -le ($wantL + $cw + 28.0) -and $oy -ge ($wantT - 28.0) -and $oy -le ($wantT + $ch + 28.0))
-      if ($hitsCur -or $hitsAi -or $hitsOrb) {
-        # Score a continuous 5x4 grid across the monitor to glide cleanly to the nearest unobstructed spot
-        $spanX = [Math]::Max(1.0, ($capWa.Width - $cw - 32.0))
-        $spanY = [Math]::Max(1.0, ($capWa.Height - $ch - 32.0))
-        $bestScore = -1.0e9
-        $bestL = $wantL; $bestT = $wantT
-        for ($gx = 0; $gx -le 4; $gx++) {
-          for ($gy = 0; $gy -le 3; $gy++) {
-            $cl = $capWa.Left + 16.0 + ($spanX * $gx / 4.0)
-            $ct = $capWa.Top + 16.0 + ($spanY * $gy / 3.0)
-            $ccx = $cl + ($cw / 2.0); $ccy = $ct + ($ch / 2.0)
-            $dCur = if ($hasPt) { [Math]::Sqrt([Math]::Pow($pt.X - $ccx, 2) + [Math]::Pow($pt.Y - $ccy, 2)) } else { 800.0 }
-            $dAi  = if ($vcActive) { [Math]::Sqrt([Math]::Pow($ax - $ccx, 2) + [Math]::Pow($ay - $ccy, 2)) } else { 800.0 }
-            $dOrb = [Math]::Sqrt([Math]::Pow($ox - $ccx, 2) + [Math]::Pow($oy - $ccy, 2))
-            $dMove = [Math]::Sqrt([Math]::Pow($cl - $wantL, 2) + [Math]::Pow($ct - $wantT, 2))
-            $edgeBias = if ($gy -eq 3 -or $gy -eq 0 -or $gx -eq 0 -or $gx -eq 4) { 120.0 } else { 0.0 }
-            $score = [Math]::Min([Math]::Min($dCur, $dAi), $dOrb) * 1.4 + $edgeBias - ($dMove * 0.28)
-            if ($score -gt $bestScore) { $bestScore = $score; $bestL = $cl; $bestT = $ct }
-          }
-        }
-        $wantL = $bestL; $wantT = $bestT
-      }
-    } elseif ($fm -eq 'virtual-cursor' -and $vcActive) {
-      $ax = $retWin.Left + $vcCurX; $ay = $retWin.Top + $vcCurY
-      $wantL = $ax + 26.0; $wantT = $ay + 24.0
-      if (($wantL + $cw) -gt ($vsR - 8.0)) { $wantL = $ax - $cw - 20.0 }
-      if (($wantT + $ch) -gt ($vsB - 48.0)) { $wantT = $ay - $ch - 18.0 }
-    } elseif ($fm -eq 'mouse' -or $fm -eq 'virtual-cursor') {
-      $pt = New-Object TarsHudWin32+POINT
-      if ([TarsHudWin32]::GetCursorPos([ref]$pt)) {
-        $wantL = [double]$pt.X + 24.0
-        $wantT = [double]$pt.Y + 26.0
-        if (($wantL + $cw) -gt ($vsR - 8.0)) { $wantL = [double]$pt.X - $cw - 20.0 }
-        if (($wantT + $ch) -gt ($vsB - 48.0)) { $wantT = [double]$pt.Y - $ch - 18.0 }
-      } else { $wantL = $defaultCapLeft; $wantT = $defaultCapTop }
-    } else {
-      # 'orb': center cleanly below/above the compact 92x92 diamond, clamped inside the active monitor
-      $wantL = $orbWin.Left + ($orbWin.Width - $cw) / 2.0
-      $wantT = $orbWin.Top + $orbWin.Height + 6.0
-      if (($wantT + $ch) -gt ($capWa.Bottom - 8.0)) { $wantT = $orbWin.Top - $ch - 6.0 }
-      $wantL = [Math]::Max($capWa.Left + 8.0, [Math]::Min($capWa.Right - $cw - 8.0, $wantL))
-    }
-
-    $wantL = [Math]::Max($vsL + 8.0, [Math]::Min($vsR - $cw - 8.0, $wantL))
-    $wantT = [Math]::Max($vsT + 8.0, [Math]::Min($vsB - $ch - 8.0, $wantT))
-    if ($fm -eq 'virtual-cursor' -or $fm -eq 'mouse' -or $fm -eq 'bottom' -or $script:aiCaptionAnchor) {
-      if ($null -eq $script:capSmoothL -or [Math]::Abs($wantL - $script:capSmoothL) -gt 650 -or [Math]::Abs($wantT - $script:capSmoothT) -gt 450) {
-        $script:capSmoothL = $wantL; $script:capSmoothT = $wantT
-      } else {
-        $script:capSmoothL = $script:capSmoothL + ($wantL - $script:capSmoothL) * 0.24
-        $script:capSmoothT = $script:capSmoothT + ($wantT - $script:capSmoothT) * 0.24
-      }
-      $captionWin.Left = [Math]::Round($script:capSmoothL, 1)
-      $captionWin.Top = [Math]::Round($script:capSmoothT, 1)
-    } else {
-      $script:capSmoothL = $wantL; $script:capSmoothT = $wantT
-      $captionWin.Left = $wantL
-      $captionWin.Top = $wantT
-    }
+    $pt = New-Object TarsHudWin32+POINT
+    $hasPt = [TarsHudWin32]::GetCursorPos([ref]$pt)
+    $dpiNow = Get-WpfDpiScale
+    $mouseDipX = [double]$pt.X / $dpiNow.X
+    $mouseDipY = [double]$pt.Y / $dpiNow.Y
+    $ax = if ($vcActive) { $retWin.Left + $vcCurX } else { -99999.0 }
+    $ay = if ($vcActive) { $retWin.Top + $vcCurY } else { -99999.0 }
+    $placed = Resolve-HudCaptionPlacement `
+      -FollowMode ([string]$state.FollowMode) `
+      -AiAnchor ([string]$script:aiCaptionAnchor) `
+      -VcActive ([bool]$vcActive) `
+      -OrbLeft ([double]$orbWin.Left) -OrbTop ([double]$orbWin.Top) -OrbWidth ([double]$orbWin.Width) -OrbHeight ([double]$orbWin.Height) `
+      -AiX $ax -AiY $ay `
+      -HasMouse ([bool]$hasPt) -MouseX $mouseDipX -MouseY $mouseDipY `
+      -CapWidth ([double]$cw) -CapHeight ([double]$ch) `
+      -SmoothL $script:capSmoothL -SmoothT $script:capSmoothT `
+      -LastScreenName ([string]$script:capLastScreen) `
+      -PickWorkingArea { param($x, $y) Get-ScreenWorkingAreaForPoint $x $y }
+    $script:capSmoothL = $placed.SmoothL
+    $script:capSmoothT = $placed.SmoothT
+    $script:capLastScreen = $placed.ScreenName
+    $captionWin.Left = $placed.Left
+    $captionWin.Top = $placed.Top
+    if ($state.InputOpen) { Position-InputPopover }
   }
 })
 

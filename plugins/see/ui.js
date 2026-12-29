@@ -461,7 +461,7 @@ function buildObsViewModel(watchData, shotsData, uiState) {
     detail = sourceName ? `${sourceName} · ${BACKEND_LABEL[backendId]}` : BACKEND_LABEL[backendId];
   } else {
     title = '待预览';
-    detail = '请先选择来源并点「截一帧预检」确认画面与字幕框';
+    detail = '请先在「①」选择来源并点「立即抓取预览帧」确认画面与字幕框';
   }
 
   const activeId = resolveActiveId(w, u);
@@ -1535,7 +1535,7 @@ function buildSourcesDock(ui, state) {
 function buildMetersDock(ui, state) {
   const dock = ui.el('div', 'see-obs-dock see-obs-dock-meters');
   dock.dataset.wf = 'frame';
-  dock.appendChild(ui.el('div', 'see-obs-dock__title', '③ 采集中继与节拍'));
+  dock.appendChild(ui.el('div', 'see-obs-dock__title', '④ 采集中继与节拍'));
 
   const mkRow = (label) => {
     const row = ui.el('div', 'see-obs-row');
@@ -1647,6 +1647,9 @@ function buildClearCacheButton(ui, state) {
 function buildModeTopbar(ui, state) {
   const bar = ui.el('div', 'see-obs-topbar');
   const modes = ui.el('div', 'see-obs-topbar__modes');
+  const stepLbl = ui.el('span', 'see-obs-note', '② 预览与模式');
+  stepLbl.style.fontWeight = '600';
+  modes.appendChild(stepLbl);
   const modeDefs = [
     { id: 'watch', label: '只陪看' },
     { id: 'desktop', label: '通用键鼠' },
@@ -1720,7 +1723,7 @@ function buildFeedSection(ui, state) {
 function buildControlsDock(ui, state) {
   const dock = ui.el('div', 'see-obs-dock see-obs-dock-controls');
   dock.dataset.wf = 'frame';
-  dock.appendChild(ui.el('div', 'see-obs-dock__title', '当前模式控制'));
+  dock.appendChild(ui.el('div', 'see-obs-dock__title', '③ 开始陪伴与控制'));
 
   // 卡片 A：只陪看（默认）
   const watchPanel = ui.el('div', 'see-obs-mode-panel');
@@ -2631,6 +2634,7 @@ export default {
     watchPane.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
     watchPane.appendChild(buildBanner(ui, state));
     watchPane.appendChild(buildGuideStrip(ui, state));
+    watchPane.appendChild(buildSourcesDock(ui, state));
     watchPane.appendChild(buildModeTopbar(ui, state));
 
     const mainGrid = ui.el('div', 'see-obs-main-grid');
@@ -2639,7 +2643,6 @@ export default {
     watchPane.appendChild(mainGrid);
 
     const subdocks = ui.el('div', 'see-obs-subdocks');
-    subdocks.appendChild(buildSourcesDock(ui, state));
     subdocks.appendChild(buildMetersDock(ui, state));
     watchPane.appendChild(subdocks);
 
@@ -3218,7 +3221,7 @@ function buildGuideStrip(ui, state) {
   const steps = ui.el('span', 'see-obs-note', '陪看流程');
   const stepsTip = ui.el('span', 'tars-tip-dot', '?');
   stepsTip.tabIndex = 0;
-  stepsTip.setAttribute('data-tars-tip', '① 选择画面来源 → ② 确认预览并选接管模式 → ③ 开始陪伴 / 随时急停（Ctrl+Shift+Esc）');
+  stepsTip.setAttribute('data-tars-tip', '① 选择画面来源 → ② 预览与模式 → ③ 开始陪伴 / 随时急停（Ctrl+Shift+Esc）');
   const jumpChat = ui.el('a', 'see-jump-chat', '去完整对话页');
   jumpChat.href = '#chat';
   const hint = ui.el('span', 'see-obs-note', '');
@@ -3244,10 +3247,10 @@ function refreshGuideStrip(state, vm) {
   } else if (ls.effectiveActive) {
     setNote(hint, true, '当前：小脑接管运行中 · 随时可点「一键急停」或按 Ctrl+Shift+Esc 接回控制权');
   } else if (running) {
-    setNote(hint, true, '当前：视觉陪看中 · 可在「②」切换实时操作接管或敏感操作需确认');
+    setNote(hint, true, '当前：视觉陪看中 · 可在「② 预览与模式」切换接管模式或敏感操作需确认');
   } else {
     const srcName = (vm && vm.status && vm.status.sourceName) ? vm.status.sourceName : '屏幕/窗口';
-    setNote(hint, null, `下一步：确认上方「${srcName}」预览清晰后，点击下方「② 开始陪伴」`);
+    setNote(hint, null, `下一步：在「①」确认「${srcName}」后，在「②」看预览选模式，再点「③ 开始陪伴」`);
   }
 }
 
@@ -3467,7 +3470,7 @@ function buildLiveHudDock(ui, ctx, state) {
 
   const followSelect = ui.el('select');
   followSelect.style.cssText = 'padding:3px 6px;border:1px solid var(--line-strong);background:var(--bg);color:var(--fg);font-family:var(--font-mono);font-size:11.5px;';
-  for (const [val, lbl] of [['orb', '跟随状态标（推荐）'], ['virtual-cursor', '跟随虚拟鼠标'], ['mouse', '跟随本机鼠标'], ['bottom', '固定底栏']]) {
+  for (const [val, lbl] of [['orb', '跟随状态标（推荐）'], ['virtual-cursor', '跟随虚拟鼠标'], ['mouse', '跟随本机鼠标'], ['bottom', '自动避让']]) {
     const opt = ui.el('option', null, lbl);
     opt.value = val;
     followSelect.append(opt);
@@ -3539,11 +3542,20 @@ function buildLiveHudDock(ui, ctx, state) {
       brainBadge.setAttribute('data-tars-tip', `Gemini Live 实时视频流运行中\n已推帧：${ls.framesSent || 0} · 对话轮次：${ls.turnsSent || 0}`);
     } else {
       const ab = hudState.activeBrain;
-      if (ab && ab.model) {
+      const lb = hudState.lastUsedBrain;
+      const plannedModel = ab && ab.model ? String(ab.model) : '';
+      const modeTag = ab && ab.routeMode === 'local-only' ? '仅本地' : '预计';
+      const lastLine = lb && lb.model
+        ? `\n上次实际：${lb.label || lb.model}（${lb.withVision ? '带图' : '纯文'}）`
+        : '';
+      if (plannedModel) {
         const tag = ab.lane === 'online-multimodal' ? '云端' : (ab.lane === 'local-primary' ? '本地' : '主脑');
-        brainBadge.textContent = `大脑 ${ab.model}`;
+        brainBadge.textContent = `${modeTag} ${plannedModel}`;
         brainBadge.style.color = ab.lane === 'online-multimodal' ? 'var(--led-hi)' : 'var(--ok)';
-        brainBadge.setAttribute('data-tars-tip', `当前陪伴大脑：${ab.label || ab.model}（${tag}）\n路由模式：${ab.routeMode || 'auto'} · DSH：${ab.dshEffective || '离线'}`);
+        brainBadge.setAttribute('data-tars-tip', `预计使用：${ab.label || plannedModel}（${tag}）\n路由模式：${ab.routeMode || 'auto'} · DSH：${ab.dshEffective || '离线'}${lastLine}`);
+      } else if (lb && lb.model) {
+        brainBadge.textContent = `上次 ${lb.model}`;
+        brainBadge.setAttribute('data-tars-tip', `上次实际：${lb.label || lb.model}（${lb.withVision ? '带图' : '纯文'}）`);
       }
     }
     if (c && c.brainRouteMode && brainRouteSelect && brainRouteSelect.value !== c.brainRouteMode) {
@@ -3576,6 +3588,50 @@ function buildLiveHudDock(ui, ctx, state) {
     popoutBtn.textContent = popOpen ? '关闭小窗' : '浏览器小窗（兜底）';
   };
 
+  let hudStateReqSeq = 0;
+  let currentSlotId = '__default__';
+  const slotDrafts = new Map();
+  let lastFailedDraft = '';
+
+  const applyHudStateSnapshot = (res) => {
+    if (!res || res.ok === false) return;
+    if (res.activePersona && res.activePersona.slotId) {
+      const nextSlot = String(res.activePersona.slotId);
+      if (nextSlot !== currentSlotId) {
+        if (typeof inp !== 'undefined' && inp) {
+          slotDrafts.set(currentSlotId, inp.value);
+          inp.value = slotDrafts.get(nextSlot) || '';
+        }
+        currentSlotId = nextSlot;
+      }
+    }
+    hudState.config = res.config || null;
+    hudState.subtitles = Array.isArray(res.subtitles) ? res.subtitles : [];
+    hudState.traces = Array.isArray(res.traces) ? res.traces : [];
+    hudState.probes = res.probes || {};
+    hudState.liveStream = res.liveStream || { state: 'stopped', running: false };
+    hudState.activeBrain = res.activeBrain || null;
+    hudState.lastUsedBrain = res.lastUsedBrain || null;
+    hudState.effectiveTts = res.effectiveTts || null;
+    hudState.overlay = res.overlay || hudState.overlay;
+    hudState.generation = Number(res.generation || 0);
+    renderMeta();
+    renderFeed();
+    renderTraces();
+  };
+
+  const refreshHudState = async () => {
+    const reqSeq = ++hudStateReqSeq;
+    try {
+      const st = await ctx.api.get('/api/see/hud/state');
+      if (reqSeq !== hudStateReqSeq || !wrap.isConnected) return null;
+      applyHudStateSnapshot(st);
+      return st;
+    } catch {
+      return null;
+    }
+  };
+
   async function saveHudPatch(patch) {
     const res = await postWithWriteGate(ctx, {
       pluginId: 'see', family: 'see', action: 'hud-config',
@@ -3583,12 +3639,15 @@ function buildLiveHudDock(ui, ctx, state) {
     });
     if (res.ok && res.data && res.data.config) {
       hudState.config = res.data.config;
-      if (res.data.activeBrain) hudState.activeBrain = res.data.activeBrain;
+      if (Object.prototype.hasOwnProperty.call(res.data, 'activeBrain')) {
+        hudState.activeBrain = res.data.activeBrain;
+      }
+      if (Object.prototype.hasOwnProperty.call(res.data, 'liveStream')) {
+        hudState.liveStream = res.data.liveStream || { state: 'stopped', running: false };
+      }
       renderMeta();
       if (patch && Object.prototype.hasOwnProperty.call(patch, 'brainRouteMode') && !res.data.activeBrain) {
-        apiGet('/api/see/hud/state').then((st) => {
-          if (st && st.activeBrain) { hudState.activeBrain = st.activeBrain; renderMeta(); }
-        }).catch(() => { /* ignore transient refresh error */ });
+        void refreshHudState();
       }
       if (res.data.persisted === false) {
         setNote(msgEl, false, '模式已临时生效，但落盘保存失败（重启后可能恢复旧值）。');
@@ -3772,9 +3831,22 @@ function buildLiveHudDock(ui, ctx, state) {
       url: '/api/see/hud/utterance', body: { text, forwardToBrain: true, fromMic: false }, timeoutMs: 120_000,
     });
     if (!res.ok) {
-      if (typeof inp !== 'undefined' && inp && !inp.value.trim()) inp.value = text;
-      setNote(msgEl, false, `${String(res.error || '发送失败')}（已恢复草稿）`);
+      if (typeof inp !== 'undefined' && inp && !inp.value.trim()) {
+        inp.value = text;
+        slotDrafts.set(currentSlotId, inp.value);
+        lastFailedDraft = '';
+        if (typeof restoreDraftBtn !== 'undefined' && restoreDraftBtn) restoreDraftBtn.hidden = true;
+        setNote(msgEl, false, `${String(res.error || '发送失败')}（已恢复草稿）`);
+      } else {
+        lastFailedDraft = text;
+        if (typeof restoreDraftBtn !== 'undefined' && restoreDraftBtn) restoreDraftBtn.hidden = false;
+        setNote(msgEl, false, `${String(res.error || '发送失败')}（已保留当前新输入，未覆盖）`);
+      }
       return;
+    }
+    if (res.data && res.data.usedBrain) {
+      hudState.lastUsedBrain = res.data.usedBrain;
+      renderMeta();
     }
     setNote(msgEl, true, res.data && res.data.interrupted ? '本轮回复已被打断。' : '伴随字幕已同步。');
     if (res.data && Array.isArray(res.data.speechChunks) && res.data.speechChunks.length) {
@@ -3866,13 +3938,19 @@ function buildLiveHudDock(ui, ctx, state) {
       pluginId: 'see', family: 'see', action: 'hud-stop-all',
       url: '/api/see/hud/stop-all', body: { reason: 'ui_stop_all' }, buttonEl: stopAllBtn, timeoutMs: 12_000,
     });
-    if (!res.ok) {
-      setNote(msgEl, false, `停止全部失败：${String(res.error || '请求未确认')}`);
+    const receipts = res && res.data && res.data.receipts && typeof res.data.receipts === 'object'
+      ? res.data.receipts
+      : null;
+    if (res && res.data && Object.prototype.hasOwnProperty.call(res.data, 'liveStream')) {
+      hudState.liveStream = res.data.liveStream || { state: 'stopped', running: false };
+      renderMeta();
+    }
+    if (!receipts) {
+      setNote(msgEl, false, `停止全部失败：${String((res && res.error) || '请求未确认')}`);
       return;
     }
-    const r = (res.data && res.data.receipts) || {};
     const fmt = (k, lbl) => {
-      const item = r[k];
+      const item = receipts[k];
       if (!item) return `${lbl}:未知`;
       return `${lbl}:${item.ok ? '已停' : `未确认(${item.detail || 'err'})`}`;
     };
@@ -3883,9 +3961,11 @@ function buildLiveHudDock(ui, ctx, state) {
       fmt('lumineEstop', '急停'),
       fmt('heldKeysReleased', '按键'),
     ].join(' · ');
-    setNote(msgEl, res.data && res.data.partial !== true, summary);
+    const allOk = Boolean(res.ok && res.data && res.data.partial !== true);
+    setNote(msgEl, allOk, allOk ? summary : `部分未确认：${summary}`);
+    void refreshHudState();
   });
-  stopAllBtn.setAttribute('data-tars-tip', '一键停止回合、DSH 忙碌任务、实时视频流、急停与释放按键，并逐项汇报回执');
+  stopAllBtn.setAttribute('data-tars-tip', '一键停止当前回合、DSH 忙碌任务、1fps 实时视频流、小脑急停与释放按键并逐项汇报回执（不含麦克风/回环采音与全局动作闸）');
 
   const drawer = ui.el('div', 'see-hud-drawer');
   drawer.hidden = true;
@@ -3951,7 +4031,7 @@ function buildLiveHudDock(ui, ctx, state) {
   const followWrap = ui.el('span');
   followWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-family:var(--font-mono);color:var(--fg-2);';
   followWrap.append(ui.el('span', null, '字幕位置'), followSelect);
-  followWrap.setAttribute('data-tars-tip', '桌面浮窗停靠模式：固定底栏 / 跟随 AI 虚拟鼠标 / 跟随本机鼠标（自动防边缘裁剪）');
+  followWrap.setAttribute('data-tars-tip', '桌面浮窗停靠模式：跟随状态标 / 跟随 AI 虚拟鼠标 / 跟随本机鼠标 / 自动避让（约束在当前显示器工作区内）');
   const captionSizeWrap = ui.el('label');
   captionSizeWrap.style.cssText = 'display:inline-flex;align-items:center;gap:5px;font-family:var(--font-mono);font-size:11px;color:var(--fg-2);';
   const captionSizeSelect = ui.el('select');
@@ -4142,6 +4222,8 @@ function buildLiveHudDock(ui, ctx, state) {
     asrReachable: false,
     micListening: false,
     loopbackListening: false,
+    prefMicListening: false,
+    prefLoopbackListening: false,
   };
 
   function fillDevSelect(sel, list, selected, fallbackLabel) {
@@ -4179,8 +4261,12 @@ function buildLiveHudDock(ui, ctx, state) {
       if (!res) return;
       audioDevState.asrReachable = res.asrReachable === true;
       const stDev = res.state || {};
-      audioDevState.micListening = stDev.micListening === true;
-      audioDevState.loopbackListening = stDev.loopbackListening === true;
+      const prefDev = res.preferences || {};
+      // CP-07: Live capture buttons strictly follow actual sidecar reachability & listening state.
+      audioDevState.micListening = res.asrReachable === true && stDev.micListening === true;
+      audioDevState.loopbackListening = res.asrReachable === true && stDev.loopbackListening === true;
+      audioDevState.prefMicListening = prefDev.micListening === true;
+      audioDevState.prefLoopbackListening = prefDev.loopbackListening === true;
       bargeCtl.cb.checked = stDev.autoBargeIn !== false;
       if (Number.isFinite(Number(stDev.vadThreshold))) {
         vadSlider.value = Number(stDev.vadThreshold).toFixed(2);
@@ -4197,7 +4283,9 @@ function buildLiveHudDock(ui, ctx, state) {
         asrBadge.textContent = 'ASR 就绪';
         asrBadge.style.color = 'var(--ok)';
       } else {
-        devStatus.textContent = ':6006 未启动';
+        devStatus.textContent = (audioDevState.prefMicListening || audioDevState.prefLoopbackListening)
+          ? ':6006 未启动（已存监听偏好）'
+          : ':6006 未启动';
         devStatus.style.color = 'var(--warn)';
         devStatus.setAttribute('data-tars-tip', '先启动本地 SenseVoice :6006 可启用 WASAPI 设备切换、双工语音与自动打断');
         asrBadge.textContent = 'ASR 离线';
@@ -4244,17 +4332,30 @@ function buildLiveHudDock(ui, ctx, state) {
   inp.type = 'text';
   inp.placeholder = '输入对话，回车发送…';
   inp.style.cssText = 'flex:1 1 auto;min-width:0;width:auto;padding:5px 8px;border:1px solid var(--line-strong);background:var(--bg);color:var(--fg);font-family:var(--font-mono);font-size:12px;';
+  const restoreDraftBtn = pseudoButton(ui, '取回失败草稿', 'see-obs-btn is-ghost', () => {
+    if (!lastFailedDraft) { restoreDraftBtn.hidden = true; return; }
+    inp.value = lastFailedDraft;
+    slotDrafts.set(currentSlotId, inp.value);
+    lastFailedDraft = '';
+    restoreDraftBtn.hidden = true;
+    inp.focus();
+  });
+  restoreDraftBtn.hidden = true;
   const sendNow = () => {
     const v = inp.value.trim();
     if (!v) return;
     inp.value = '';
+    slotDrafts.set(currentSlotId, '');
     void sendUtterance(v);
   };
+  inp.addEventListener('input', () => {
+    slotDrafts.set(currentSlotId, inp.value);
+  });
   inp.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229 || e.repeat) return;
     if (e.key === 'Enter') sendNow();
   });
-  sendRow.append(inp, pseudoButton(ui, '发送', 'see-obs-btn is-primary', sendNow));
+  sendRow.append(inp, restoreDraftBtn, pseudoButton(ui, '发送', 'see-obs-btn is-primary', sendNow));
 
   // CP-10: Place collapsible settings drawer BELOW sendRow so expanding settings never pushes Send off-screen.
   wrap.append(head, ctrlRow, feed, sendRow, traceDetails, drawer, msgEl, audioEl);
@@ -4280,21 +4381,9 @@ function buildLiveHudDock(ui, ctx, state) {
     }
   }).catch(() => { /* keep empty selector if TTS offline */ });
 
-  void ctx.api.get('/api/see/hud/state').then((res) => {
-    if (!res || res.ok === false) return;
-    hudState.config = res.config || null;
-    hudState.subtitles = Array.isArray(res.subtitles) ? res.subtitles : [];
-    hudState.traces = Array.isArray(res.traces) ? res.traces : [];
-    hudState.probes = res.probes || {};
-    hudState.liveStream = res.liveStream || null;
-    hudState.activeBrain = res.activeBrain || null;
-    hudState.effectiveTts = res.effectiveTts || null;
-    hudState.overlay = res.overlay || hudState.overlay;
-    hudState.generation = Number(res.generation || 0);
-    renderMeta();
-    renderFeed();
-    renderTraces();
-  }).catch(() => { setNote(msgEl, false, '伴随浮窗接口暂不可达'); });
+  void refreshHudState().then((st) => {
+    if (!st) setNote(msgEl, false, '伴随浮窗接口暂不可达');
+  });
 
   if (typeof EventSource !== 'undefined') {
     try {
@@ -4339,22 +4428,19 @@ function buildLiveHudDock(ui, ctx, state) {
         }
         stopLocalAudio();
         if (reason === 'slot_switch') {
+          slotDrafts.set(currentSlotId, inp.value);
+          inp.value = '';
+          lastFailedDraft = '';
+          restoreDraftBtn.hidden = true;
           hudState.subtitles = [];
           hudState.traces = [];
+          hudState.liveStream = { state: 'stopped', running: false };
+          hudState.lastUsedBrain = null;
           seenSpeechKeys.clear();
+          renderMeta();
           renderFeed();
           renderTraces();
-          apiGet('/api/see/hud/state').then((st) => {
-            if (!st) return;
-            hudState.config = st.config || hudState.config;
-            hudState.subtitles = Array.isArray(st.subtitles) ? st.subtitles : [];
-            hudState.traces = Array.isArray(st.traces) ? st.traces : [];
-            hudState.activeBrain = st.activeBrain || hudState.activeBrain;
-            hudState.generation = Number(st.generation || 0);
-            renderMeta();
-            renderFeed();
-            renderTraces();
-          }).catch(() => { /* ignore transient refresh */ });
+          void refreshHudState();
         }
       });
       es.addEventListener('mode', (ev) => {
@@ -4366,7 +4452,14 @@ function buildLiveHudDock(ui, ctx, state) {
       es.addEventListener('config', (ev) => {
         try {
           const data = JSON.parse(ev.data);
-          if (data && data.config) { hudState.config = data.config; renderMeta(); }
+          if (data && data.config) {
+            const prevRoute = hudState.config && hudState.config.brainRouteMode;
+            hudState.config = data.config;
+            renderMeta();
+            if (prevRoute !== data.config.brainRouteMode) {
+              void refreshHudState();
+            }
+          }
         } catch { /* ignore malformed SSE */ }
       });
       es.addEventListener('overlay', (ev) => {
@@ -4374,6 +4467,15 @@ function buildLiveHudDock(ui, ctx, state) {
           const data = JSON.parse(ev.data);
           if (data && data.overlay) {
             hudState.overlay = { ...hudState.overlay, running: data.overlay.running === true, pid: data.overlay.pid ?? null };
+            renderMeta();
+          }
+        } catch { /* ignore malformed SSE */ }
+      });
+      es.addEventListener('live_stream', (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data && Object.prototype.hasOwnProperty.call(data, 'liveStream')) {
+            hudState.liveStream = data.liveStream || { state: 'stopped', running: false };
             renderMeta();
           }
         } catch { /* ignore malformed SSE */ }

@@ -665,7 +665,8 @@ export type LiveHudEvent =
   | { readonly type: 'mode'; readonly mode: LiveHudMode; readonly ts: number }
   | { readonly type: 'reticle'; readonly reticle: ReticleAction | null; readonly ts: number }
   | { readonly type: 'config'; readonly config: LiveHudConfig; readonly ts: number }
-  | { readonly type: 'overlay'; readonly overlay: { readonly running: boolean; readonly pid: number | null }; readonly ts: number };
+  | { readonly type: 'overlay'; readonly overlay: { readonly running: boolean; readonly pid: number | null }; readonly ts: number }
+  | { readonly type: 'live_stream'; readonly liveStream: Record<string, unknown>; readonly ts: number };
 
 export type LiveHudRecapTrigger = 'overlay_close' | 'watch_stop' | 'play_stop' | 'manual';
 
@@ -1341,6 +1342,14 @@ export function createLiveHudBus(
     });
   }
 
+  function notifyLiveStream(liveStream: Record<string, unknown>): void {
+    emit({
+      type: 'live_stream',
+      liveStream: liveStream && typeof liveStream === 'object' ? { ...liveStream } : { state: 'stopped', running: false },
+      ts: now(),
+    });
+  }
+
   function hydrateSubtitles(items: readonly Partial<SubtitleItem>[]): number {
     if (!Array.isArray(items) || items.length === 0) return 0;
     subtitles.length = 0;
@@ -1387,6 +1396,7 @@ export function createLiveHudBus(
     evaluatePartialSpeech,
     interrupt,
     notifyOverlay,
+    notifyLiveStream,
     subscribe,
     consumePendingRecap,
     peekPendingRecap,

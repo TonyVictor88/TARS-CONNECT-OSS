@@ -231,6 +231,11 @@
       "method": "POST",
       "path": "/api/see/hud/live-stream",
       "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/hud/stop-all",
+      "readOnly": false
     }
   ],
   "actions": [
@@ -477,6 +482,17 @@
       "enableWhen": "always",
       "multi": "single",
       "body": {}
+    },
+    {
+      "id": "hud-stop-all",
+      "family": "see",
+      "label": "一键停止全部自主子系统",
+      "path": "/api/see/hud/stop-all",
+      "method": "POST",
+      "style": "danger",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": { "reason": "ui_stop_all" }
     }
   ],
   "embodiment": {

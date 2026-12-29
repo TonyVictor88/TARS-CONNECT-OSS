@@ -49,6 +49,7 @@ import {
   createHudTaskMemory,
   formatElapsedBehaviorHint,
   formatTaskMemoryForPrompt,
+  isCasualChitchatUtterance,
   isLongHorizonOrGameTask,
   isReadOnlyQuestion,
   recordTaskMemoryStep,
@@ -62,7 +63,7 @@ import {
   type HudCoordSpace,
 } from '../../server/core/hud-frame-registry.ts';
 import { matchLocalShortcut } from '../../server/core/hud-local-shortcuts.ts';
-import { createStreamingTypeExtractor, parseCompactHudActions } from '../../server/core/hud-stream-type.ts';
+import { createStreamingTypeExtractor, parseCompactActionBatch, parseCompactHudActions } from '../../server/core/hud-stream-type.ts';
 import {
   buildDesktopToolDeclaration,
   createGeminiLiveSession,
@@ -1585,6 +1586,7 @@ export default {
         personaCache = null;
         recentActions = [];
         lastWindowHint = null;
+        lastUsedBrain = null;
         activeLiveCleanup?.();
         hudBus.interrupt('slot_switch');
         cleanupHudActiveExecution();
@@ -1714,6 +1716,35 @@ export default {
       return null;
     }
 
+    async function computePlannedActiveBrain(cfgSnap: ReturnType<typeof hudBus.getConfig>) {
+      const primaryBase = (cfgSnap.fastBrainEndpoint || 'http://127.0.0.1:8080/v1').replace(/\/+$/, '');
+      const [dshEffective, primaryModels] = await Promise.all([
+        probeDshEffectiveRoute(),
+        discoverFastModels(primaryBase),
+      ]);
+      const onlineCands = cfgSnap.brainRouteMode === 'local-only' ? [] : discoverOnlineMultimodalCandidates();
+      const planned = buildHudBrainPlan({
+        routeMode: cfgSnap.brainRouteMode || 'auto',
+        hudMode: cfgSnap.mode,
+        withVision: true,
+        thinkMode: cfgSnap.mode === 'control',
+        dshEffective,
+        primaryBase,
+        primaryModel: primaryModels.visionModel || primaryModels.fastChatModel,
+        tinyBase: 'http://127.0.0.1:8085/v1',
+        tinyModel: null,
+        onlineCandidates: onlineCands,
+      });
+      const topCand = planned[0] || null;
+      return {
+        routeMode: cfgSnap.brainRouteMode || 'auto',
+        dshEffective,
+        lane: topCand?.lane || 'bridge',
+        model: topCand?.model || (cfgSnap.brainRouteMode === 'local-only' ? '本地不可用' : 'DSH 主脑'),
+        label: topCand?.label || (cfgSnap.brainRouteMode === 'local-only' ? '本地模型离线' : 'DSH 主脑'),
+      };
+    }
+
     ctx.addRoute('GET', '/api/see/hud/state', async (_req, res) => {
       syncSlotIsolation();
       let snap = hudBus.getSnapshot();
@@ -1725,8 +1756,7 @@ export default {
         }
       }
       const effectiveTts = resolveEffectiveTts(snap.config);
-      const primaryBase = (snap.config.fastBrainEndpoint || 'http://127.0.0.1:8080/v1').replace(/\/+$/, '');
-      const [asrProbe, ttsProbe, overlay, dshEffective, primaryModels] = await Promise.all([
+      const [asrProbe, ttsProbe, overlay, activeBrain] = await Promise.all([
         snap.config.asrBackend === 'browser-webspeech'
           ? Promise.resolve({ reachable: true, status: 200, detail: 'browser_native' })
           : probeHudEndpoint(snap.config.asrEndpoint),
@@ -1734,35 +1764,14 @@ export default {
           ? Promise.resolve({ reachable: true, status: 200, detail: 'browser_native' })
           : probeHudEndpoint(effectiveTts.endpoint),
         getLiveHudOverlayStatus(),
-        probeDshEffectiveRoute(),
-        discoverFastModels(primaryBase),
+        computePlannedActiveBrain(snap.config),
       ]);
-      const onlineCands = discoverOnlineMultimodalCandidates();
-      const planned = buildHudBrainPlan({
-        routeMode: snap.config.brainRouteMode || 'auto',
-        hudMode: snap.config.mode,
-        withVision: true,
-        thinkMode: snap.config.mode === 'control',
-        dshEffective,
-        primaryBase,
-        primaryModel: primaryModels.visionModel || primaryModels.fastChatModel,
-        tinyBase: 'http://127.0.0.1:8085/v1',
-        tinyModel: null,
-        onlineCandidates: onlineCands,
-      });
-      const topCand = planned[0] || null;
       const activePersonaInfo = loadActivePersona();
       ctx.json(res, 200, {
         ok: true,
         ...snap,
         liveStream: getLiveStreamStatus(),
-        activeBrain: {
-          routeMode: snap.config.brainRouteMode || 'auto',
-          dshEffective,
-          lane: topCand?.lane || 'bridge',
-          model: topCand?.model || 'DSH 主脑',
-          label: topCand?.label || 'DSH 主脑',
-        },
+        activeBrain,
         lastUsedBrain,
         activePersona: {
           slotId: activePersonaInfo.slotId || null,
@@ -1778,6 +1787,12 @@ export default {
 
     ctx.addRoute('GET', '/api/see/hud/audio-devices', async (_req, res) => {
       const cfg = hudBus.getConfig();
+      const preferences = {
+        micListening: cfg.micListening === true,
+        loopbackListening: cfg.loopbackListening === true,
+        autoBargeIn: cfg.autoBargeIn !== false,
+        vadThreshold: cfg.vadThreshold,
+      };
       const emptyPayload = {
         ok: true,
         available: false,
@@ -1785,15 +1800,17 @@ export default {
         inputs: [],
         outputs: [],
         loopbacks: [],
+        // CP-07: When ASR is offline, live capture state is strictly false; saved prefs live separately.
         state: {
           micDevice: cfg.micDevice,
           outputDevice: cfg.outputDevice,
           loopbackDevice: cfg.loopbackDevice,
-          micListening: cfg.micListening,
-          loopbackListening: cfg.loopbackListening,
+          micListening: false,
+          loopbackListening: false,
           autoBargeIn: cfg.autoBargeIn,
           vadThreshold: cfg.vadThreshold,
         },
+        preferences,
         endpoint: cfg.asrEndpoint,
       };
       if (cfg.asrBackend === 'browser-webspeech' || !cfg.asrEndpoint) {
@@ -1819,6 +1836,7 @@ export default {
           defaultOutput: j.defaultOutput ?? null,
           defaultLoopback: j.defaultLoopback ?? null,
           state: (j.state && typeof j.state === 'object') ? j.state : emptyPayload.state,
+          preferences,
           endpoint: cfg.asrEndpoint,
         });
       } catch {
@@ -2418,6 +2436,7 @@ export default {
     let liveFrameInflight = false;
     let livePendingSpeech = '';
     let liveSpokenAny = false;
+    let liveStartSeq = 0;
 
     function getLiveStreamStatus(): GeminiLiveStatusSnapshot {
       if (liveSession) return liveSession.getStatus();
@@ -2435,6 +2454,7 @@ export default {
     }
 
     function stopLiveStream(reason = 'manual'): GeminiLiveStatusSnapshot {
+      liveStartSeq += 1;
       if (liveFrameTimer) {
         clearInterval(liveFrameTimer);
         liveFrameTimer = null;
@@ -2442,8 +2462,10 @@ export default {
       liveFrameInflight = false;
       livePendingSpeech = '';
       liveSpokenAny = false;
-      const st = liveSession ? liveSession.stop(reason) : getLiveStreamStatus();
+      const oldSession = liveSession;
       liveSession = null;
+      const st = oldSession ? oldSession.stop(reason) : getLiveStreamStatus();
+      hudBus.notifyLiveStream(st as unknown as Record<string, unknown>);
       hudBus.setStatus('idle', '');
       return st;
     }
@@ -2459,6 +2481,8 @@ export default {
         allowedActions: ['hud-live-stream', 'live-stream'],
         actionFrom: 'pathTail',
         handler: async ({ body }) => {
+          // R3: Always sync slot isolation BEFORE reading/mutating live stream state.
+          syncSlotIsolation();
           const action = String(body?.action || 'status').trim().toLowerCase();
           if (action === 'status') {
             return ctx.json(res, 200, { ok: true, liveStream: getLiveStreamStatus() });
@@ -2468,8 +2492,24 @@ export default {
             return ctx.json(res, 200, { ok: true, action: 'stop', liveStream: st });
           }
           if (action === 'start') {
-            if (liveSession && liveSession.getStatus().running) {
-              return ctx.json(res, 200, { ok: true, action: 'start', alreadyRunning: true, liveStream: liveSession.getStatus() });
+            // R2: Strict local-only mode forbids starting Gemini Live cloud video stream.
+            if (hudBus.getConfig().brainRouteMode === 'local-only') {
+              return ctx.json(res, 403, {
+                ok: false,
+                action: 'start',
+                error: 'local_only_blocks_cloud_live',
+                detail: '当前为「仅本地」模式，已禁止启动 Gemini Live 云端实时流。',
+                liveStream: getLiveStreamStatus(),
+              });
+            }
+            if (liveSession) {
+              const curSt = liveSession.getStatus();
+              if (curSt.state === 'connecting') {
+                return ctx.json(res, 409, { ok: false, action: 'start', error: 'live_stream_connecting', liveStream: curSt });
+              }
+              if (curSt.state === 'live') {
+                return ctx.json(res, 200, { ok: true, action: 'start', alreadyRunning: true, liveStream: curSt });
+              }
             }
             const credEnv = readEnvFileKeys(path.join(process.cwd(), 'vivian', 'bin', 'credentials.env'));
             const apiKey = (process.env.GEMINI_API_KEY || credEnv.GEMINI_API_KEY || '').trim();
@@ -2481,6 +2521,7 @@ export default {
               });
             }
             const persona = loadActivePersona();
+            const mySeq = ++liveStartSeq;
             const liveSlot = activeHudSlotId;
             const sysInst = [
               persona.personaText
@@ -2491,6 +2532,13 @@ export default {
               '当处于鼠标操控模式且用户让你点击/打开/按键/滚动时，调用 desktop_action 工具（打开桌面图标必须用 kind="dclick" 双击）。',
             ].join('\n');
 
+            let sessionRef: ReturnType<typeof createGeminiLiveSession> | null = null;
+            const isOwned = () =>
+              Boolean(sessionRef) &&
+              liveSession === sessionRef &&
+              liveStartSeq === mySeq &&
+              readCurrentSlotId() === liveSlot;
+
             const session = createGeminiLiveSession({
               apiKey,
               model: String(body?.model || process.env.TARS_HUD_GEMINI_LIVE_MODEL || 'gemini-live-1').trim(),
@@ -2500,7 +2548,7 @@ export default {
               idleTimeoutMs: 180_000,
               tools: [buildDesktopToolDeclaration()],
               onTranscriptDelta: (delta, source) => {
-                if (liveSession !== session || readCurrentSlotId() !== liveSlot) return;
+                if (!isOwned()) return;
                 if (source !== 'model' || !delta) return;
                 hudBus.setStatus('thinking', '流式回应中…');
                 livePendingSpeech += delta;
@@ -2517,7 +2565,7 @@ export default {
                 }
               },
               onTurnComplete: (fullText) => {
-                if (liveSession !== session || readCurrentSlotId() !== liveSlot) return;
+                if (!isOwned()) return;
                 const cfgNow = hudBus.getConfig();
                 const tailClean = parseHudReplyAndActions(livePendingSpeech).cleanText;
                 const toEmit = liveSpokenAny ? tailClean : parseHudReplyAndActions(fullText).cleanText;
@@ -2534,13 +2582,13 @@ export default {
                 hudBus.setStatus('idle', '');
               },
               onInterrupted: () => {
-                if (liveSession !== session || readCurrentSlotId() !== liveSlot) return;
+                if (!isOwned()) return;
                 livePendingSpeech = '';
                 liveSpokenAny = false;
                 hudBus.interrupt('live_barge_in');
               },
               onFunctionCall: async (call) => {
-                if (liveSession !== session || readCurrentSlotId() !== liveSlot) return;
+                if (!isOwned()) return;
                 if (call.name !== 'desktop_action') {
                   session.sendFunctionResult(call.callId, call.name, { ok: false, error: 'unknown_tool' }, true);
                   return;
@@ -2590,46 +2638,93 @@ export default {
                       { verify: true },
                     );
                   }
+                  if (!isOwned()) return;
                   hudBus.pushTrace({ step: 1, kind: 'action', summary: `Live ${kind}「${label}」 · ${r.ok ? '已执行' : (r.error || '失败')}`, ok: Boolean(r.ok) });
                   session.sendFunctionResult(call.callId, call.name, r, !r.ok);
                 } catch (err) {
-                  session.sendFunctionResult(call.callId, call.name, { ok: false, error: String((err as Error)?.message || err) }, true);
+                  if (isOwned()) {
+                    session.sendFunctionResult(call.callId, call.name, { ok: false, error: String((err as Error)?.message || err) }, true);
+                  }
                 } finally {
-                  hudBus.setStatus('idle', '');
+                  if (isOwned()) hudBus.setStatus('idle', '');
                 }
               },
               onError: (errMsg) => {
+                if (!isOwned()) return;
                 hudBus.pushTrace({ step: 1, kind: 'brain', summary: `Gemini Live 流异常：${errMsg.slice(0, 80)}`, ok: false });
               },
+              onStatusChange: (st) => {
+                if (!isOwned()) return;
+                hudBus.notifyLiveStream(st as unknown as Record<string, unknown>);
+              },
             });
-
+            sessionRef = session;
             liveSession = session;
             const started = await session.start();
+            // R3: Re-verify ownership after async connect; stale start only cleans up ITSELF.
+            if (!isOwned()) {
+              session.stop('stale_start');
+              return ctx.json(res, 409, {
+                ok: false,
+                action: 'start',
+                stale: true,
+                error: 'slot_switched_during_start',
+                liveStream: getLiveStreamStatus(),
+              });
+            }
             if (!started.ok) {
-              liveSession = null;
+              if (liveSession === session && liveStartSeq === mySeq) {
+                liveSession = null;
+              }
               return ctx.json(res, 502, { ok: false, action: 'start', error: started.error || 'live_start_failed', liveStream: started.status });
             }
 
-            // Start continuous 1 FPS screen streaming pump
+            // Start continuous 1 FPS screen streaming pump bound strictly to (session, mySeq, liveSlot)
+            let myTimer: ReturnType<typeof setInterval> | null = null;
+            const clearMyTimer = () => {
+              if (myTimer) {
+                clearInterval(myTimer);
+                if (liveFrameTimer === myTimer) liveFrameTimer = null;
+                myTimer = null;
+              }
+            };
             const pumpOneFrame = async () => {
+              if (liveSession !== session || liveStartSeq !== mySeq) {
+                clearMyTimer();
+                session.stop('superseded');
+                return;
+              }
               if (readCurrentSlotId() !== liveSlot) {
+                clearMyTimer();
                 stopLiveStream('slot_switch');
                 return;
               }
-              if (liveFrameInflight || liveSession !== session || liveSession.getStatus().state !== 'live') return;
+              if (liveFrameInflight || session.getStatus().state !== 'live') return;
               liveFrameInflight = true;
               try {
                 const cap = await captureScreenJpeg(640, 52, 'screen').catch(() => null);
-                if (cap && cap.ok && cap.imageBase64 && liveSession === session && readCurrentSlotId() === liveSlot && liveSession.getStatus().state === 'live') {
-                  liveSession.sendVideoFrame(cap.imageBase64);
+                if (cap && cap.ok && cap.imageBase64 && isOwned() && session.getStatus().state === 'live') {
+                  session.sendVideoFrame(cap.imageBase64);
                 }
               } finally {
-                liveFrameInflight = false;
+                if (liveSession === session && liveStartSeq === mySeq) {
+                  liveFrameInflight = false;
+                }
               }
             };
+            if (!isOwned() || session.getStatus().state !== 'live') {
+              clearMyTimer();
+              if (liveSession === session && liveStartSeq === mySeq) {
+                stopLiveStream('not_live_after_start');
+              } else {
+                session.stop('stale_start');
+              }
+              return ctx.json(res, 409, { ok: false, action: 'start', stale: true, error: 'slot_switched_during_start', liveStream: getLiveStreamStatus() });
+            }
             void pumpOneFrame();
-            liveFrameTimer = setInterval(() => { void pumpOneFrame(); }, 1000);
-            if (typeof liveFrameTimer.unref === 'function') liveFrameTimer.unref();
+            myTimer = setInterval(() => { void pumpOneFrame(); }, 1000);
+            if (typeof myTimer.unref === 'function') myTimer.unref();
+            liveFrameTimer = myTimer;
 
             return ctx.json(res, 200, { ok: true, action: 'start', liveStream: session.getStatus() });
           }
@@ -2667,8 +2762,22 @@ export default {
         handler: async ({ body }) => {
           const updated = hudBus.updateConfig(body || {});
           if (!updated.ok) return ctx.json(res, 400, { ok: false, error: updated.error, field: updated.field });
+          let liveStoppedForLocalOnly = false;
+          if (updated.config.brainRouteMode === 'local-only' && liveSession && liveSession.getStatus().running) {
+            stopLiveStream('local_only_enforced');
+            liveStoppedForLocalOnly = true;
+            hudBus.pushTrace({ step: 1, kind: 'loop', summary: '已切至「仅本地」，自动停止 Gemini Live 云端实时流', ok: true });
+          }
           const persisted = saveHudConfig(updated.config);
-          ctx.json(res, 200, { ok: true, config: updated.config, persisted });
+          const activeBrain = await computePlannedActiveBrain(updated.config);
+          ctx.json(res, 200, {
+            ok: true,
+            config: updated.config,
+            persisted,
+            activeBrain,
+            liveStream: getLiveStreamStatus(),
+            ...(liveStoppedForLocalOnly ? { liveStoppedForLocalOnly: true } : {}),
+          });
         },
       });
     }, { readOnly: false, timeoutMs: 8000, delegateTokenGate: true });
@@ -2792,7 +2901,7 @@ export default {
             summary: allOk ? '一键停止全部：各子系统已确认停止' : '一键停止全部：部分子系统未确认',
             ok: allOk,
           });
-          ctx.json(res, 200, { ok: allOk, partial: !allOk, receipts });
+          ctx.json(res, 200, { ok: allOk, partial: !allOk, receipts, liveStream: getLiveStreamStatus() });
         },
       });
     }, { readOnly: false, timeoutMs: 12_000, delegateTokenGate: true });
@@ -2893,7 +3002,7 @@ export default {
     let dshHudSpokeThisTurn = false;
     let hudObserveCountSinceCompact = 0;
     let aotCompactTimer: ReturnType<typeof setTimeout> | null = null;
-    let lastUsedBrain: { lane: string; model: string; label: string; ts: number } | null = null;
+    let lastUsedBrain: { lane: string; model: string; label: string; withVision: boolean; ts: number } | null = null;
     const resetHudTaskMemory = (): void => {
       Object.assign(hudTaskMemory, createHudTaskMemory());
       lastToolObs = null;
@@ -3080,7 +3189,11 @@ export default {
           if (!isDesktopGateAllowed()) {
             return ctx.json(res, 403, { ok: false, error: 'desktop_gate_blocked' });
           }
-          const rawActs = Array.isArray(body?.actions) ? body.actions.slice(0, 6) : [];
+          const compactStr = typeof body?.compact === 'string' ? body.compact.trim() : '';
+          const rawActs = Array.isArray(body?.actions) && body.actions.length > 0
+            ? body.actions.slice(0, 6)
+            : (compactStr ? parseCompactActionBatch(compactStr, 6) : []);
+          const compactUsed = (!Array.isArray(body?.actions) || body.actions.length === 0) && compactStr.length > 0;
           if (rawActs.length === 0) {
             return ctx.json(res, 400, { ok: false, error: 'actions_empty' });
           }
@@ -3294,10 +3407,14 @@ export default {
             if (!doVerify) await new Promise((r) => setTimeout(r, 60));
           }
           let inlineFrame: Record<string, unknown> | null = null;
+          let pipelineOverlapMs = 0;
           if (!aborted && results.length > 0) {
-            markDesktopActionExecuted(String(results[results.length - 1]?.kind || 'batch'));
+            const ovStart = Date.now();
             if (body?.returnFrame === true) {
-              await new Promise((r) => setTimeout(r, 120));
+              // 3-stage pipeline overlap: kick off settle + capture concurrently with action telemetry marking.
+              const settlePromise = new Promise<void>((r) => setTimeout(r, 90));
+              markDesktopActionExecuted(String(results[results.length - 1]?.kind || 'batch'));
+              await settlePromise;
               const postObs = await observeDesktop({
                 maxWidth: 1280,
                 quality: 80,
@@ -3305,6 +3422,7 @@ export default {
                 windowHint: String(lastToolObs?.window?.title || '') || undefined,
                 maxMarks: 24,
               }).catch(() => null);
+              pipelineOverlapMs = Math.max(0, Date.now() - ovStart);
               if (postObs && postObs.ok && postObs.imageBase64 && postObs.rect && postObs.vs) {
                 const pf = hudFrames.register({
                   scope: postObs.scope || 'active',
@@ -3328,6 +3446,7 @@ export default {
                 };
               }
             } else {
+              markDesktopActionExecuted(String(results[results.length - 1]?.kind || 'batch'));
               scheduleObservePrefetch({
                 scope: (lastToolObs?.scope as 'active' | 'window' | 'screen' | 'full') || 'active',
                 windowHint: String(lastToolObs?.window?.title || ''),
@@ -3340,6 +3459,8 @@ export default {
             aborted,
             frameId: inlineFrame ? inlineFrame.frameId : (boundFrame?.frameId || null),
             coordSpace,
+            compactUsed,
+            ...(pipelineOverlapMs > 0 ? { pipelineOverlapMs } : {}),
             results,
             ...(inlineFrame ? { postFrame: inlineFrame } : {}),
           });
@@ -3394,11 +3515,87 @@ export default {
           const extUrl = (process.env.TARS_HUD_GROUNDING_URL || '').trim().replace(/\/+$/, '');
           const extModel = (process.env.TARS_HUD_GROUNDING_MODEL || 'ui-tars').trim();
           const extKey = (process.env.TARS_HUD_GROUNDING_API_KEY || '').trim();
-          const online = discoverOnlineMultimodalCandidates(true);
+          const cfgGround = hudBus.getConfig();
+          const isLocalOnlyGround = cfgGround.brainRouteMode === 'local-only';
           const cands: Array<{ base: string; model: string; apiKey?: string; label: string }> = [];
-          if (extUrl) cands.push({ base: extUrl, model: extModel, apiKey: extKey || undefined, label: `grounder:${extModel}` });
-          for (const c of online) cands.push({ base: c.base, model: c.model, apiKey: c.apiKey, label: c.label });
-          if (cands.length === 0) return ctx.json(res, 503, { ok: false, error: 'no_grounding_backend' });
+          if (extUrl && (!isLocalOnlyGround || normalizeLoopbackEndpoint(extUrl, '').ok)) {
+            cands.push({ base: extUrl, model: extModel, apiKey: extKey || undefined, label: `grounder:${extModel}` });
+          }
+          if (
+            cfgGround.cuaEndpoint &&
+            (cfgGround.cuaBackend === 'ui-tars-http' || cfgGround.cuaBackend === 'omniparser-http') &&
+            (!isLocalOnlyGround || normalizeLoopbackEndpoint(cfgGround.cuaEndpoint, '').ok)
+          ) {
+            cands.push({ base: cfgGround.cuaEndpoint.replace(/\/+$/, ''), model: cfgGround.cuaBackend, label: `sidecar:${cfgGround.cuaBackend}` });
+          }
+          if (isLocalOnlyGround) {
+            const pBase = (cfgGround.fastBrainEndpoint || 'http://127.0.0.1:8080/v1').replace(/\/+$/, '');
+            const [pModels, fModels] = await Promise.all([
+              discoverFastModels(pBase),
+              discoverFastModels('http://127.0.0.1:8085/v1'),
+            ]);
+            if (pModels.visionModel) {
+              cands.push({ base: pBase, model: pModels.visionModel, label: `local:${pModels.visionModel}` });
+            }
+            if (fModels.visionModel) {
+              cands.push({ base: 'http://127.0.0.1:8085/v1', model: fModels.visionModel, label: `local8085:${fModels.visionModel}` });
+            }
+          } else {
+            const online = discoverOnlineMultimodalCandidates(true);
+            for (const c of online) cands.push({ base: c.base, model: c.model, apiKey: c.apiKey, label: c.label });
+          }
+
+          const tryLocalUiaFallback = () => {
+            const marks = Array.isArray(obs.marks) ? obs.marks : [];
+            if (marks.length === 0) return null;
+            const norm = (s: string) => s.toLowerCase().replace(/\s+/g, '');
+            const needle = norm(target);
+            if (!needle) return null;
+            let best: { mark: typeof marks[number]; score: number } | null = null;
+            for (const mk of marks) {
+              const nameNorm = norm(String(mk.name || ''));
+              if (!nameNorm) continue;
+              let score = 0;
+              if (nameNorm === needle) score = 1.0;
+              else if (nameNorm.includes(needle) || needle.includes(nameNorm)) score = 0.82;
+              else {
+                const toks = target.toLowerCase().split(/[\s,，/]+/).filter((t) => t.length >= 2);
+                if (toks.length > 0) {
+                  const hit = toks.filter((t) => nameNorm.includes(t)).length;
+                  if (hit > 0) score = 0.55 + (0.2 * hit) / toks.length;
+                }
+              }
+              if (score > 0 && (!best || score > best.score)) best = { mark: mk, score };
+            }
+            if (!best) return null;
+            const mk = best.mark;
+            const nx = Math.max(0, Math.min(1, Number(mk.cx)));
+            const ny = Math.max(0, Math.min(1, Number(mk.cy)));
+            const m = mapLocalToVirtualScreen(nx, ny, fullRect, obs.vs);
+            return {
+              ok: true,
+              frameId: snap.frameId,
+              target,
+              x: Number(nx.toFixed(4)),
+              y: Number(ny.toFixed(4)),
+              x1000: Math.round(nx * 1000),
+              y1000: Math.round(ny * 1000),
+              vsX: m.vsX,
+              vsY: m.vsY,
+              confidence: Number(best.score.toFixed(2)),
+              note: `UIA 本地控件树直接命中「${mk.name}」（零模型/零云端）`,
+              backend: 'local-uia-marks',
+            };
+          };
+
+          if (cands.length === 0) {
+            const uiaHit = tryLocalUiaFallback();
+            if (uiaHit) {
+              hudBus.pushTrace({ step: 1, kind: 'observe', summary: `UIA本地定位「${target.slice(0, 20)}」→ (${uiaHit.x1000},${uiaHit.y1000})`, ok: true });
+              return ctx.json(res, 200, uiaHit);
+            }
+            return ctx.json(res, 503, { ok: false, error: isLocalOnlyGround ? 'local_only_no_grounding_backend' : 'no_grounding_backend' });
+          }
 
           const prompt =
             `Locate the exact center pixel of this UI/game element in the screenshot:\n` +
@@ -3456,6 +3653,11 @@ export default {
             } catch (e) {
               lastErr = String((e as Error)?.message || e);
             }
+          }
+          const uiaHit = tryLocalUiaFallback();
+          if (uiaHit) {
+            hudBus.pushTrace({ step: 1, kind: 'observe', summary: `UIA兜底定位「${target.slice(0, 20)}」→ (${uiaHit.x1000},${uiaHit.y1000})`, ok: true });
+            return ctx.json(res, 200, uiaHit);
           }
           ctx.json(res, 502, { ok: false, error: lastErr });
         },
@@ -3709,8 +3911,21 @@ export default {
             hudBus.pushTrace({ step: 1, kind: 'loop', summary: `并发问答车道(Q*)：${text.slice(0, 32)}`, ok: true });
             const qaImg = qaFrame?.imageBase64 || '';
             const qaWin = String(qaFrame?.window?.title || '');
-            const qaCands = discoverOnlineMultimodalCandidates(true);
-            const qaCand = qaCands[0];
+            // R2: Strict local-only mode MUST NOT call discoverOnlineMultimodalCandidates in parallel-qa.
+            let qaCand: { base: string; model: string; apiKey?: string; label: string; isCloud?: boolean } | undefined;
+            if (cfg.brainRouteMode === 'local-only') {
+              const localQaBase = 'http://127.0.0.1:8085/v1';
+              const localQaModels = await discoverFastModels(localQaBase);
+              const picked = qaImg ? localQaModels.visionModel : (localQaModels.fastChatModel || localQaModels.visionModel);
+              if (picked) {
+                qaCand = { base: localQaBase, model: picked, label: `本地并发 ${picked}`, isCloud: false };
+              } else {
+                hudBus.pushTrace({ step: 1, kind: 'loop', summary: '仅本地模式：主脑繁忙，已排队等待本机处理（禁止在线并发）', ok: true });
+              }
+            } else {
+              const qaCands = discoverOnlineMultimodalCandidates(true);
+              qaCand = qaCands[0];
+            }
             if (qaCand) {
               try {
                 const qaContent: Array<Record<string, unknown>> = [
@@ -3727,18 +3942,20 @@ export default {
                     messages: [{ role: 'user', content: qaContent }],
                     max_tokens: 180,
                     temperature: 0.4,
-                    reasoning_effort: 'low',
+                    ...(qaCand.isCloud === false ? {} : { reasoning_effort: 'low' }),
                   }),
                   signal: AbortSignal.timeout(8000),
                 });
                 const qaJson = (await qaResp.json().catch(() => ({}))) as { choices?: Array<{ message?: { content?: string } }> };
                 const qaText = String(qaJson?.choices?.[0]?.message?.content || '').trim();
                 if (qaText) {
+                  lastUsedBrain = { lane: 'parallel-qa', model: qaCand.model, label: qaCand.label, withVision: Boolean(qaImg), ts: Date.now() };
                   const qaSub = hudBus.pushSubtitle({ role: 'assistant', speaker: `${loadActivePersona().name}·Q*`, text: qaText });
                   saveHudSession();
                   return ctx.json(res, 200, {
                     ok: true,
                     brainLane: 'parallel-qa',
+                    usedBrain: lastUsedBrain,
                     userSubtitle,
                     assistantSubtitle: qaSub,
                     assistantReply: qaText,
@@ -3783,9 +4000,10 @@ export default {
           const wantsVisualOrAct = cfg.attachWatchContext !== false;
           const isCorrection = /(偏了|歪了|错了|不对|不行|没点到|没点下去|没点过去|没反应|重试|再试|再点|重来|重新定位|往左|往右|往上|往下|点了没)/.test(text);
           const isMultiStep = /(然后|接着|再帮我|先.*再|打开.*并|搜.*点|搜索|帮我找|步骤|计划)/.test(text);
+          const isCasualGreeting = isCasualChitchatUtterance(text) && intentKind !== 'supplement';
           const isLongHorizon = isLongHorizonOrGameTask(text, {
             mode: cfg.mode,
-            hasActiveGoal: hadPriorGoal,
+            hasActiveGoal: isCasualGreeting ? false : hadPriorGoal,
             windowTitle: String(lastToolObs?.window?.title || ''),
             marksCount: lastToolObs ? (lastToolObs.marks?.length ?? 0) : null,
             isCorrection,
@@ -3804,10 +4022,16 @@ export default {
               });
           const needsThinking = latencyDecision.tier === 'deep_plan';
 
-          // Route 2 Fast Path: if continuous 1 FPS Gemini Live stream is active (and not an explicit System 2 tool delegation),
+          // Route 2 Fast Path: if continuous 1 FPS Gemini Live stream is active (and not an explicit System 2 tool delegation or local-only mode),
           // inject text immediately with mode="immediate" into the already-hot video stream (<1s latency!).
           const autoEscCheck = shouldAutoEscalateToSystem2(text);
-          if (!autoEscCheck.escalate && liveSession && readCurrentSlotId() === activeHudSlotId && liveSession.getStatus().state === 'live') {
+          if (
+            cfg.brainRouteMode !== 'local-only' &&
+            !autoEscCheck.escalate &&
+            liveSession &&
+            readCurrentSlotId() === activeHudSlotId &&
+            liveSession.getStatus().state === 'live'
+          ) {
             hudBus.setStatus('thinking', '实时流思考中…');
             livePendingSpeech = '';
             liveSpokenAny = false;
@@ -3815,9 +4039,12 @@ export default {
             const livePromptText = liveTaskHint ? `${liveTaskHint}\n当前用户说：${text}` : text;
             const sent = liveSession.sendUserText(livePromptText, true);
             if (sent) {
+              const lsNow = liveSession.getStatus();
+              lastUsedBrain = { lane: 'gemini-live', model: lsNow.model, label: `Live ${lsNow.model}`, withVision: true, ts: Date.now() };
               return ctx.json(res, 200, {
                 ok: true,
                 brainLane: 'gemini-live',
+                usedBrain: lastUsedBrain,
                 streamingLive: true,
                 hasScreenFrame: true,
                 userSubtitle,
@@ -4008,7 +4235,7 @@ export default {
                 await typeChain;
                 if (fdRaw && hudBus.getSnapshot().generation === genBefore && readCurrentSlotId() === slotBefore) {
                   if (fdUsedCand) {
-                    lastUsedBrain = { lane: fdUsedCand.lane, model: fdUsedCand.model, label: fdUsedCand.label, ts: Date.now() };
+                    lastUsedBrain = { lane: fdUsedCand.lane, model: fdUsedCand.model, label: fdUsedCand.label, withVision: Boolean(wantsVisualOrAct && fdObs?.imageBase64), ts: Date.now() };
                   }
                   const parsed = parseCompactHudActions(fdRaw);
                   if (parsed.actions.some((a) => a.kind === 'escalate')) {
@@ -4145,8 +4372,14 @@ export default {
 
           // DSH-First Mature Harness Passthrough: send DIRECTLY to DSH :3220's dedicated visible session
           // (`hud-companion-live` / "桌面自主陪伴 (HUD)") — zero qq-bridge hop!
-          if (dshEffective !== null && process.env.TARS_HUD_FORCE_BUILTIN_LOOP !== '1') {
+          // R2: Under strict local-only mode, ONLY allow DSH passthrough when dshEffective is explicitly 'local'.
+          const allowDshPassthrough = dshEffective !== null && (cfg.brainRouteMode !== 'local-only' || dshEffective === 'local');
+          if (dshEffective !== null && !allowDshPassthrough && process.env.TARS_HUD_FORCE_BUILTIN_LOOP !== '1') {
+            hudBus.pushTrace({ step: 1, kind: 'loop', summary: '仅本地模式：DSH 当前为云端/未知路由，已改走本地内置通道', ok: true });
+          }
+          if (allowDshPassthrough && process.env.TARS_HUD_FORCE_BUILTIN_LOOP !== '1') {
             activeTurnInflight = true;
+            lastUsedBrain = { lane: 'dsh-harness', model: dshEffective === 'local' ? 'DSH 本地' : 'DSH 主脑', label: `DSH (${dshEffective})`, withVision: true, ts: Date.now() };
             dshHudSpokeThisTurn = false;
             syncDshHudPriority(true);
             hudBus.setStatus('thinking', 'DSH 专属会话思考中…');
@@ -4389,6 +4622,7 @@ export default {
                   const reasoning = fullReason.replace(/\s+/g, ' ').trim();
                   if (raw) {
                     const ms = Date.now() - t0;
+                    lastUsedBrain = { lane: cand.lane, model: cand.model, label: cand.label, withVision, ts: Date.now() };
                     console.log(`[see:brain] model=${cand.model} vision=${withVision} think=${cand.enableThinking} stream=true spoken=${spokenAny} ms=${ms}`);
                     return { raw, reasoning, model: cand.model, ms, streamedSpoken: spokenAny };
                   }
@@ -4402,6 +4636,7 @@ export default {
                   const reasoning = String(msgObj?.reasoning_content || '').replace(/\s+/g, ' ').trim();
                   if (raw) {
                     const ms = Date.now() - t0;
+                    lastUsedBrain = { lane: cand.lane, model: cand.model, label: cand.label, withVision, ts: Date.now() };
                     console.log(`[see:brain] model=${cand.model} vision=${withVision} think=${cand.enableThinking} reasonLen=${reasoning.length} ms=${ms}`);
                     return { raw, reasoning, model: cand.model, ms, streamedSpoken: false };
                   }

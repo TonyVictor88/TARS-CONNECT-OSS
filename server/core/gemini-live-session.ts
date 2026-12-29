@@ -98,6 +98,7 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
   let lastError: string | null = null;
   let currentModelText = '';
   let idleTimer: ReturnType<typeof setInterval> | null = null;
+  let startAbort: AbortController | null = null;
   let closing = false;
 
   function getStatus(): GeminiLiveStatusSnapshot {
@@ -168,6 +169,20 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
     turnsSent = 0;
     currentModelText = '';
     lastActivityAt = Date.now();
+    const myAbort = new AbortController();
+    startAbort = myAbort;
+    const combineSignal = (ms: number): AbortSignal => {
+      const timeoutSig = AbortSignal.timeout(ms);
+      return typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([myAbort.signal, timeoutSig])
+        : myAbort.signal;
+    };
+    const bailIfClosed = (): { ok: false; status: GeminiLiveStatusSnapshot; error: string } => {
+      cleanupSocket();
+      state = 'stopped';
+      notifyStatus();
+      return { ok: false, status: getStatus(), error: 'aborted_before_ready' };
+    };
     notifyStatus();
 
     try {
@@ -192,13 +207,15 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
           'x-goog-api-key': opts.apiKey.trim(),
         },
         body: JSON.stringify(createBody),
-        signal: AbortSignal.timeout(15_000),
+        signal: combineSignal(15_000),
       });
+      if (closing) return bailIfClosed();
       if (!createResp.ok) {
         const errBody = await createResp.text().catch(() => '');
         throw new Error(`interactions_create_http_${createResp.status}:${errBody.slice(0, 180)}`);
       }
       const created = (await createResp.json()) as { id?: string };
+      if (closing) return bailIfClosed();
       if (!created?.id) throw new Error('interactions_create_missing_id');
       interactionId = created.id;
 
@@ -210,18 +227,24 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
           'x-goog-api-key': opts.apiKey.trim(),
         },
         body: JSON.stringify({}),
-        signal: AbortSignal.timeout(10_000),
+        signal: combineSignal(10_000),
       });
+      if (closing) return bailIfClosed();
       if (!tokResp.ok) {
         const errBody = await tokResp.text().catch(() => '');
         throw new Error(`auth_token_http_${tokResp.status}:${errBody.slice(0, 180)}`);
       }
       const tokJson = (await tokResp.json()) as { auth_token?: string };
+      if (closing) return bailIfClosed();
       if (!tokJson?.auth_token) throw new Error('auth_token_missing');
 
       // Step 3: Open v1beta Live WebSocket and bind interaction
       const wsUrl = `${V1BETA_WS}?auth_token=${encodeURIComponent(tokJson.auth_token)}`;
       await new Promise<void>((resolve, reject) => {
+        if (closing) {
+          reject(new Error('aborted_before_ready'));
+          return;
+        }
         const socket = new WsCtor(wsUrl);
         ws = socket;
         let settled = false;
@@ -234,6 +257,14 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
 
         socket.addEventListener('open', () => {
           clearTimeout(openTimer);
+          if (closing || ws !== socket) {
+            try { socket.close(); } catch { /* ignore */ }
+            if (!settled) {
+              settled = true;
+              reject(new Error('aborted_before_ready'));
+            }
+            return;
+          }
           sendJson({ event_type: 'interaction.connect', id: interactionId });
           state = 'live';
           lastActivityAt = Date.now();
@@ -245,6 +276,7 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
         });
 
         socket.addEventListener('message', async (ev: MessageEvent) => {
+          if (closing || ws !== socket) return;
           let raw = '';
           if (typeof ev.data === 'string') {
             raw = ev.data;
@@ -255,7 +287,7 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
           } else if (ArrayBuffer.isView(ev.data)) {
             raw = Buffer.from(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength).toString('utf8');
           }
-          if (!raw) return;
+          if (!raw || closing || ws !== socket) return;
           let msg: Record<string, unknown>;
           try {
             msg = JSON.parse(raw) as Record<string, unknown>;
@@ -303,6 +335,13 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
 
         socket.addEventListener('error', () => {
           clearTimeout(openTimer);
+          if (closing || ws !== socket) {
+            if (!settled) {
+              settled = true;
+              reject(new Error('aborted_before_ready'));
+            }
+            return;
+          }
           const errStr = 'live_ws_error';
           lastError = errStr;
           if (!settled) {
@@ -317,15 +356,19 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
 
         socket.addEventListener('close', (ev: CloseEvent) => {
           clearTimeout(openTimer);
-          ws = null;
+          if (ws === socket) ws = null;
+          if (closing) return;
           const reason = ev && (ev.reason || ev.code) ? `ws_close_${ev.code || 0}${ev.reason ? ':' + String(ev.reason).slice(0, 120) : ''}` : null;
-          if (!closing && state === 'live') {
+          if (state === 'live') {
             state = 'stopped';
             if (reason && !lastError) lastError = reason;
             notifyStatus();
           }
         });
       });
+
+      if (closing) return bailIfClosed();
+      if (startAbort === myAbort) startAbort = null;
 
       // Idle watchdog to prevent background token burn
       idleTimer = setInterval(() => {
@@ -339,7 +382,13 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
 
       return { ok: true, status: getStatus() };
     } catch (err) {
+      if (startAbort === myAbort) startAbort = null;
       cleanupSocket();
+      if (closing) {
+        state = 'stopped';
+        notifyStatus();
+        return { ok: false, status: getStatus(), error: 'aborted_before_ready' };
+      }
       state = 'error';
       lastError = String((err as Error)?.message || err || 'live_start_failed');
       notifyStatus();
@@ -349,6 +398,10 @@ export function createGeminiLiveSession(opts: GeminiLiveSessionOptions) {
 
   function stop(reason?: string): GeminiLiveStatusSnapshot {
     closing = true;
+    if (startAbort) {
+      try { startAbort.abort(); } catch { /* ignore */ }
+      startAbort = null;
+    }
     cleanupSocket();
     state = 'stopped';
     interactionId = null;

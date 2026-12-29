@@ -101,6 +101,10 @@ const TOOLS = [
           enum: ['norm', 'per1000', 'px'],
           description: 'Optional coordinate scale: "norm" [0..1] (auto-accepts 0..1000), "per1000" [0..1000] integer grid, or "px" image pixels.',
         },
+        compact: {
+          type: 'string',
+          description: 'Optional ultra-short action batch syntax to save tokens (e.g. "click!512,340; wait!300; key!space" or "<<arc!420,550,80,0,90>>"). Used when actions array is omitted.',
+        },
         actions: {
           type: 'array',
           minItems: 1,
@@ -135,7 +139,6 @@ const TOOLS = [
           },
         },
       },
-      required: ['actions'],
     },
   },
   {
@@ -270,11 +273,13 @@ async function handleToolCall(name, args) {
 
   if (name === 'hud_act') {
     const actions = Array.isArray(args?.actions) ? args.actions.slice(0, 6) : [];
-    if (actions.length === 0) {
-      return { isError: true, content: [{ type: 'text', text: 'hud_act requires non-empty actions array' }] };
+    const compact = typeof args?.compact === 'string' ? args.compact.trim() : '';
+    if (actions.length === 0 && !compact) {
+      return { isError: true, content: [{ type: 'text', text: 'hud_act requires non-empty actions array or compact string' }] };
     }
     const res = await postTars('/api/see/hud/tool-act', 'hud-mode', {
-      actions,
+      ...(actions.length > 0 ? { actions } : {}),
+      ...(compact ? { compact } : {}),
       ...(args?.returnFrame === true ? { returnFrame: true } : {}),
       ...(typeof args?.frameId === 'string' && args.frameId.trim() ? { frameId: args.frameId.trim() } : {}),
       ...(typeof args?.coordSpace === 'string' ? { coordSpace: args.coordSpace } : {}),

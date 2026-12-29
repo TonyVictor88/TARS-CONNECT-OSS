@@ -158,3 +158,74 @@ export function createStreamingTypeExtractor(): {
     },
   };
 }
+
+/**
+ * Parses compact action batch syntax for `hud_act` to cut JSON tool_call token overhead.
+ * Supports either wrapped tags (`<<click!512,340>> <<arc!420,550,80,0,90>> <<wait!200>>`)
+ * or bare semicolon-separated commands (`click!512,340; wait!200; key!space`).
+ * Raw coordinate numbers are preserved so tool-act's normalizeHudCoord handles [0..1] and [0..1000].
+ */
+export function parseCompactActionBatch(compact: string, maxActions = 6): Array<Record<string, unknown>> {
+  const src = String(compact || '').trim();
+  if (!src) return [];
+  const cap = Math.max(1, Math.min(12, Math.round(Number(maxActions) || 6)));
+  const out: Array<Record<string, unknown>> = [];
+
+  const tokens: Array<{ kind: string; args: string }> = [];
+  const wrapped = [...src.matchAll(/<<([a-z_]+)(?:!([^>]*?))?>>/gi)];
+  if (wrapped.length > 0) {
+    for (const m of wrapped) {
+      tokens.push({ kind: String(m[1] || '').toLowerCase(), args: String(m[2] ?? '').trim() });
+    }
+  } else {
+    for (const part of src.split(/[;\n]+/)) {
+      const seg = part.trim();
+      if (!seg) continue;
+      const bang = seg.indexOf('!');
+      if (bang >= 0) {
+        tokens.push({ kind: seg.slice(0, bang).trim().toLowerCase(), args: seg.slice(bang + 1).trim() });
+      } else {
+        tokens.push({ kind: seg.toLowerCase(), args: '' });
+      }
+    }
+  }
+
+  for (const tok of tokens) {
+    if (out.length >= cap) break;
+    const { kind, args } = tok;
+    if (kind === 'click' || kind === 'dclick' || kind === 'rclick' || kind === 'move') {
+      const p = args.split(',').map((x) => Number(x.trim()));
+      if (p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1])) {
+        out.push({ kind, x: p[0], y: p[1], ...(args.split(',').length >= 3 ? { label: args.split(',').slice(2).join(',').trim() } : {}) });
+      }
+    } else if (kind === 'drag') {
+      const p = args.split(',').map((x) => Number(x.trim()));
+      if (p.length >= 4 && p.slice(0, 4).every((n) => Number.isFinite(n))) {
+        out.push({ kind: 'drag', x: p[0], y: p[1], toX: p[2], toY: p[3] });
+      }
+    } else if (kind === 'arc') {
+      const p = args.split(',').map((x) => Number(x.trim()));
+      if (p.length >= 5 && p.slice(0, 5).every((n) => Number.isFinite(n))) {
+        const rad = p[2] > 1 ? p[2] / 1000 : p[2];
+        out.push({ kind: 'arc', cx: p[0], cy: p[1], radius: rad, startDeg: p[3], sweepDeg: p[4] });
+      }
+    } else if (kind === 'click_text' && args) {
+      out.push({ kind: 'click_text', text: args });
+    } else if (kind === 'key' && args) {
+      out.push({ kind: 'key', key: args.toLowerCase() });
+    } else if (kind === 'hotkey' && args) {
+      out.push({ kind: 'hotkey', combo: args.toLowerCase().replace(/\s+/g, '') });
+    } else if ((kind === 'type' || kind === 'type_enter') && args) {
+      out.push({ kind: 'type', text: args, ...(kind === 'type_enter' ? { submit: true } : {}) });
+    } else if (kind === 'scroll') {
+      const d = Number(args);
+      if (Number.isFinite(d)) out.push({ kind: 'scroll', delta: Math.max(-1200, Math.min(1200, Math.round(d))) });
+    } else if (kind === 'wait') {
+      const ms = Number(args);
+      if (Number.isFinite(ms)) out.push({ kind: 'wait', ms: Math.max(50, Math.min(2500, Math.round(ms))) });
+    } else if (kind === 'release_all') {
+      out.push({ kind: 'release_all' });
+    }
+  }
+  return out;
+}

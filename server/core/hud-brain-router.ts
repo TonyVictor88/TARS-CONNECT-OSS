@@ -213,6 +213,22 @@ export function createHudTaskMemory(): HudTaskMemory {
   };
 }
 
+const CASUAL_CHITCHAT_RE = /^(你好|您好|嗨|哈喽|早安|早上好|中午好|下午好|晚上好|晚安|在吗|在不在|在嘛|谢谢|多谢|感谢|辛苦了|哈哈+|呵呵+|嘿嘿+|嗯+|哦+|啊+|额+|好吧|行吧|知道了|没事|没关系|拜拜|再见|吃了吗|吃饭了吗|今天天气.{0,6}|天气.{0,6}|挺好的|不错啊|还行吧|hi|hello|hey|ok|okay|thanks|thx|bye)[呀啊呢啦哈嘛哦吧喔~～!！。.,，?？\s]*$/i;
+const ACTIONABLE_TASK_RE = /^(帮我|给我|现在|接下来|换一个|换个|打开|启动|关闭|去玩|开始玩|去搜|搜索|查一下|看一下|看看|分析|总结|写|改|修|点|按|拖|转|滚|输入|切换|截图|运行|执行)/;
+
+export function isCasualChitchatUtterance(text: string): boolean {
+  const s = String(text || '').trim();
+  if (!s) return true;
+  if (ACTIONABLE_TASK_RE.test(s) || GAME_TASK_RE.test(s)) return false;
+  return CASUAL_CHITCHAT_RE.test(s);
+}
+
+export function isActionableTaskUtterance(text: string): boolean {
+  const s = String(text || '').trim();
+  if (!s || isCasualChitchatUtterance(s)) return false;
+  return ACTIONABLE_TASK_RE.test(s) || GAME_TASK_RE.test(s) || DEEP_PLAN_RE.test(s);
+}
+
 /**
  * Maintains long-horizon task state across many turns so the agent never loses track
  * of the overarching mission, target app, user hints, or recent executed steps.
@@ -236,8 +252,8 @@ export function updateTaskMemoryFromUser(
   }
   mem.paused = false;
   const stale = mem.updatedAt > 0 && nowMs - mem.updatedAt > 15 * 60 * 1000;
-  const isCasualChitchat = /^(你好|您好|嗨|哈喽|早安|早上好|中午好|晚上好|晚安|在吗|在不在|在嘛|谢谢|多谢|哈哈+|呵呵+|嗯+|哦+|啊+|好吧|行吧|知道了|没事|拜拜|hi|hello|hey|ok|thanks)[。！!.,，\s~～?？]*$/i.test(s);
-  const explicitNewGoal = /^(帮我|给我|现在|接下来|换一个|换个|打开|启动|去玩|开始玩|去搜|搜索|查一下)/.test(s);
+  const isCasualChitchat = isCasualChitchatUtterance(s);
+  const explicitNewGoal = ACTIONABLE_TASK_RE.test(s);
   const isContinuation = intentKind === 'supplement' || /^(继续|再|然后|接着|偏了|歪了|错了|不对|重试|重来|点那|点这|转|按|按住)/.test(s);
 
   if (stale) {
@@ -245,14 +261,14 @@ export function updateTaskMemoryFromUser(
     mem.userHints = [];
     mem.milestones = [];
   }
-  if (isCasualChitchat && !mem.goal) {
+  if (isCasualChitchat) {
     mem.updatedAt = nowMs;
     return mem;
   }
-  if ((!mem.goal && !isCasualChitchat) || (explicitNewGoal && !isContinuation)) {
+  if ((!mem.goal && isActionableTaskUtterance(s)) || (explicitNewGoal && !isContinuation)) {
     mem.goal = s.slice(0, 120);
     mem.startedAt = mem.startedAt || nowMs;
-  } else if (!isCasualChitchat) {
+  } else if (mem.goal) {
     const cleanHint = s.slice(0, 80);
     if (mem.userHints[mem.userHints.length - 1] !== cleanHint) {
       mem.userHints.push(cleanHint);
