@@ -23,6 +23,24 @@
       "description": "原生 Web 对话；无桥时自动走 OpenAI 兼容 Lite 直连模式并接入 .tars-save 记忆召回。"
     },
     {
+      "id": "codex-adapter",
+      "name": "Codex 适配器",
+      "category": "runtimes",
+      "version": "0.4.0",
+      "tier": 2,
+      "core": false,
+      "repo": "nishiyigeyigeyige/TARS-Codex-Adapter",
+      "downloadUrl": "https://github.com/nishiyigeyigeyige/TARS-Codex-Adapter/releases/download/v0.4.0/codex-adapter-v0.4.0.zip",
+      "assetName": "codex-adapter-v0.4.0.zip",
+      "sha256": "b5a9adac5c326d48f6d8bd8b8efe811a428db0a0a33036a46db5f5c5d2b57d38",
+      "author": "nishiyigeyigeyige",
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "installMode": "direct",
+      "riskTier": "high",
+      "description": "调用本机 Codex CLI，支持网页 Lite 直聊与可选的 QQ 桥推理。DSH 原生续聊另需 Release 中的配套扩展，模型调用消耗账号额度。"
+    },
+    {
       "id": "runtime-gemini-cli",
       "name": "Gemini CLI 运行时",
       "category": "runtimes",
