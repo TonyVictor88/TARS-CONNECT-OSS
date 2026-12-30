@@ -170,129 +170,183 @@ interface PendingReq {
   resolve: (val: unknown) => void;
   timer: ReturnType<typeof setTimeout>;
 }
-let daemonProc: ChildProcessWithoutNullStreams | null = null;
-let daemonKind: 'native' | 'powershell' | 'none' = 'none';
-let daemonReadyPromise: Promise<boolean> | null = null;
-let daemonStdoutBuf = '';
-let daemonSeq = 0;
-const daemonPending = new Map<number, PendingReq>();
+interface DaemonChannel {
+  getKind(): 'native' | 'powershell' | 'none';
+  isBusy(): boolean;
+  call<T>(payload: Record<string, unknown>, timeoutMs?: number): Promise<DaemonCallOutcome<T>>;
+  dispose(): void;
+}
+
+function createDaemonChannel(_label: 'input' | 'capture'): DaemonChannel {
+  let proc: ChildProcessWithoutNullStreams | null = null;
+  let kind: 'native' | 'powershell' | 'none' = 'none';
+  let readyPromise: Promise<boolean> | null = null;
+  let stdoutBuf = '';
+  let seq = 0;
+  const pending = new Map<number, PendingReq>();
+
+  const rejectAll = (reason: string): void => {
+    for (const [, p] of pending) {
+      clearTimeout(p.timer);
+      p.resolve({ ok: false, error: reason });
+    }
+    pending.clear();
+  };
+
+  const ensure = (): Promise<boolean> => {
+    if (process.platform !== 'win32') return Promise.resolve(false);
+    if (proc && !proc.killed && readyPromise) return readyPromise;
+    const nativeExe = ensureNativeDaemonBinary();
+    const scriptPath = resolveScript();
+    if (!nativeExe && !existsSync(scriptPath)) return Promise.resolve(false);
+
+    stdoutBuf = '';
+    readyPromise = new Promise<boolean>((resolveReady) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolveReady(ok);
+      };
+      const readyTimer = setTimeout(() => finish(false), 6000);
+      let child: ChildProcessWithoutNullStreams;
+      try {
+        if (nativeExe) {
+          kind = 'native';
+          child = spawn(nativeExe, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+        } else {
+          kind = 'powershell';
+          child = spawn(
+            PS_EXE,
+            ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', scriptPath, '-Mode', 'daemon'],
+            { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
+          );
+        }
+      } catch {
+        clearTimeout(readyTimer);
+        kind = 'none';
+        finish(false);
+        return;
+      }
+      proc = child;
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        stdoutBuf += chunk;
+        let idx: number;
+        while ((idx = stdoutBuf.indexOf('\n')) >= 0) {
+          const line = stdoutBuf.slice(0, idx).trim();
+          stdoutBuf = stdoutBuf.slice(idx + 1);
+          if (!line) continue;
+          let msg: Record<string, unknown>;
+          try {
+            msg = JSON.parse(line) as Record<string, unknown>;
+          } catch {
+            continue;
+          }
+          if (msg.ready === true) {
+            clearTimeout(readyTimer);
+            finish(true);
+            continue;
+          }
+          const id = Number(msg.id);
+          const req = pending.get(id);
+          if (req) {
+            pending.delete(id);
+            clearTimeout(req.timer);
+            req.resolve(msg);
+          }
+        }
+      });
+      child.on('exit', () => {
+        clearTimeout(readyTimer);
+        if (proc === child) {
+          proc = null;
+          readyPromise = null;
+        }
+        rejectAll('daemon_exited');
+        finish(false);
+      });
+      child.on('error', () => {
+        clearTimeout(readyTimer);
+        if (proc === child) {
+          proc = null;
+          readyPromise = null;
+        }
+        rejectAll('daemon_error');
+        finish(false);
+      });
+      if (typeof child.unref === 'function') child.unref();
+    });
+    return readyPromise;
+  };
+
+  return {
+    getKind(): 'native' | 'powershell' | 'none' {
+      return proc && !proc.killed ? kind : 'none';
+    },
+    isBusy(): boolean {
+      return pending.size > 0;
+    },
+    async call<T>(payload: Record<string, unknown>, timeoutMs = 5500): Promise<DaemonCallOutcome<T>> {
+      const ok = await ensure();
+      if (!ok || !proc || proc.killed) return { status: 'not_sent' };
+      const id = ++seq;
+      return new Promise<DaemonCallOutcome<T>>((resolve) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          // Command was already written to stdin; mark timeout as unknown outcome so callers never double-dispatch (HUD-10).
+          resolve({ status: 'timeout' });
+        }, timeoutMs);
+        pending.set(id, {
+          resolve: (v) => resolve({ status: 'ok', value: v as T }),
+          timer,
+        });
+        try {
+          proc?.stdin.write(`${JSON.stringify({ id, ...payload })}\n`, 'utf8');
+        } catch {
+          pending.delete(id);
+          clearTimeout(timer);
+          resolve({ status: 'not_sent' });
+        }
+      });
+    },
+    dispose(): void {
+      const p = proc;
+      proc = null;
+      readyPromise = null;
+      if (p) {
+        try {
+          p.stdin.write('{"mode":"exit"}\n');
+        } catch {
+          /* ignore write on dead stdin */
+        }
+        try {
+          p.kill();
+        } catch {
+          /* ignore */
+        }
+      }
+      rejectAll('daemon_disposed');
+    },
+  };
+}
+
+// Separate input vs capture daemons so background frame encoding never head-of-line blocks mouse/key actions.
+const inputDaemon = createDaemonChannel('input');
+const captureDaemon = createDaemonChannel('capture');
+
+// Window-keyed UIA marks cache so fast maxMarks=0 pipeline frames still carry recent clickable marks.
+const cachedMarksByHwnd = new Map<number, { marks: ScreenCaptureResult['marks']; markCount: number; updatedAt: number }>();
+const MARKS_CACHE_TTL_MS = 5000;
 
 export function getDesktopDaemonKind(): 'native' | 'powershell' | 'none' {
-  return daemonProc && !daemonProc.killed ? daemonKind : 'none';
-}
-
-function rejectAllPending(reason: string): void {
-  for (const [, p] of daemonPending) {
-    clearTimeout(p.timer);
-    p.resolve({ ok: false, error: reason });
-  }
-  daemonPending.clear();
-}
-
-function ensureDaemon(): Promise<boolean> {
-  if (process.platform !== 'win32') return Promise.resolve(false);
-  if (daemonProc && !daemonProc.killed && daemonReadyPromise) return daemonReadyPromise;
-  const nativeExe = ensureNativeDaemonBinary();
-  const scriptPath = resolveScript();
-  if (!nativeExe && !existsSync(scriptPath)) return Promise.resolve(false);
-
-  daemonStdoutBuf = '';
-  daemonReadyPromise = new Promise<boolean>((resolveReady) => {
-    let settled = false;
-    const finish = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      resolveReady(ok);
-    };
-    const readyTimer = setTimeout(() => finish(false), 6000);
-    let child: ChildProcessWithoutNullStreams;
-    try {
-      if (nativeExe) {
-        daemonKind = 'native';
-        child = spawn(nativeExe, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-      } else {
-        daemonKind = 'powershell';
-        child = spawn(
-          PS_EXE,
-          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', scriptPath, '-Mode', 'daemon'],
-          { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
-        );
-      }
-    } catch {
-      clearTimeout(readyTimer);
-      daemonKind = 'none';
-      finish(false);
-      return;
-    }
-    daemonProc = child;
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
-      daemonStdoutBuf += chunk;
-      let idx: number;
-      while ((idx = daemonStdoutBuf.indexOf('\n')) >= 0) {
-        const line = daemonStdoutBuf.slice(0, idx).trim();
-        daemonStdoutBuf = daemonStdoutBuf.slice(idx + 1);
-        if (!line) continue;
-        let msg: Record<string, unknown>;
-        try {
-          msg = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        if (msg.ready === true) {
-          clearTimeout(readyTimer);
-          finish(true);
-          continue;
-        }
-        const id = Number(msg.id);
-        const pending = daemonPending.get(id);
-        if (pending) {
-          daemonPending.delete(id);
-          clearTimeout(pending.timer);
-          pending.resolve(msg);
-        }
-      }
-    });
-    child.on('exit', () => {
-      clearTimeout(readyTimer);
-      if (daemonProc === child) {
-        daemonProc = null;
-        daemonReadyPromise = null;
-      }
-      rejectAllPending('daemon_exited');
-      finish(false);
-    });
-    child.on('error', () => {
-      clearTimeout(readyTimer);
-      if (daemonProc === child) {
-        daemonProc = null;
-        daemonReadyPromise = null;
-      }
-      rejectAllPending('daemon_error');
-      finish(false);
-    });
-    if (typeof child.unref === 'function') child.unref();
-  });
-  return daemonReadyPromise;
+  const ik = inputDaemon.getKind();
+  return ik !== 'none' ? ik : captureDaemon.getKind();
 }
 
 export function disposeDesktopActDaemon(): void {
-  const p = daemonProc;
-  daemonProc = null;
-  daemonReadyPromise = null;
-  if (p) {
-    try {
-      p.stdin.write('{"mode":"exit"}\n');
-    } catch {
-      /* ignore write on dead stdin */
-    }
-    try {
-      p.kill();
-    } catch {
-      /* ignore */
-    }
-  }
-  rejectAllPending('daemon_disposed');
+  inputDaemon.dispose();
+  captureDaemon.dispose();
 }
 
 type DaemonCallOutcome<T> =
@@ -301,27 +355,11 @@ type DaemonCallOutcome<T> =
   | { status: 'timeout' };
 
 async function callDaemon<T>(payload: Record<string, unknown>, timeoutMs = 5500): Promise<DaemonCallOutcome<T>> {
-  const ok = await ensureDaemon();
-  if (!ok || !daemonProc || daemonProc.killed) return { status: 'not_sent' };
-  const id = ++daemonSeq;
-  return new Promise<DaemonCallOutcome<T>>((resolve) => {
-    const timer = setTimeout(() => {
-      daemonPending.delete(id);
-      // Command was already written to stdin; mark timeout as unknown outcome so callers never double-dispatch (HUD-10).
-      resolve({ status: 'timeout' });
-    }, timeoutMs);
-    daemonPending.set(id, {
-      resolve: (v) => resolve({ status: 'ok', value: v as T }),
-      timer,
-    });
-    try {
-      daemonProc?.stdin.write(`${JSON.stringify({ id, ...payload })}\n`, 'utf8');
-    } catch {
-      daemonPending.delete(id);
-      clearTimeout(timer);
-      resolve({ status: 'not_sent' });
-    }
-  });
+  const mode = String(payload.mode || '');
+  if (mode === 'observe' || mode === 'capture') {
+    return captureDaemon.call<T>(payload, timeoutMs);
+  }
+  return inputDaemon.call<T>(payload, timeoutMs);
 }
 
 function runScript<T>(args: string[], timeoutMs = 6000): Promise<T> {
@@ -414,7 +452,27 @@ export async function observeDesktop(opts?: {
     mode: 'observe', maxWidth, quality, scope, maxMarks, windowHint, screenIndex, lastClickX, lastClickY, lastClickVsX, lastClickVsY,
     x: rx, y: ry, toX: rw, toY: rh,
   }, 6000);
-  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') return fast.value;
+  if (fast.status === 'ok' && fast.value && typeof fast.value.ok === 'boolean') {
+    const res = fast.value;
+    const hwnd = res.window?.hwnd;
+    if (res.ok && hwnd && Array.isArray(res.marks) && res.marks.length > 0) {
+      if (cachedMarksByHwnd.size >= 16) {
+        const oldestKey = cachedMarksByHwnd.keys().next().value;
+        if (oldestKey !== undefined) cachedMarksByHwnd.delete(oldestKey);
+      }
+      cachedMarksByHwnd.set(hwnd, {
+        marks: res.marks,
+        markCount: res.markCount ?? res.marks.length,
+        updatedAt: Date.now(),
+      });
+    } else if (maxMarks === 0 && res.ok && hwnd && (!res.marks || res.marks.length === 0)) {
+      const cached = cachedMarksByHwnd.get(hwnd);
+      if (cached && Date.now() - cached.updatedAt <= MARKS_CACHE_TTL_MS) {
+        return { ...res, marks: cached.marks, markCount: cached.markCount };
+      }
+    }
+    return res;
+  }
   if (fast.status === 'timeout') return { ok: false, error: 'daemon_timeout_unknown' };
 
   const args = [
@@ -970,8 +1028,8 @@ export function scheduleObservePrefetch(opts?: {
     const snapActionSeq = actionSeq;
     const snapStartedAt = Date.now();
     void observeDesktop({
-      maxWidth: 1600,
-      quality: 88,
+      maxWidth: 1280,
+      quality: 80,
       scope,
       windowHint: windowHint || undefined,
       maxMarks: 42,
@@ -1051,7 +1109,7 @@ export function startFramePipeline(opts?: {
       stopFramePipeline();
       return;
     }
-    if (pipelineBusy || daemonPending.size > 0 || prefetchInflight) return;
+    if (pipelineBusy || captureDaemon.isBusy() || prefetchInflight) return;
     pipelineBusy = true;
     const snapGen = pipelineGen;
     const snapScope = pipelineScope;

@@ -121,6 +121,7 @@ import { handleWrite } from '../../server/plugins/write-gate.ts';
 import { readPersistedLiteRuntimeConfig } from '../../server/runtime/builtin-brains.ts';
 import { findListenerPid } from '../../server/data/local/proc.ts';
 import { closeSync, existsSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
 
 export function guardSeeControlAction(
   action: EmbodimentAction,
@@ -1597,23 +1598,52 @@ export default {
       }
       return activeHudSlotId;
     };
-    const saveHudSession = (): void => {
+    let saveHudSessionTimer: ReturnType<typeof setTimeout> | null = null;
+    let saveHudSessionInflight = false;
+    let saveHudSessionDirty = false;
+    const buildHudSessionPayload = (): string => {
+      const snap = hudBus.getSnapshot();
+      return JSON.stringify({
+        schema: 'tars-hud-session-v2',
+        slotId: activeHudSlotId || readCurrentSlotId(),
+        updatedAt: new Date().toISOString(),
+        subtitles: snap.subtitles.slice(-30),
+        traces: snap.traces.slice(-30),
+        actions: recentActions.slice(-8),
+        lastWindowHint,
+        recapAck: hudBus.getRecapWatermarks(),
+      });
+    };
+    const flushHudSessionAsync = async (): Promise<void> => {
+      if (saveHudSessionInflight) {
+        saveHudSessionDirty = true;
+        return;
+      }
+      saveHudSessionInflight = true;
+      saveHudSessionDirty = false;
       try {
-        const snap = hudBus.getSnapshot();
-        const payload = JSON.stringify(
-          {
-            schema: 'tars-hud-session-v2',
-            slotId: activeHudSlotId || readCurrentSlotId(),
-            updatedAt: new Date().toISOString(),
-            subtitles: snap.subtitles.slice(-30),
-            traces: snap.traces.slice(-30),
-            actions: recentActions.slice(-8),
-            lastWindowHint,
-            recapAck: hudBus.getRecapWatermarks(),
-          },
-          null,
-          2,
-        );
+        const payload = buildHudSessionPayload();
+        const tmp = `${hudSessionPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
+        await mkdir(path.dirname(hudSessionPath), { recursive: true });
+        await writeFile(tmp, payload, 'utf8');
+        await rename(tmp, hudSessionPath);
+      } catch {
+        /* ignore session write failure */
+      } finally {
+        saveHudSessionInflight = false;
+        if (saveHudSessionDirty) {
+          saveHudSessionDirty = false;
+          void flushHudSessionAsync();
+        }
+      }
+    };
+    const flushHudSessionSync = (): void => {
+      if (saveHudSessionTimer) {
+        clearTimeout(saveHudSessionTimer);
+        saveHudSessionTimer = null;
+      }
+      try {
+        const payload = buildHudSessionPayload();
         const tmp = `${hudSessionPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
         mkdirSync(path.dirname(hudSessionPath), { recursive: true });
         writeFileSync(tmp, payload, 'utf8');
@@ -1621,6 +1651,14 @@ export default {
       } catch {
         /* ignore session write failure */
       }
+    };
+    const saveHudSession = (): void => {
+      if (saveHudSessionTimer) return;
+      saveHudSessionTimer = setTimeout(() => {
+        saveHudSessionTimer = null;
+        void flushHudSessionAsync();
+      }, 500);
+      saveHudSessionTimer.unref?.();
     };
     const discoverFastModels = async (baseUrl: string): Promise<DynamicModelChoice> => {
       const clean = baseUrl.replace(/\/+$/, '');
@@ -1641,7 +1679,10 @@ export default {
       } finally {
         clearTimeout(timer);
       }
-      return cached ? cached.choice : { visionModel: null, fastChatModel: null, thinkChatModel: null };
+      if (cached && cached.expiresAt > Date.now()) return cached.choice;
+      const emptyChoice: DynamicModelChoice = { visionModel: null, fastChatModel: null, thinkChatModel: null };
+      modelCache.set(clean, { choice: emptyChoice, expiresAt: Date.now() + 10_000 });
+      return emptyChoice;
     };
     const pickScreenIndexByHint = (hint: 'left' | 'right' | 'bottom' | 'primary' | undefined): number | undefined => {
       if (!hint || lastObservedScreens.length === 0) return undefined;
@@ -2472,6 +2513,7 @@ export default {
     }
 
     activeLiveCleanup = () => {
+      flushHudSessionSync();
       stopLiveStream('plugin_reload');
     };
 
@@ -3052,13 +3094,16 @@ export default {
       }
       void releaseAllDesktopHeldKeys().catch(() => {});
     };
+    let lastHudCompactCallAt = 0;
     const scheduleIdleAotCompact = (urgent = false): void => {
       if (hudObserveCountSinceCompact < 3) return;
       if (aotCompactTimer) clearTimeout(aotCompactTimer);
-      const delayMs = urgent || hudObserveCountSinceCompact >= 8 ? 400 : 1200;
+      const delayMs = urgent || hudObserveCountSinceCompact >= 8 ? 300 : 900;
       aotCompactTimer = setTimeout(() => {
         aotCompactTimer = null;
-        if (activeTurnInflight || hudObserveCountSinceCompact < 3) return;
+        if (hudObserveCountSinceCompact < 3) return;
+        if (Date.now() - lastHudCompactCallAt < 4000) return;
+        lastHudCompactCallAt = Date.now();
         const countSnapshot = hudObserveCountSinceCompact;
         void fetch('http://127.0.0.1:3220/api/vivian/hud-compact', {
           method: 'POST',
@@ -3068,10 +3113,11 @@ export default {
         })
           .then(async (r) => {
             if (r.ok) {
-              const j = (await r.json().catch(() => ({}))) as { skipped?: string };
+              const j = (await r.json().catch(() => ({}))) as { skipped?: string; method?: string; offloadedImages?: number };
               if (!j.skipped) {
                 hudObserveCountSinceCompact = 0;
-                hudBus.pushTrace({ step: 1, kind: 'loop', summary: `DSH 流式压缩完成（${countSnapshot} 帧后）`, ok: true });
+                const extra = j.offloadedImages ? `，卸载旧图 ${j.offloadedImages} 张` : '';
+                hudBus.pushTrace({ step: 1, kind: 'loop', summary: `DSH 流式压缩完成（${countSnapshot} 帧后${extra}）`, ok: true });
               }
             }
           })
@@ -3109,8 +3155,8 @@ export default {
           startFramePipeline({ scope, intervalMs: 260, idleStopMs: 25_000 });
           hudObserveCountSinceCompact += 1;
           const obs = prefetchedObs ?? await observeDesktop({
-            maxWidth: 1600,
-            quality: 88,
+            maxWidth: region ? 1600 : 1280,
+            quality: region ? 88 : 80,
             scope,
             windowHint: windowHint || undefined,
             maxMarks: 42,
@@ -3450,9 +3496,12 @@ export default {
           if (!aborted && results.length > 0) {
             const ovStart = Date.now();
             if (body?.returnFrame === true) {
-              // 3-stage pipeline overlap: kick off settle + capture concurrently with action telemetry marking.
-              const settlePromise = new Promise<void>((r) => setTimeout(r, 90));
-              markDesktopActionExecuted(String(results[results.length - 1]?.kind || 'batch'));
+              // 3-stage pipeline overlap: adaptive settle concurrently with action telemetry marking.
+              const lastKind = String(results[results.length - 1]?.kind || '').toLowerCase();
+              const lastWasWaitOrVerified = lastKind === 'wait' || results[results.length - 1]?.diffRatio !== undefined;
+              const settleMs = lastWasWaitOrVerified ? 25 : 75;
+              const settlePromise = new Promise<void>((r) => setTimeout(r, settleMs));
+              markDesktopActionExecuted(lastKind || 'batch');
               await settlePromise;
               const postObs = await observeDesktop({
                 maxWidth: 1280,
@@ -4431,21 +4480,36 @@ export default {
             const dshTel = getDesktopActTelemetry();
             const dshBehaviorHint = formatElapsedBehaviorHint(dshTel.elapsedSinceLastActionMs, dshTel.heldKeys, dshTel.lastActionSummary);
             const tierLabel = latencyDecision.tier === 'deep_plan' ? '深度规划' : '快反应·低延迟';
+            let hudCalHint = '';
+            try {
+              const calR = await fetch('http://127.0.0.1:3210/api/safety-supervisor/calibration?sessionKey=hud-companion-live', {
+                signal: AbortSignal.timeout(150),
+              });
+              if (calR.ok) {
+                const calJ = (await calR.json().catch(() => null)) as { compactHint?: string } | null;
+                hudCalHint = typeof calJ?.compactHint === 'string' ? calJ.compactHint.trim().slice(0, 120) : '';
+              }
+            } catch {
+              /* 150ms fail-open */
+            }
             const dshPrompt =
               `[桌面自主陪伴 · ${modeDesc} · ${tierLabel}]\n` +
               (dshBehaviorHint ? `${dshBehaviorHint}\n` : '') +
+              (hudCalHint ? `${hudCalHint}\n` : '') +
               `用户通过桌面悬浮窗语音对你说：「${text}」\n` +
               `请直接使用你的原生 MCP 工具完成任务：\n` +
-              `1) 调 hud_observe 看干净高清窗口截图（浮窗已自动隐身；小机关/小按钮传 region:{x,y,w,h} 原生1:1局部放大），找窗口调 hud_windows；\n` +
+              `1) 仅首次看屏或需局部放大 region/切换窗口时调 hud_observe（浮窗已自动隐身；小机关传 region:{x,y,w,h} 1:1 局部放大），找窗口调 hud_windows；\n` +
               `2) 操作前和阶段推进调 hud_say(text) 实时简短口语播报（1-2句自然口语，无Markdown）；\n` +
-              `3) 操控模式调 hud_act(actions)（已知文字按钮优先 click_text；单次1-6步连贯动作；动画未完且 elapsedMs<900 优先 wait）；只读模式调 hud_annotate；\n` +
+              `3) 操控模式调 hud_act（默认会直接附带动作后的最新截图与 frameId，操作后直接根据回图继续下一步，不要再额外调 hud_observe；优先用 compact 简写批次如 "click!512,340; wait!300" 减少输出 token；已知文字按钮优先 click_text；单次1-6步连贯动作）；只读模式调 hud_annotate；\n` +
               `4) 如需挪开字幕框调 hud_caption_pos。\n` +
               `（注意：回复不要发到 QQ，口语播报通过 hud_say 或最终简短回复输出。）`;
-            const fetchHudSession = async (): Promise<{ busy?: boolean; latestAssistantText?: string; latestAssistantSeq?: number } | null> => {
+            const fetchHudSession = async (waitSeq?: number, waitMs?: number): Promise<{ busy?: boolean; latestAssistantText?: string; latestAssistantSeq?: number } | null> => {
               const ctl = new AbortController();
-              const timer = setTimeout(() => ctl.abort(), 3000);
+              const isWait = waitSeq !== undefined && waitMs !== undefined;
+              const timer = setTimeout(() => ctl.abort(), isWait ? Math.min(18_000, waitMs + 2500) : 3000);
               try {
-                const r = await fetch('http://127.0.0.1:3220/api/vivian/hud-session', { method: 'GET', signal: ctl.signal });
+                const qs = isWait ? `?wait=1&afterSeq=${encodeURIComponent(String(waitSeq))}&timeoutMs=${encodeURIComponent(String(waitMs))}` : '';
+                const r = await fetch(`http://127.0.0.1:3220/api/vivian/hud-session${qs}`, { method: 'GET', signal: ctl.signal });
                 if (!r.ok) return null;
                 return (await r.json().catch(() => null)) as { busy?: boolean; latestAssistantText?: string; latestAssistantSeq?: number } | null;
               } catch {
@@ -4456,7 +4520,7 @@ export default {
             };
             try {
               const beforeSnap = await fetchHudSession();
-              const beforeSeq = Number(beforeSnap?.latestAssistantSeq ?? 0);
+              let beforeSeq = Number(beforeSnap?.latestAssistantSeq ?? 0);
               const reqId = `hud-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
               const sendResp = await fetch('http://127.0.0.1:3220/api/vivian/hud-prompt', {
                 method: 'POST',
@@ -4464,20 +4528,31 @@ export default {
                 body: JSON.stringify({ requestId: reqId, text: dshPrompt, mode: 'queue' }),
                 signal: AbortSignal.timeout(12_000),
               });
-              const sendJson = (await sendResp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+              const sendJson = (await sendResp.json().catch(() => ({}))) as { ok?: boolean; error?: string; beforeSeq?: number };
               if (!sendResp.ok || sendJson.ok === false) {
                 brainError = String(sendJson.error || `dsh_hud_http_${sendResp.status}`);
               } else {
+                if (Number.isFinite(Number(sendJson.beforeSeq))) {
+                  beforeSeq = Number(sendJson.beforeSeq);
+                }
                 const deadline = Date.now() + 180_000;
                 while (Date.now() < deadline) {
                   if (hudBus.getSnapshot().generation !== genBefore) break;
-                  await new Promise((r) => setTimeout(r, 350));
-                  const nowSnap = await fetchHudSession();
-                  if (!nowSnap) continue;
+                  const remMs = Math.max(200, Math.min(15_000, deadline - Date.now()));
+                  const pollStart = Date.now();
+                  const nowSnap = await fetchHudSession(beforeSeq, remMs);
+                  if (!nowSnap) {
+                    await new Promise((r) => setTimeout(r, 200));
+                    continue;
+                  }
                   const nowSeq = Number(nowSnap.latestAssistantSeq ?? 0);
                   if (nowSeq > beforeSeq && !nowSnap.busy && typeof nowSnap.latestAssistantText === 'string' && nowSnap.latestAssistantText.trim()) {
                     replyText = nowSnap.latestAssistantText.trim();
                     break;
+                  }
+                  // Guard against older DSH builds / stubs that return immediately without honoring wait=1.
+                  if (Date.now() - pollStart < 120) {
+                    await new Promise((r) => setTimeout(r, 180));
                   }
                 }
               }
@@ -5381,7 +5456,7 @@ export default {
             stepFeedback = (failedOrUnchanged
               ? `第 ${step} 步已执行「${stepSummary}」（像素差分 diff=${stepDiff}，小人物移动或慢速动画时差分可能偏小）。请完全以最新截图的真实画面为准自检：如果画面其实在动/人物正在走，请顺势推进或 wait 等走完；如果确认没点中握把或方向/半径不对，请结合红叉「上次」换一组更准确的坐标/半径/方向纠偏重试（不要重复完全相同的参数）；若已完成则只简短汇报不再输出 ACTION。`
               : `第 ${step} 步已执行「${stepSummary}」（画面已变化 diff=${stepDiff}）。请仔细查看最新截图自检当前总目标是否已彻底完成：如果还没完成（例如机关还没转到位、路还没接上、人物还没走到终点），请直接输出下一批 [[ACTION:...]] 继续推进；如果已经彻底完成，只用一句简短口语汇报结果，不要输出任何 ACTION。`) + extraSupp;
-            await new Promise((r) => setTimeout(r, 240));
+            await new Promise((r) => setTimeout(r, failedOrUnchanged ? 220 : 120));
           }
           } finally {
             activeTurnInflight = false;
@@ -5398,11 +5473,13 @@ export default {
             const delegateText = delegateRequest
               ? (lastObs?.window?.title ? `[桌面当前窗口：${lastObs.window.title}] ${delegateRequest.task}` : delegateRequest.task)
               : text;
-            const fetchHudSessionFallback = async (): Promise<{ busy?: boolean; latestAssistantText?: string; latestAssistantSeq?: number } | null> => {
+            const fetchHudSessionFallback = async (waitSeq?: number, waitMs?: number): Promise<{ busy?: boolean; latestAssistantText?: string; latestAssistantSeq?: number } | null> => {
               const ctl = new AbortController();
-              const timer = setTimeout(() => ctl.abort(), 3000);
+              const isWait = waitSeq !== undefined && waitMs !== undefined;
+              const timer = setTimeout(() => ctl.abort(), isWait ? Math.min(18_000, waitMs + 2500) : 3000);
               try {
-                const r = await fetch('http://127.0.0.1:3220/api/vivian/hud-session', { method: 'GET', signal: ctl.signal });
+                const qs = isWait ? `?wait=1&afterSeq=${encodeURIComponent(String(waitSeq))}&timeoutMs=${encodeURIComponent(String(waitMs))}` : '';
+                const r = await fetch(`http://127.0.0.1:3220/api/vivian/hud-session${qs}`, { method: 'GET', signal: ctl.signal });
                 if (!r.ok) return null;
                 return (await r.json().catch(() => null)) as { busy?: boolean; latestAssistantText?: string; latestAssistantSeq?: number } | null;
               } catch {
@@ -5413,7 +5490,7 @@ export default {
             };
             try {
               const beforeSnap = await fetchHudSessionFallback();
-              const beforeSeq = Number(beforeSnap?.latestAssistantSeq ?? 0);
+              let beforeSeq = Number(beforeSnap?.latestAssistantSeq ?? 0);
               const reqId = `hud-fb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
               const sendResp = await fetch('http://127.0.0.1:3220/api/vivian/hud-prompt', {
                 method: 'POST',
@@ -5421,16 +5498,23 @@ export default {
                 body: JSON.stringify({ requestId: reqId, text: delegateText, mode: 'queue' }),
                 signal: AbortSignal.timeout(12_000),
               });
-              const sendJson = (await sendResp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+              const sendJson = (await sendResp.json().catch(() => ({}))) as { ok?: boolean; error?: string; beforeSeq?: number };
               if (!sendResp.ok || sendJson.ok === false) {
                 brainError = String(sendJson.error || `dsh_hud_http_${sendResp.status}`);
               } else {
+                if (Number.isFinite(Number(sendJson.beforeSeq))) {
+                  beforeSeq = Number(sendJson.beforeSeq);
+                }
                 const deadline = Date.now() + 90_000;
                 while (Date.now() < deadline) {
                   if (hudBus.getSnapshot().generation !== genBefore) break;
-                  await new Promise((r) => setTimeout(r, 350));
-                  const nowSnap = await fetchHudSessionFallback();
-                  if (!nowSnap) continue;
+                  const remMs = Math.max(200, Math.min(15_000, deadline - Date.now()));
+                  const pollStart = Date.now();
+                  const nowSnap = await fetchHudSessionFallback(beforeSeq, remMs);
+                  if (!nowSnap) {
+                    await new Promise((r) => setTimeout(r, 200));
+                    continue;
+                  }
                   const nowSeq = Number(nowSnap.latestAssistantSeq ?? 0);
                   if (nowSeq > beforeSeq && !nowSnap.busy && typeof nowSnap.latestAssistantText === 'string' && nowSnap.latestAssistantText.trim()) {
                     replyText = nowSnap.latestAssistantText.trim();
@@ -5442,6 +5526,9 @@ export default {
                       ts: Date.now(),
                     };
                     break;
+                  }
+                  if (Date.now() - pollStart < 120) {
+                    await new Promise((r) => setTimeout(r, 180));
                   }
                 }
               }

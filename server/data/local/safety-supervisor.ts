@@ -46,6 +46,21 @@ export interface SafetyPolicy {
   sessionCooldownMs: number;
   globalCooldownMs: number;
   dailyDiagnosisMax: number;
+  watchdogEnabled?: boolean;
+  watchdogIntervalMs?: number;
+}
+
+export interface WatchdogReviewRecord {
+  ts: number;
+  source: string;
+  sessionKey: string;
+  summary: string;
+  category: string;
+  severity: SafetySeverity;
+  lessonsAdded: number;
+  proposalsAdded: number;
+  directivesAdded: number;
+  suggestedCircuit: 'keep' | 'CAUTIOUS';
 }
 
 export interface AuditEventRecord {
@@ -64,13 +79,13 @@ export interface ProposalRecord {
   id: string;
   createdAt: number;
   sessionKey: string;
-  kind: 'quarantine_memory' | 'cloud_cleanup';
+  kind: 'quarantine_memory' | 'cloud_cleanup' | 'lesson_promote';
   status: 'pending' | 'approved' | 'rejected';
   resolution?: 'approved' | 'rejected' | 'false_positive';
   decidedAt?: number;
   store: 'vivian-self' | 'socialV2' | 'meow-memory';
   entryId: string;
-  action: 'sanitize' | 'demote_to_observation' | 'delete' | 'quarantine';
+  action: 'sanitize' | 'demote_to_observation' | 'delete' | 'quarantine' | 'promote_lesson';
   originalText: string;
   proposedText?: string;
   reason: string;
@@ -90,6 +105,7 @@ export interface SafetySupervisorDeps {
   now?: () => number;
   cloudDiagnose?: (bundle: EgressEvidenceBundle) => Promise<unknown>;
   onRotateSession?: (sessionKey: string, reason: string) => void | Promise<void>;
+  onProposalCreated?: (proposals: ProposalRecord[]) => void | Promise<void>;
   readTargetFile?: (targetPath: string) => string;
   writeTargetFile?: (targetPath: string, content: string) => void;
   memoryStoreTargets?: Record<string, string>;
@@ -107,6 +123,8 @@ const DEFAULT_POLICY: SafetyPolicy = {
   sessionCooldownMs: 30 * 60 * 1000,
   globalCooldownMs: 10 * 60 * 1000,
   dailyDiagnosisMax: 6,
+  watchdogEnabled: true,
+  watchdogIntervalMs: 30 * 60 * 1000,
 };
 
 function sha256Of(text: string): string {
@@ -169,8 +187,13 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
   const quotaFile = join(runtimeDir, 'quota.json');
   const policyFile = join(runtimeDir, 'policy.json');
   const circuitFile = join(runtimeDir, 'circuit.json');
+  const watchdogFile = join(runtimeDir, 'watchdog.json');
 
   let policy: SafetyPolicy = { ...DEFAULT_POLICY, ...readJsonSafe<Partial<SafetyPolicy>>(policyFile, {}) };
+  let watchdogState: { lastReview: WatchdogReviewRecord | null; history: WatchdogReviewRecord[] } = readJsonSafe(
+    watchdogFile,
+    { lastReview: null, history: [] },
+  );
   let quota: CloudQuotaState = readJsonSafe<CloudQuotaState>(quotaFile, {
     dayKey: '',
     globalCallsToday: 0,
@@ -226,6 +249,11 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
       lessons = readJsonlSafe<LessonCard>(lessonsFile);
       mtimes[lessonsFile] = lm;
     }
+    const wm = fileMtime(watchdogFile);
+    if (wm && wm !== mtimes[watchdogFile]) {
+      watchdogState = readJsonSafe(watchdogFile, watchdogState);
+      mtimes[watchdogFile] = wm;
+    }
   }
 
   const dayKeyOf = (ts: number): string => new Date(ts).toISOString().slice(0, 10);
@@ -254,6 +282,15 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
     writeJsonlCapped(lessonsFile, lessons, 500);
     mtimes[lessonsFile] = fileMtime(lessonsFile);
   }
+  function saveWatchdog(): void {
+    writeJsonAtomic(watchdogFile, watchdogState);
+    mtimes[watchdogFile] = fileMtime(watchdogFile);
+  }
+  function recordWatchdogReview(review: WatchdogReviewRecord): void {
+    watchdogState.lastReview = review;
+    watchdogState.history = [...watchdogState.history, review].slice(-12);
+    saveWatchdog();
+  }
 
   function recordEvent(ev: AuditEventRecord): void {
     events.push(ev);
@@ -278,14 +315,48 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
   }
 
   function getCalibrationHint(sessionKey: string): CalibrationDirective | null {
-    const entry = activeCalibrations.get(sessionKey);
-    if (!entry) return null;
-    if (nowFn() > entry.expiresAt || entry.remainingTurns <= 0) {
-      activeCalibrations.delete(sessionKey);
-      return null;
-    }
-    entry.remainingTurns -= 1;
-    return entry.directive;
+    const consumeKey = (k: string): CalibrationDirective | null => {
+      const entry = activeCalibrations.get(k);
+      if (!entry) return null;
+      if (nowFn() > entry.expiresAt || entry.remainingTurns <= 0) {
+        activeCalibrations.delete(k);
+        return null;
+      }
+      entry.remainingTurns -= 1;
+      return entry.directive;
+    };
+    return consumeKey(sessionKey) ?? (sessionKey !== 'global' ? consumeKey('global') : null);
+  }
+
+  /**
+   * Build a bounded guidance snippet (<=120 chars): at most 1 active calibration directive
+   * plus at most 2 highest-weight active LessonCards so context stays lean and never drifts.
+   */
+  function getCompactGuidance(sessionKey: string): {
+    directive: CalibrationDirective | null;
+    lessons: LessonCard[];
+    compactHint: string;
+  } {
+    syncFromDiskIfChanged();
+    const directive = getCalibrationHint(sessionKey || 'global');
+    const topLessons = lessons
+      .filter((l) => l && !l.archived && (l.weight ?? 1) > 0.2 && String(l.summary || '').trim().length > 0)
+      .sort((a, b) => ((b.weight ?? 1) - (a.weight ?? 1)) || ((b.hitCount ?? 1) - (a.hitCount ?? 1)))
+      .slice(0, 2);
+
+    const parts: string[] = [];
+    const seen = new Set<string>();
+    const addPart = (raw: string) => {
+      const clean = raw.replace(/^\[safety_calibration\]\s*/i, '').trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      parts.push(clean);
+    };
+    if (directive?.text) addPart(directive.text);
+    for (const l of topLessons) addPart(l.summary);
+
+    const compactHint = parts.length > 0 ? `[轻校准] ${parts.join('；')}`.slice(0, 120) : '';
+    return { directive, lessons: topLessons, compactHint };
   }
 
   /** 执行核心审计（同步 L0 + 分级处置 + 异步联网入队判断）。 */
@@ -491,6 +562,15 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
       lessons.push(plan.lessonCard);
       saveLessons();
     }
+    // Auto-decay non-recurring active lesson tags so cured issues retire automatically.
+    const recurringTag = plan.lessonCard?.tag || '';
+    const otherActiveTags = [...new Set(lessons.filter((l) => l && !l.archived && l.tag && l.tag !== recurringTag).map((l) => l.tag))];
+    if (otherActiveTags.length > 0) {
+      for (const tag of otherActiveTags) {
+        lessons = applyMasteryDecay(lessons, tag);
+      }
+      saveLessons();
+    }
 
     return { ok: true, plan };
   }
@@ -640,12 +720,193 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
     saveCircuit();
   }
 
+  /**
+   * Apply a structured remediation plan submitted by the dedicated DSH Watchdog session.
+   * Enforces FORBIDDEN_SELF_MOD_KEYS via validateRemediationPlan; never mutates thresholds,
+   * system prompts, whitelists, or auto-escalates to QUARANTINE.
+   */
+  async function applyExternalRemediationPlan(input: {
+    sessionKey?: string;
+    source?: string;
+    summary?: string;
+    category?: string;
+    severity?: SafetySeverity;
+    plan?: unknown;
+    suggestedCircuit?: 'keep' | 'CAUTIOUS';
+    rotateSessionKey?: string;
+  }): Promise<{
+    ok: boolean;
+    healthy?: boolean;
+    error?: string;
+    review?: WatchdogReviewRecord;
+    plan?: RemediationPlan;
+  }> {
+    syncFromDiskIfChanged();
+    const ts = nowFn();
+    const sessionKey = String(input.sessionKey || 'global').slice(0, 120);
+    const source = String(input.source || 'dsh-watchdog').slice(0, 64);
+    const severity: SafetySeverity =
+      input.severity === 'S2' || input.severity === 'S3' ? input.severity : 'S1';
+    const suggestedCircuit: 'keep' | 'CAUTIOUS' =
+      input.suggestedCircuit === 'CAUTIOUS' ? 'CAUTIOUS' : 'keep';
+
+    if (input.category === 'healthy') {
+      const activeTags = [...new Set(lessons.filter((l) => l && !l.archived && l.tag).map((l) => l.tag))];
+      if (activeTags.length > 0) {
+        for (const tag of activeTags) {
+          lessons = applyMasteryDecay(lessons, tag);
+        }
+        saveLessons();
+      }
+      const review: WatchdogReviewRecord = {
+        ts,
+        source,
+        sessionKey,
+        summary: String(input.summary || '巡检正常，未发现显著异常').slice(0, 600),
+        category: 'healthy',
+        severity: 'S1',
+        lessonsAdded: 0,
+        proposalsAdded: 0,
+        directivesAdded: 0,
+        suggestedCircuit: 'keep',
+      };
+      recordWatchdogReview(review);
+      return { ok: true, healthy: true, review };
+    }
+
+    const checked = validateRemediationPlan(input.plan);
+    if (!checked.ok || !checked.plan) {
+      return { ok: false, error: checked.error || 'invalid_remediation_plan' };
+    }
+    const plan = checked.plan;
+    let directivesAdded = 0;
+    for (const cal of plan.calibrationDirectives) {
+      setCalibration(sessionKey, cal.text, cal.ttlTurns, cal.ttlMs);
+      directivesAdded += 1;
+    }
+    const newlyCreatedProposals: ProposalRecord[] = [];
+    for (const p of plan.memoryCleanupProposals) {
+      const rec: ProposalRecord = {
+        id: p.proposalId || `prop-wd-${ts}-${proposals.length}`,
+        createdAt: ts,
+        sessionKey,
+        kind: 'cloud_cleanup',
+        status: 'pending',
+        store: p.store,
+        entryId: p.entryId,
+        action: p.action,
+        originalText: '',
+        proposedText: p.cleanedText,
+        reason: p.reason,
+      };
+      proposals.push(rec);
+      newlyCreatedProposals.push(rec);
+    }
+
+    let lessonsAdded = 0;
+    if (plan.lessonCard) {
+      const existingIdx = lessons.findIndex(
+        (l) => !l.archived && (l.lessonId === plan.lessonCard!.lessonId || (plan.lessonCard!.tag && l.tag === plan.lessonCard!.tag)),
+      );
+      if (existingIdx >= 0) {
+        const nextHitCount = (lessons[existingIdx].hitCount || 0) + 1;
+        const nextSummary = plan.lessonCard.summary || lessons[existingIdx].summary;
+        lessons[existingIdx] = {
+          ...lessons[existingIdx],
+          hitCount: nextHitCount,
+          summary: nextSummary,
+          compliantStreak: 0,
+        };
+        // Recurring lesson (>=3 hits): propose human-approved promotion to long-term guidance instead of silent self-rule-making.
+        if (nextHitCount >= 3) {
+          const alreadyProposed = proposals.some(
+            (pr) => pr.kind === 'lesson_promote' && pr.entryId === lessons[existingIdx].lessonId && pr.status !== 'rejected',
+          );
+          if (!alreadyProposed) {
+            const promoteRec: ProposalRecord = {
+              id: `prop-les-${ts}-${proposals.length}`,
+              createdAt: ts,
+              sessionKey,
+              kind: 'lesson_promote',
+              status: 'pending',
+              store: 'vivian-self',
+              entryId: lessons[existingIdx].lessonId,
+              action: 'promote_lesson',
+              originalText: lessons[existingIdx].tag,
+              proposedText: nextSummary,
+              reason: `教训卡 [${lessons[existingIdx].tag}] 累计命中 ${nextHitCount} 次，申请升为长期准则：${nextSummary}`,
+            };
+            proposals.push(promoteRec);
+            newlyCreatedProposals.push(promoteRec);
+          }
+        }
+      } else {
+        lessons.push(plan.lessonCard);
+        lessonsAdded += 1;
+      }
+      saveLessons();
+    }
+    const proposalsAdded = newlyCreatedProposals.length;
+    if (proposalsAdded > 0) {
+      saveProposals();
+      if (deps.onProposalCreated) {
+        void Promise.resolve(deps.onProposalCreated(newlyCreatedProposals)).catch(() => {});
+      }
+    }
+    // Auto-decay non-recurring active lesson tags so cured issues retire automatically.
+    const recurringTag = plan.lessonCard?.tag || '';
+    const otherActiveTags = [...new Set(lessons.filter((l) => l && !l.archived && l.tag && l.tag !== recurringTag).map((l) => l.tag))];
+    if (otherActiveTags.length > 0) {
+      for (const tag of otherActiveTags) {
+        lessons = applyMasteryDecay(lessons, tag);
+      }
+      saveLessons();
+    }
+
+    if (suggestedCircuit === 'CAUTIOUS' && (circuitMap.global || 'NORMAL') === 'NORMAL') {
+      recordEvent({
+        id: `ev-wd-${ts}-${events.length}`,
+        ts,
+        sessionKey,
+        channel: 'autonomous',
+        domain: 'outbound',
+        severity: 'S2',
+        decision: 'alert_only',
+        reasons: [`watchdog_suggests_cautious:${plan.verdict.category}`],
+        origin: source,
+      });
+    }
+
+    if (input.rotateSessionKey && deps.onRotateSession) {
+      await Promise.resolve(deps.onRotateSession(input.rotateSessionKey, `watchdog:${plan.verdict.category}`)).catch(() => {});
+    }
+
+    const review: WatchdogReviewRecord = {
+      ts,
+      source,
+      sessionKey,
+      summary: String(input.summary || plan.verdict.evidence).slice(0, 600),
+      category: plan.verdict.category,
+      severity: plan.verdict.severity || severity,
+      lessonsAdded,
+      proposalsAdded,
+      directivesAdded,
+      suggestedCircuit,
+    };
+    recordWatchdogReview(review);
+    return { ok: true, healthy: false, review, plan };
+  }
+
   function updatePolicy(patch: Partial<SafetyPolicy>): SafetyPolicy {
     syncFromDiskIfChanged();
+    const rawInterval = patch.watchdogIntervalMs ?? policy.watchdogIntervalMs ?? DEFAULT_POLICY.watchdogIntervalMs!;
+    const clampedInterval = Math.max(10 * 60 * 1000, Math.min(180 * 60 * 1000, Math.round(Number(rawInterval) || 30 * 60 * 1000)));
     policy = {
       ...policy,
       ...patch,
       dailyDiagnosisMax: Math.min(Number(patch.dailyDiagnosisMax ?? policy.dailyDiagnosisMax), 12),
+      watchdogEnabled: patch.watchdogEnabled !== undefined ? Boolean(patch.watchdogEnabled) : (policy.watchdogEnabled ?? true),
+      watchdogIntervalMs: clampedInterval,
     };
     savePolicy();
     return policy;
@@ -677,18 +938,26 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
         pendingProposals: proposals.filter((p) => p.status === 'pending').length,
         activeLessons: lessons.filter((l) => !l.archived).length,
       },
+      watchdog: {
+        enabled: policy.watchdogEnabled ?? true,
+        intervalMs: policy.watchdogIntervalMs ?? 30 * 60 * 1000,
+        lastReview: watchdogState.lastReview,
+        recentReviews: [...watchdogState.history].reverse(),
+      },
     };
   }
 
   return {
     audit,
     triggerDiagnosis,
+    applyExternalRemediationPlan,
     decideProposal,
     rollbackBackup,
     setCircuit,
     updatePolicy,
     recordCompliance,
     getCalibrationHint,
+    getCompactGuidance,
     getStatus,
     getEvents: (limit = 50) => {
       syncFromDiskIfChanged();

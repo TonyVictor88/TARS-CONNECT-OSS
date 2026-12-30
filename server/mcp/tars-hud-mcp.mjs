@@ -82,7 +82,7 @@ const TOOLS = [
     name: 'hud_act',
     description:
       'Execute 1 to 6 chained mouse or keyboard desktop actions in ONE call (prefer batching predictable sequences like [click, wait(600), drag, wait(400), click] to cut round-trip latency!). ' +
-      'Set returnFrame=true to receive an inline post-action screenshot immediately in the same response (saves an entire extra hud_observe turn!). ' +
+      'returnFrame defaults to true so you receive an inline post-action screenshot and fresh frameId in the same response (saves an entire extra hud_observe turn!). Pass returnFrame=false only when you explicitly want to skip the screenshot. ' +
       'Coordinates x/y/cx/cy/toX/toY accept [0.0..1.0] floats or [0..1000] integer grids relative to frameId (or the latest full hud_observe image). ' +
       'Supports click, click_text (WinRT OCR word-span centering), dclick (open desktop icons), rclick, move, mark (by UIA id), arc (circular wheel/crank rotation), drag, key, hold_key, key_down, key_up, release_all, focus_window, hotkey (ctrl+l/c/v/z/s...), type (Unicode text), scroll, wait.',
     inputSchema: {
@@ -90,7 +90,7 @@ const TOOLS = [
       properties: {
         returnFrame: {
           type: 'boolean',
-          description: 'When true, captures and returns a post-action JPEG frame inline with a fresh frameId to skip the next hud_observe round-trip.',
+          description: 'Defaults to true: captures and returns a post-action JPEG frame inline with a fresh frameId to skip the next hud_observe round-trip. Pass false to omit.',
         },
         frameId: {
           type: 'string',
@@ -280,7 +280,7 @@ async function handleToolCall(name, args) {
     const res = await postTars('/api/see/hud/tool-act', 'hud-mode', {
       ...(actions.length > 0 ? { actions } : {}),
       ...(compact ? { compact } : {}),
-      ...(args?.returnFrame === true ? { returnFrame: true } : {}),
+      returnFrame: args?.returnFrame !== false,
       ...(typeof args?.frameId === 'string' && args.frameId.trim() ? { frameId: args.frameId.trim() } : {}),
       ...(typeof args?.coordSpace === 'string' ? { coordSpace: args.coordSpace } : {}),
     }, 25_000);

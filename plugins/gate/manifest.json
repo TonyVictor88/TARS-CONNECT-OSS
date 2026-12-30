@@ -117,6 +117,26 @@
       "method": "POST",
       "path": "/api/gate/game-mode",
       "readOnly": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/safety-supervisor/watchdog/status",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/safety-supervisor/watchdog/run",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/safety-supervisor/watchdog/apply-plan",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/safety-supervisor/watchdog/config",
+      "readOnly": false
     }
   ],
   "actions": [
@@ -300,6 +320,39 @@
       "path": "/api/gate/game-mode",
       "method": "POST",
       "style": "warn",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "watchdog-run",
+      "family": "safety-supervisor",
+      "label": "唤醒看门狗复盘",
+      "path": "/api/safety-supervisor/watchdog/run",
+      "method": "POST",
+      "style": "primary",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "watchdog-apply-plan",
+      "family": "safety-supervisor",
+      "label": "提交看门狗方案",
+      "path": "/api/safety-supervisor/watchdog/apply-plan",
+      "method": "POST",
+      "style": "ghost",
+      "enableWhen": "always",
+      "multi": "single",
+      "body": {}
+    },
+    {
+      "id": "watchdog-config",
+      "family": "safety-supervisor",
+      "label": "配置看门狗周期",
+      "path": "/api/safety-supervisor/watchdog/config",
+      "method": "POST",
+      "style": "ghost",
       "enableWhen": "always",
       "multi": "single",
       "body": {}

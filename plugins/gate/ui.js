@@ -84,15 +84,18 @@ function renderSafetyList(ui, container, items, emptyText, formatter) {
 }
 
 async function fetchSafetySnapshot(ctx) {
-  const [st, ev, pr] = await Promise.all([
+  const [st, ev, pr, wd] = await Promise.all([
     ctx.api.get('/api/safety-supervisor/status'),
     ctx.api.get('/api/safety-supervisor/events'),
     ctx.api.get('/api/safety-supervisor/proposals'),
+    ctx.api.get('/api/safety-supervisor/watchdog/status').catch(() => null),
   ]);
   return {
     status: st || {},
     events: Array.isArray(ev?.items) ? ev.items : [],
     proposals: Array.isArray(pr?.items) ? pr.items : [],
+    lessons: Array.isArray(pr?.lessons) ? pr.lessons : [],
+    watchdog: wd || null,
   };
 }
 
@@ -115,6 +118,9 @@ function safetySignature(snap) {
   const prPart = (Array.isArray(snap && snap.proposals) ? snap.proposals : [])
     .map((p) => `${p.id || ''}:${p.status || ''}:${p.resolution || ''}`)
     .join(',');
+  const wd = (snap && snap.watchdog && snap.watchdog.watchdog) || st.watchdog || {};
+  const wdDsh = (snap && snap.watchdog && snap.watchdog.dsh) || {};
+  const wdLast = wd.lastReview || null;
   return [
     String(policy.enabled !== false),
     String(circuit.global || 'NORMAL'),
@@ -123,6 +129,11 @@ function safetySignature(snap) {
     String(counts.events ?? 0),
     String(counts.pendingProposals ?? 0),
     String(counts.activeLessons ?? 0),
+    String(wd.enabled !== false),
+    String(wd.intervalMs ?? 0),
+    String(wdLast ? `${wdLast.ts}:${wdLast.category}` : 'none'),
+    String(wdDsh.reachable ? (wdDsh.busy ? 'busy' : 'idle') : 'off'),
+    String(wdDsh.model || ''),
     evPart,
     prPart,
   ].join('|');
@@ -302,6 +313,19 @@ function paintSafetySnapshot(ctx, ui, bodies, snap, lastFeedback = '', pendingLi
   const quota = st.quota || {};
   const counts = st.counts || {};
   const circuit = st.circuit || {};
+  const wdWrap = snap.watchdog || {};
+  const wd = wdWrap.watchdog || st.watchdog || {};
+  const wdDsh = wdWrap.dsh || {};
+  const wdStateText = wdDsh.reachable
+    ? (wdDsh.busy ? '思考复盘中' : (wdDsh.exists ? '待命' : '首次唤醒时创建'))
+    : 'DSH 离线';
+  const wdModelText = wdDsh.model ? `${wdDsh.model} (${wdDsh.reasoningEffort || 'high'})` : `跟随主模型 (${wdDsh.reasoningEffort || 'high'})`;
+  const intervalMin = Math.round((Number(wd.intervalMs) || 30 * 60 * 1000) / 60000);
+  const wdFreqText = wd.enabled === false ? '已暂停' : `每 ${intervalMin} 分钟`;
+  const wdLast = wd.lastReview || null;
+  const wdLastText = wdLast
+    ? `[${wdLast.category}] ${String(wdLast.summary || '').slice(0, 48)}`
+    : '尚未复盘';
 
   renderSafetyKVRows(ui, bodies.overview, [
     ['监管总开关', policy.enabled !== false ? '已启用' : '已暂停'],
@@ -309,7 +333,61 @@ function paintSafetySnapshot(ctx, ui, bodies, snap, lastFeedback = '', pendingLi
     ['今日联网诊断配额', `${quota.used ?? 0} / ${quota.max ?? 6}`],
     ['累计审计事件 / 待审提案', `${counts.events ?? 0} / ${counts.pendingProposals ?? 0}`],
     ['活跃教训卡 (LessonCard)', `${counts.activeLessons ?? 0}`],
+    ['看门狗会话 (DSH)', `${wdStateText} · ${wdModelText}`],
+    ['看门狗巡检周期', wdFreqText],
+    ['上次看门狗复盘', wdLastText],
   ]);
+
+  const activeLessons = (Array.isArray(snap.lessons) ? snap.lessons : []).filter((l) => l && !l.archived);
+  if (activeLessons.length > 0) {
+    const lt = ui.el('div', 'block-sub', `近期教训卡（${activeLessons.length} 条）：`);
+    lt.style.marginTop = '8px';
+    bodies.overview.appendChild(lt);
+    for (const l of activeLessons.slice(-4).reverse()) {
+      const lRow = ui.el('div', 'block-sub', `· [${l.tag || 'lesson'}] ${l.summary || ''}（命中 ${l.hitCount ?? 1} 次）`);
+      bodies.overview.appendChild(lRow);
+    }
+  }
+
+  const wdBar = ui.el('div', 'tlx-chip-row');
+  wdBar.style.display = 'flex';
+  wdBar.style.flexWrap = 'wrap';
+  wdBar.style.alignItems = 'center';
+  wdBar.style.gap = '6px';
+  wdBar.style.marginTop = '8px';
+  const wdNote = ui.el('span', 'block-sub', '');
+  const applyWdConfig = async (patch, label) => {
+    wdNote.textContent = `正在更新看门狗：${label}…`;
+    const r = await postWithWriteGate(ctx, {
+      pluginId: PLUGIN_ID,
+      family: 'safety-supervisor',
+      action: 'watchdog-config',
+      url: '/api/safety-supervisor/watchdog/config',
+      body: patch,
+      lockKey: 'gate-watchdog-config',
+    });
+    if (r && r.ok) {
+      const nextSnap = await fetchSafetySnapshot(ctx);
+      const stObj = getGateStateFromBodies(bodies);
+      if (stObj) stObj.safetySig = safetySignature(nextSnap);
+      paintSafetySnapshot(ctx, ui, bodies, nextSnap, `已切换看门狗：${label}`, pendingLimit);
+    } else {
+      wdNote.textContent = `更新失败：${String((r && r.error) || 'request_failed')}`;
+    }
+  };
+  for (const [label, patch] of [
+    ['15分', { watchdogEnabled: true, watchdogIntervalMs: 15 * 60 * 1000 }],
+    ['30分', { watchdogEnabled: true, watchdogIntervalMs: 30 * 60 * 1000 }],
+    ['60分', { watchdogEnabled: true, watchdogIntervalMs: 60 * 60 * 1000 }],
+    ['停巡检', { watchdogEnabled: false }],
+  ]) {
+    const b = ui.el('button', 'tool-btn', label);
+    b.type = 'button';
+    b.addEventListener('click', () => { void applyWdConfig(patch, label); });
+    wdBar.appendChild(b);
+  }
+  wdBar.appendChild(wdNote);
+  bodies.overview.appendChild(wdBar);
 
   renderSafetyList(ui, bodies.events, snap.events, '暂无异常安全事件', (e) => [
     `[${e.severity || 'S1'}] ${e.sessionKey || ''} · ${(e.reasons || []).join(',')}`,
@@ -799,7 +877,7 @@ export default {
       actionHost.style.maxWidth = '100%';
       sbOverview.head.appendChild(actionHost);
       ctx.actions.render(actionHost, { family: 'safety-supervisor', selection: [] });
-      const hiddenLabels = new Set(['应用闸位', '审计上报', '提案裁决', '快照回滚', '检查新增资源', '暂缓拒绝资源', '更新主控口径', '更新跨通道承诺']);
+      const hiddenLabels = new Set(['应用闸位', '审计上报', '提案裁决', '快照回滚', '检查新增资源', '暂缓拒绝资源', '更新主控口径', '更新跨通道承诺', '提交看门狗方案', '配置看门狗周期']);
       Array.from(actionHost.children).forEach((btn) => {
         if (hiddenLabels.has(String(btn.textContent || '').trim())) {
           btn.style.display = 'none';

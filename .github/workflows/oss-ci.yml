@@ -58,7 +58,7 @@ jobs:
             'server/test-live-hud-agent.mjs', 'server/test-github-plugin-install.mjs',
             'server/test-hub-brain-config.mjs', 'server/test-hud-flash-pipeline.mjs',
             'tests/test-6466d81-retest-fixes.mjs', 'tests/test-hud-frame-registry.mjs',
-            'tests/test-b95f9cb-retest-fixes.mjs'
+            'tests/test-b95f9cb-retest-fixes.mjs', 'tests/test-latency-optimizations.mjs', 'tests/test-safety-watchdog-session.mjs'
           )
           foreach ($file in $tests) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing test $file" }

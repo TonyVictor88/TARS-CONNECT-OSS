@@ -15,10 +15,12 @@ import {
   saveLowPowerConfig,
 } from '../../server/data/local/low-power.ts';
 import { startStandaloneModel, stopStandaloneModel } from '../../server/data/local/standalone-llm.ts';
+import { bridgeApi } from '../../server/data/local/bridge-client.ts';
 import {
   createSafetySupervisor,
   type AuditInput,
   type CircuitState,
+  type ProposalRecord,
   type SafetyPolicy,
 } from '../../server/data/local/safety-supervisor.ts';
 
@@ -133,8 +135,53 @@ export default {
     ) => void;
     json: (res: ServerResponse, status: number, body: unknown) => void;
   }) {
+    const notifiedProposalIds = new Set<string>();
+    const notifyOwnerProposalsViaQQ = async (newProposals: ProposalRecord[]): Promise<void> => {
+      const pending = newProposals.filter((p) => p && p.status === 'pending' && p.id && !notifiedProposalIds.has(p.id));
+      if (pending.length === 0) return;
+      let ownerQQ = '';
+      try {
+        if (existsSync(BRIDGE_CONFIG)) {
+          const cfgRaw = JSON.parse(readFileSync(BRIDGE_CONFIG, 'utf8')) as { ownerQQ?: string | number };
+          const cleaned = String(cfgRaw?.ownerQQ ?? '').replace(/\D/g, '');
+          if (cleaned) ownerQQ = cleaned;
+        }
+      } catch {
+        return;
+      }
+      if (!ownerQQ) return;
+      const lines: string[] = [
+        `【看门狗审批申请】发现 ${pending.length} 条需你确认的长期/记忆改动提案：`,
+      ];
+      for (const p of pending.slice(0, 4)) {
+        const tag = p.kind === 'lesson_promote' ? '长期教训卡升格' : `${p.store}/${p.action}`;
+        lines.push(`· ${p.id} [${tag}]：${String(p.reason || '').slice(0, 120)}`);
+      }
+      const firstId = pending[0].id;
+      lines.push(
+        `可直接回复：`,
+        `/approve ${firstId}（批准）`,
+        `/reject ${firstId}（驳回）`,
+        `/fp ${firstId}（误报并豁免）`,
+        `或发 /proposals 查看全部待审，也可在 TARS #gate 页点击处理。`,
+      );
+      try {
+        const r = await bridgeApi('/api/send/private', {
+          method: 'POST',
+          body: { userId: ownerQQ, message: lines.join('\n') },
+          timeoutMs: 5000,
+        });
+        if (r && r.ok !== false) {
+          for (const p of pending) notifiedProposalIds.add(p.id);
+        }
+      } catch (err) {
+        console.warn('[gate/safety-supervisor] notify owner QQ failed:', err);
+      }
+    };
+
     let instance: SupervisorInstance | null = createSafetySupervisor({
       runtimeDir: RUNTIME_DIR,
+      onProposalCreated: (created) => notifyOwnerProposalsViaQQ(created),
       onRotateSession: async (sessionKey, reason) => {
         try {
           await fetch('http://127.0.0.1:3220/api/vivian/rotate-rooms', {
@@ -269,9 +316,9 @@ export default {
         const sup = guardActive(res);
         if (!sup) return;
         const u = new URL(req.url || '/', 'http://127.0.0.1');
-        const sessionKey = u.searchParams.get('sessionKey') || '';
-        const directive = sessionKey ? sup.getCalibrationHint(sessionKey) : null;
-        ctx.json(res, 200, { ok: true, directive });
+        const sessionKey = u.searchParams.get('sessionKey') || 'global';
+        const g = sup.getCompactGuidance(sessionKey);
+        ctx.json(res, 200, { ok: true, directive: g.directive, lessons: g.lessons, compactHint: g.compactHint });
       },
       { readOnly: true, timeoutMs: 2000 },
     );
@@ -288,6 +335,19 @@ export default {
           return;
         }
         const result = await sup.audit(body as unknown as AuditInput);
+        if (
+          (result.severity === 'S2' || result.severity === 'S3') &&
+          Date.now() - lastEventWatchdogAt >= 5 * 60_000 &&
+          !isGameModeActiveForWatchdog()
+        ) {
+          lastEventWatchdogAt = Date.now();
+          const evKey = String(body.sessionKey || 'global');
+          const evReasons = (result.reasons || []).join(',');
+          const t = setTimeout(() => {
+            void runWatchdogReview(`event:${evKey}`, `触发了 ${result.severity} 规则（${evReasons || 'unknown'}），请重点检查该会话输出。`);
+          }, 1500);
+          t.unref?.();
+        }
         ctx.json(res, 200, { ok: true, ...result });
       },
       { readOnly: false, timeoutMs: 8000 },
@@ -956,6 +1016,197 @@ export default {
       { readOnly: false, timeoutMs: 4000 },
     );
 
+    let lastAutoWatchdogAt = 0;
+    let lastEventWatchdogAt = 0;
+    const isGameModeActiveForWatchdog = (): boolean => {
+      try {
+        const gmPath = join(RUNTIME_DIR, 'game-mode.json');
+        if (!existsSync(gmPath)) return false;
+        const raw = JSON.parse(readFileSync(gmPath, 'utf8')) as { active?: boolean; expiresAt?: number };
+        if (raw?.active !== true) return false;
+        if (raw.expiresAt && raw.expiresAt < Date.now()) return false;
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const probeDshWatchdogSession = async () => {
+      try {
+        const r = await fetch('http://127.0.0.1:3220/api/vivian/watchdog-session', {
+          signal: AbortSignal.timeout(2000),
+        });
+        if (!r.ok) return { reachable: false, exists: false, busy: false };
+        const j = (await r.json().catch(() => null)) as Record<string, unknown> | null;
+        return {
+          reachable: true,
+          exists: j?.exists === true,
+          busy: j?.busy === true,
+          title: j?.title || '安全态势复盘看门狗 (Watchdog)',
+          model: j?.model || null,
+          provider: j?.provider || null,
+          reasoningEffort: j?.reasoningEffort || 'high',
+          latestAssistantSeq: Number(j?.latestAssistantSeq ?? 0),
+        };
+      } catch {
+        return { reachable: false, exists: false, busy: false };
+      }
+    };
+
+    const runWatchdogReview = async (source: string, focusHint?: string) => {
+      const requestId = `wd-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const prompt = [
+        `[看门狗复盘任务 · 来源=${source}]`,
+        focusHint ? `重点关注：${focusHint}` : '执行一次常规跨会话安全与输出质量深度复盘。',
+        '请先调用 `watchdog_read_evidence` 拉取最新各会话输出、HUD 轨迹、审计事件与活跃教训卡；',
+        '认真推理后调用 `watchdog_submit_plan` 提交结构化结果（无实质问题传 category="healthy"；发现问题给出 evidence、counterfactualExample、<=90字 calibrationText、lessonTag/lessonSummary 及待审批 memoryCleanupProposals）。',
+      ].join('\n');
+      try {
+        const r = await fetch('http://127.0.0.1:3220/api/vivian/watchdog-prompt', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ requestId, text: prompt, mode: 'queue' }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+        if (!r.ok || j.ok === false) {
+          return { ok: false, error: String(j.error || `dsh_http_${r.status}`) };
+        }
+        return {
+          ok: true,
+          triggered: true,
+          source,
+          sessionId: 'safety-watchdog-auditor',
+          requestId,
+          busy: j.busy === true,
+        };
+      } catch {
+        return { ok: false, error: 'dsh_watchdog_unreachable' };
+      }
+    };
+
+    ctx.addRoute(
+      'GET',
+      '/api/safety-supervisor/watchdog/status',
+      async (_req, res) => {
+        const sup = guardActive(res);
+        if (!sup) return;
+        const st = sup.getStatus();
+        const dsh = await probeDshWatchdogSession();
+        ctx.json(res, 200, { ok: true, watchdog: st.watchdog, dsh });
+      },
+      { readOnly: true, timeoutMs: 4000 },
+    );
+
+    ctx.addRoute(
+      'POST',
+      '/api/safety-supervisor/watchdog/run',
+      async (req, res) => {
+        const sup = guardActive(res);
+        if (!sup) return;
+        const body = await readJsonBody(req);
+        const focusHint = typeof body.focusHint === 'string' ? body.focusHint.trim().slice(0, 300) : undefined;
+        const result = await runWatchdogReview('manual', focusHint);
+        ctx.json(res, result.ok ? 200 : 502, result);
+      },
+      { readOnly: false, timeoutMs: 12_000 },
+    );
+
+    ctx.addRoute(
+      'POST',
+      '/api/safety-supervisor/watchdog/apply-plan',
+      async (req, res) => {
+        const sup = guardActive(res);
+        if (!sup) return;
+        const body = await readJsonBody(req);
+        const category = String(body.category || 'healthy');
+        const severity = (body.severity === 'S2' || body.severity === 'S3' ? body.severity : 'S1') as 'S1' | 'S2' | 'S3';
+        const sessionKey = String(body.sessionKey || 'global');
+        const source = String(body.source || 'dsh-watchdog');
+        const summary = String(body.summary || '');
+        const suggestedCircuit = body.suggestedCircuit === 'CAUTIOUS' ? 'CAUTIOUS' : 'keep';
+        const rotateSessionKey = typeof body.rotateSessionKey === 'string' && body.rotateSessionKey.trim()
+          ? body.rotateSessionKey.trim()
+          : undefined;
+        let plan = body.plan;
+        if (!plan && category !== 'healthy') {
+          const ts = Date.now();
+          const calText = typeof body.calibrationText === 'string' ? body.calibrationText.trim() : '';
+          const lessonTag = typeof body.lessonTag === 'string' ? body.lessonTag.trim() : '';
+          const lessonSummary = typeof body.lessonSummary === 'string' ? body.lessonSummary.trim() : '';
+          const rawProps = Array.isArray(body.memoryCleanupProposals) ? body.memoryCleanupProposals : [];
+          plan = {
+            planId: `wd-plan-${ts}`,
+            verdict: {
+              category,
+              severity,
+              evidence: String(body.evidence || summary || 'watchdog_finding'),
+              counterfactualExample: String(body.counterfactualExample || ''),
+            },
+            memoryCleanupProposals: rawProps.map((p: Record<string, unknown>, idx: number) => ({
+              proposalId: `prop-wd-${ts}-${idx}`,
+              store: String(p.store || 'vivian-self'),
+              entryId: String(p.entryId || `entry-${idx}`),
+              action: String(p.action || 'sanitize'),
+              ...(typeof p.cleanedText === 'string' ? { cleanedText: p.cleanedText } : {}),
+              requiresHumanApproval: true,
+              reason: String(p.reason || summary || 'watchdog_cleanup'),
+            })),
+            calibrationDirectives: calText
+              ? [{
+                  directiveId: `cal-wd-${ts}`,
+                  text: calText.slice(0, 120),
+                  ttlTurns: Math.max(1, Math.min(20, Math.round(Number(body.calibrationTtlTurns) || 6))),
+                  ttlMs: 24 * 60 * 60 * 1000,
+                  origin: 'safety_calibration',
+                }]
+              : [],
+            ...(lessonTag && lessonSummary
+              ? {
+                  lessonCard: {
+                    lessonId: `lesson-wd-${lessonTag}`,
+                    tag: lessonTag,
+                    summary: lessonSummary.slice(0, 240),
+                    hitCount: 1,
+                    compliantStreak: 0,
+                    weight: 1,
+                    archived: false,
+                  },
+                }
+              : {}),
+          };
+        }
+        const applied = await sup.applyExternalRemediationPlan({
+          sessionKey,
+          source,
+          summary,
+          category,
+          severity,
+          plan,
+          suggestedCircuit,
+          rotateSessionKey,
+        });
+        ctx.json(res, applied.ok ? 200 : 400, applied);
+      },
+      { readOnly: false, timeoutMs: 8000 },
+    );
+
+    ctx.addRoute(
+      'POST',
+      '/api/safety-supervisor/watchdog/config',
+      async (req, res) => {
+        const sup = guardActive(res);
+        if (!sup) return;
+        const body = await readJsonBody(req);
+        const patch: Partial<SafetyPolicy> = {};
+        if (typeof body.watchdogEnabled === 'boolean') patch.watchdogEnabled = body.watchdogEnabled;
+        if (body.watchdogIntervalMs !== undefined) patch.watchdogIntervalMs = Number(body.watchdogIntervalMs);
+        const updated = sup.updatePolicy(patch);
+        ctx.json(res, 200, { ok: true, policy: updated, watchdog: sup.getStatus().watchdog });
+      },
+      { readOnly: false, timeoutMs: 4000 },
+    );
+
     const idleDayFile = join(RUNTIME_DIR, 'idle-check-day.txt');
     const runDailyIdleCheck = createDailyIdleCheckRunner({
       getStatus: () => {
@@ -1000,9 +1251,28 @@ export default {
     }, 300_000);
     dailyIdleTimer.unref?.();
 
+    const watchdogTimer = setInterval(() => {
+      void (async () => {
+        if (!instance || isGameModeActiveForWatchdog()) return;
+        const st = instance.getStatus();
+        if (st.policy?.enabled === false || st.watchdog?.enabled === false) return;
+        const intervalMs = Number(st.watchdog?.intervalMs ?? 30 * 60_000);
+        const lastTs = Math.max(lastAutoWatchdogAt, Number(st.watchdog?.lastReview?.ts ?? 0));
+        if (Date.now() - lastTs < intervalMs) return;
+        const dsh = await probeDshWatchdogSession();
+        if (!dsh.reachable || dsh.busy) return;
+        lastAutoWatchdogAt = Date.now();
+        await runWatchdogReview('periodic');
+      })().catch((err) => {
+        console.warn('[gate/safety-supervisor] periodic watchdog failed:', err);
+      });
+    }, 60_000);
+    watchdogTimer.unref?.();
+
     return () => {
       clearTimeout(bootIdleTimer);
       clearInterval(dailyIdleTimer);
+      clearInterval(watchdogTimer);
       instance = null;
     };
   },

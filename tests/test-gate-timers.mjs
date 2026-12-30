@@ -32,8 +32,8 @@ test('actual gate registration releases both idle timers after 100 reloads', asy
     const result = await rt.mountPlugin('gate', () => true);
     assert.ok(result.ok, JSON.stringify(result));
     for (let i = 0; i < 100; i++) assert.ok((await rt.reloadPlugin('gate', () => true)).ok);
-    assert.equal(peak, 2);
-    assert.deepEqual([...timers].map(t => t.ms), [30000, 300000]);
+    assert.equal(peak, 3);
+    assert.deepEqual([...timers].map(t => t.ms), [30000, 300000, 60000]);
     rt.unmountPlugin('gate');
     await rt.disableAllPlugins();
     assert.equal(timers.size, 0);

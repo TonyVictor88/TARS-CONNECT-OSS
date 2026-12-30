@@ -87,6 +87,13 @@ export function evaluateEarlyTurnDecision(input: {
   if (ACTION_START_RE.test(text) && text.length >= 5 && silence >= 280 && input.hasVisualTarget) {
     return { decision: 'act_now', reason: 'early_action_prefix_with_target' };
   }
+  if (
+    text.length >= 4 &&
+    silence >= 460 &&
+    !/(?:[的了和与跟或把被让给在向往从到这那，、,;；]|那个|这个|一下|帮我)$/.test(text)
+  ) {
+    return { decision: 'act_now', reason: 'clause_boundary_silence' };
+  }
   return { decision: 'wait_more', reason: 'partial_utterance_incomplete' };
 }
 

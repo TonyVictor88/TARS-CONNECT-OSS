@@ -62,7 +62,7 @@ test('28-06: runtime supports allowConcurrent & utterance route enables it so st
 
 test('28-07: observeDesktop unwraps {status,value} & frame pipeline invalidates stale scope/action frames', () => {
   const ops = read('server/data/local/desktop-act-ops.ts');
-  assert.match(ops, /mode: 'observe'[\s\S]{0,220}if \(fast\.status === 'ok' && fast\.value && typeof fast\.value\.ok === 'boolean'\) return fast\.value;/);
+  assert.match(ops, /mode: 'observe'[\s\S]{0,220}if \(fast\.status === 'ok' && fast\.value && typeof fast\.value\.ok === 'boolean'\) \{[\s\S]{0,1200}return res;\s*\}/);
   assert.match(ops, /export function clearPrefetchedObserve\(\): void/);
   assert.match(ops, /let actionSeq = 0;/);
   assert.match(ops, /let pipelineGen = 0;/);
