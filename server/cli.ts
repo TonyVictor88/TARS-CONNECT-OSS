@@ -73,6 +73,10 @@ const COMMAND_USAGE = [
   'tarsctl ui <subcmd> [--json]    # 依赖 cli-ui.ts（W234-E），仅分支内动态 import',
   'tarsctl patch <subcmd> [--json] # 依赖 cli-patch.ts（W234-E），仅分支内动态 import',
   'tarsctl kb <check|repair|audit|search <query>|unresolved> [--slot <id>] [--json]',
+  'tarsctl save <slots|search <query>|remember <content>|snapshot [label]|snapshots> [--slot <id>] [--fact-key <k>] [--include-superseded] [--locked] [--limit <n>] [--json]',
+  'tarsctl mood [--json]',
+  'tarsctl events [--limit <n>] [--query <q>] [--passive] [--json]',
+  'tarsctl handoff [--json]',
   '--base-url <url> 覆盖 console 默认地址 127.0.0.1:3210（也可用环境变量 TARS_BASE_URL）',
 ];
 
@@ -760,6 +764,148 @@ export async function dispatchTarsCli(
     return { ok: false, rc: 2, command: `kb:${sub}`, error: `unknown_kb_subcommand:${sub}` };
   }
 
+  if (cmd === 'save') {
+    const sub = String(rest[0] || 'slots').trim().toLowerCase();
+    const rootDir = ctx.rootDir ?? resolveDefaultRoot();
+    const savesDir = path.join(rootDir, 'user-data', 'saves');
+    const activeFile = path.join(rootDir, 'runtime', 'active-save.json');
+    const readActive = (): string => {
+      try {
+        if (fs.existsSync(activeFile)) {
+          const parsed = JSON.parse(fs.readFileSync(activeFile, 'utf8')) as { slotId?: string };
+          if (parsed && typeof parsed.slotId === 'string' && parsed.slotId.trim()) return parsed.slotId.trim();
+        }
+      } catch (err) {
+        void err;
+      }
+      return 'default';
+    };
+    const slotIdx = rest.indexOf('--slot');
+    const slotId = slotIdx >= 0 && slotIdx + 1 < rest.length ? String(rest[slotIdx + 1]).trim() : readActive();
+    const fkIdx = rest.indexOf('--fact-key');
+    const factKey = fkIdx >= 0 && fkIdx + 1 < rest.length ? String(rest[fkIdx + 1]).trim() : undefined;
+    const limIdx = rest.indexOf('--limit');
+    const limitVal = limIdx >= 0 && limIdx + 1 < rest.length ? Math.max(1, Number(rest[limIdx + 1]) || 8) : 8;
+    const includeSuperseded = rest.includes('--include-superseded');
+    const locked = rest.includes('--locked');
+    const collectTextArgs = (): string => {
+      const parts: string[] = [];
+      for (let i = 1; i < rest.length; i += 1) {
+        if (rest[i] === '--slot' || rest[i] === '--fact-key' || rest[i] === '--limit' || rest[i] === '--label') {
+          i += 1;
+          continue;
+        }
+        if (rest[i].startsWith('--')) continue;
+        parts.push(rest[i]);
+      }
+      return parts.join(' ').trim();
+    };
+    const { TarsSaveBus } = await import('./memory/tars-save.ts');
+    const { TarsMemoryEngine } = await import('./memory/tars-memory-engine.ts');
+    fs.mkdirSync(savesDir, { recursive: true });
+    const bus = new TarsSaveBus(savesDir);
+    const engine = new TarsMemoryEngine(bus);
+    const existing = bus.listSlots();
+    if (existing.length === 0) {
+      bus.createSlot({ slotId: 'default', agentName: 'TARS' });
+    }
+    const ensureSlotExists = (target: string): void => {
+      if (!bus.listSlots().some((s) => s.slotId === target)) {
+        bus.createSlot({ slotId: target, agentName: target });
+      }
+    };
+    const ownerCaller = { channel: 'console', roomType: 'owner_console', isOwner: true };
+
+    if (sub === 'slots') {
+      return { ok: true, rc: 0, command: 'save:slots', activeSlotId: readActive(), slots: bus.listSlots() };
+    }
+    if (sub === 'search') {
+      ensureSlotExists(slotId);
+      const query = collectTextArgs();
+      const result = await engine.search(slotId, {
+        query,
+        topK: limitVal,
+        includeSuperseded,
+        caller: ownerCaller,
+      });
+      return { ok: true, rc: 0, command: 'save:search', slotId, ...result };
+    }
+    if (sub === 'remember') {
+      ensureSlotExists(slotId);
+      const content = collectTextArgs();
+      if (!content) return { ok: false, rc: 2, command: 'save:remember', error: 'empty_content' };
+      const entry = await engine.remember(slotId, {
+        scope: 'public',
+        content,
+        factKey,
+        locked,
+        source: 'tarsctl',
+        caller: ownerCaller,
+      });
+      return { ok: true, rc: 0, command: 'save:remember', slotId, entry };
+    }
+    if (sub === 'snapshots') {
+      ensureSlotExists(slotId);
+      return { ok: true, rc: 0, command: 'save:snapshots', slotId, snapshots: bus.listSnapshots(slotId) };
+    }
+    if (sub === 'snapshot') {
+      ensureSlotExists(slotId);
+      const lblIdx = rest.indexOf('--label');
+      const label = (lblIdx >= 0 && lblIdx + 1 < rest.length ? String(rest[lblIdx + 1]).trim() : '') || collectTextArgs() || 'cli-snapshot';
+      const snapshot = bus.createSnapshot(slotId, label);
+      return { ok: true, rc: 0, command: 'save:snapshot', slotId, snapshot };
+    }
+    return { ok: false, rc: 2, command: `save:${sub}`, error: `unknown_save_subcommand:${sub}` };
+  }
+
+  if (cmd === 'mood') {
+    const f = ctx.fetchImpl ?? fetch;
+    try {
+      const res = await f(`${baseUrl}/api/mood`, { signal: AbortSignal.timeout(5000) });
+      const data = await res.json();
+      return { ok: res.ok, rc: res.ok ? 0 : 1, command: 'mood', data };
+    } catch (err) {
+      return { ok: false, rc: 1, command: 'mood', error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  if (cmd === 'events') {
+    const f = ctx.fetchImpl ?? fetch;
+    const passive = rest.includes('--passive');
+    const limIdx = rest.indexOf('--limit');
+    const limitVal = limIdx >= 0 && limIdx + 1 < rest.length ? Math.max(1, Number(rest[limIdx + 1]) || 30) : 30;
+    const qIdx = rest.indexOf('--query');
+    const q = qIdx >= 0 && qIdx + 1 < rest.length ? String(rest[qIdx + 1]).trim().toLowerCase() : '';
+    const ep = passive ? '/api/see/timeline' : '/api/timeline';
+    try {
+      const res = await f(`${baseUrl}${ep}`, { signal: AbortSignal.timeout(5000) });
+      const data = (await res.json()) as { items?: unknown[] };
+      let items = Array.isArray(data?.items) ? data.items : [];
+      if (q) {
+        items = items.filter((it) => JSON.stringify(it).toLowerCase().includes(q));
+      }
+      items = items.slice(0, limitVal);
+      return { ok: res.ok, rc: res.ok ? 0 : 1, command: 'events', source: ep, total: items.length, items };
+    } catch (err) {
+      return { ok: false, rc: 1, command: 'events', source: ep, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  if (cmd === 'handoff') {
+    const f = ctx.fetchImpl ?? fetch;
+    const safeGet = async (ep: string): Promise<{ ok: boolean; data: unknown }> => {
+      try {
+        const res = await f(`${baseUrl}${ep}`, { signal: AbortSignal.timeout(5000) });
+        return { ok: res.ok, data: await res.json() };
+      } catch (err) {
+        return { ok: false, data: { ok: false, error: err instanceof Error ? err.message : String(err) } };
+      }
+    };
+    const [handoff, guardian] = await Promise.all([safeGet('/api/handoff'), safeGet('/api/watchdog/health')]);
+    const ok = handoff.ok || guardian.ok;
+    return { ok, rc: ok ? 0 : 1, command: 'handoff', handoff: handoff.data, guardian: guardian.data };
+  }
+
   if (cmd === 'status' || cmd === 'doctor' || cmd === 'sync' || cmd === 'probe') {
     if (typeof ctx.wave1Handler === 'function') {
       return ctx.wave1Handler(cmd, rest);
@@ -811,6 +957,14 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
     }
     if (arg === '--slot' && i + 1 < argv.length) {
       positional.push('--slot', argv[++i]);
+      continue;
+    }
+    if ((arg === '--fact-key' || arg === '--limit' || arg === '--query' || arg === '--label') && i + 1 < argv.length) {
+      positional.push(arg, argv[++i]);
+      continue;
+    }
+    if (arg === '--include-superseded' || arg === '--locked' || arg === '--passive') {
+      positional.push(arg);
       continue;
     }
     if (arg === '--base-url' && i + 1 < argv.length) {
@@ -867,7 +1021,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
       nowFn,
       root,
       0,
-      '用法：tarsctl <status|doctor|sync presets|verify|probe|restart|ui|patch|kb> [--json]',
+      '用法：tarsctl <status|doctor|sync presets|verify|probe|restart|ui|patch|kb|save|mood|events|handoff> [--json]',
       { commands: COMMAND_USAGE },
       [],
       ['tarsctl status --json', 'tarsctl doctor --json'],
@@ -875,7 +1029,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
   }
 
   // W234-F：Wave 2 命令统一走 dispatchTarsCli，再包成 Wave 1 信封（不改既有命令行为）。
-  if (cmd === 'restart' || cmd === 'ui' || cmd === 'patch' || cmd === 'kb' || (cmd === 'verify' && full)) {
+  if (cmd === 'restart' || cmd === 'ui' || cmd === 'patch' || cmd === 'kb' || cmd === 'save' || cmd === 'mood' || cmd === 'events' || cmd === 'handoff' || (cmd === 'verify' && full)) {
     const consoleBase = `http://${mergedDeps.host ?? '127.0.0.1'}:${mergedDeps.ports?.console ?? 3210}`;
     const raw = await dispatchTarsCli([cmd, ...positional.slice(1)], {
       baseUrl: consoleBase,

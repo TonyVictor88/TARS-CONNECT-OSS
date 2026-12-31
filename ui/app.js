@@ -248,6 +248,7 @@ const state = {
   bootHidden: false,
   pageRoot: null,
   pageEmpty: false,
+  hubSection: null,
   emptyRepairAt: 0,
   statusbar: null,
   ops: null,
@@ -335,8 +336,71 @@ function writeNavGroupsDef(groups) {
 const HELP_MODULE_ID = 'contract';
 const HELP_HASH_PREFIX = 'help';
 const HELP_SECTIONS = ['quick', 'gate', 'schema', 'install', 'settings'];
-/* 不在侧栏渲染、但保留全量层路由直达的模块 id（导航移除项；偏好串里残留同样静默忽略）。 */
-const NAV_SUPPRESSED = new Set(['settings', 'contract']);
+/* 不在侧栏渲染、但保留全量层路由直达的模块 id（导航移除项与 Hub 子页；偏好串里残留同样静默忽略）。 */
+const NAV_SUPPRESSED = new Set([
+  'settings', 'contract',
+  'console', 'guardian', 'monitor',
+  'anywhere', 'wd-tagger',
+  'entity', 'knowledge',
+  'snowluma', 'bridge', 'handoff',
+  'low-power', 'mood', 'timeline',
+  'marketplace', 'satellite',
+]);
+
+/* Hub 家族映射：将 28 插件收拢为 9 个主入口，子页通过页内 .hub-subtabs 动态挂载原插件 ui.js（零删改、零断链）。 */
+const HUB_FAMILIES = {
+  archive: [
+    { id: 'archive', label: '槽位与快照' },
+    { id: 'entity', label: '人物卡与基线' },
+    { id: 'knowledge', label: '知识库与梗本' },
+    { id: 'archive/memory', moduleId: 'archive', virtualSection: 'memory', label: '记忆与覆盖' },
+  ],
+  overview: [
+    { id: 'overview', label: '总览大盘' },
+    { id: 'console', label: '控制台日志' },
+    { id: 'guardian', label: '看守守护' },
+    { id: 'monitor', label: '运行监看' },
+  ],
+  see: [
+    { id: 'see', label: '浮窗与陪看' },
+    { id: 'anywhere', label: '远程手机' },
+    { id: 'wd-tagger', label: 'WD 图签器' },
+  ],
+  vivian: [
+    { id: 'vivian', label: 'DSH 运行面' },
+    { id: 'snowluma', label: 'SnowLuma' },
+    { id: 'bridge', label: '桥切换' },
+    { id: 'handoff', label: '双端切换' },
+  ],
+  gate: [
+    { id: 'gate', label: '动作闸与熔断' },
+    { id: 'low-power', label: '态势感知' },
+    { id: 'mood', label: '情绪统计' },
+    { id: 'timeline', label: '事件时间线' },
+  ],
+  plugins: [
+    { id: 'plugins', label: '已装插件' },
+    { id: 'marketplace', label: '插件市场' },
+  ],
+};
+
+const HUB_PARENT_OF = {};
+Object.keys(HUB_FAMILIES).forEach((parentId) => {
+  HUB_FAMILIES[parentId].forEach((tab) => {
+    if (!tab.virtualSection && tab.id !== parentId) {
+      HUB_PARENT_OF[tab.id] = parentId;
+    }
+  });
+});
+
+function hubParentId(id) {
+  return (id && HUB_PARENT_OF[id]) || id || '';
+}
+
+function hubFamilyFor(id) {
+  const parent = hubParentId(id);
+  return (parent && HUB_FAMILIES[parent]) ? { parentId: parent, tabs: HUB_FAMILIES[parent] } : null;
+}
 
 /* ---- 侧栏分类唯一真源：grouped nav 的排序、标题与折叠粒度都从这里取 ----
    5 分类固定顺序输出；内置模块显式映射（注册表外的新插件回落 system）；
@@ -772,6 +836,7 @@ async function refreshOnce() {
   updateAlert(!anyOk);
   setText($('last-update'), '更新于 ' + hms());
   void refreshInboxBadge();
+  void refreshSavePlaque();
   fillBrand();
   reconcileAfterPlugins();
   updateStatusbar();
@@ -862,6 +927,165 @@ function buildBrand() {
   const version = $('brand-version');
   const rule = el('span', 'brand-rule');
   if (version) brand.insertBefore(rule, version); else brand.appendChild(rule);
+}
+
+/* ---- 全局常驻存档身份牌（#save-plaque）：位于 .brand 下、#side-nav 上 ---- */
+const savePlaqueState = {
+  loaded: false,
+  ok: false,
+  activeSlotId: 'default',
+  agentName: '',
+  memoryEngine: 'bm25',
+  snapshotCount: 0,
+  slotCount: 0,
+  busy: false,
+  flashText: '',
+};
+
+function renderSavePlaque() {
+  const plaque = $('save-plaque');
+  if (!plaque) return;
+  const dot = plaque.querySelector('.save-plaque-dot');
+  const slotEl = plaque.querySelector('.save-plaque-slot');
+  const metaEl = plaque.querySelector('.save-plaque-meta');
+  const railBtn = plaque.querySelector('.save-plaque-rail-btn');
+  const quickBtn = plaque.querySelector('[data-role="quick-save"]');
+
+  const label = savePlaqueState.agentName
+    ? savePlaqueState.agentName + ' · ' + savePlaqueState.activeSlotId
+    : savePlaqueState.activeSlotId;
+  if (dot) {
+    dot.classList.remove('is-ok', 'is-warn', 'is-err');
+    if (!savePlaqueState.loaded) dot.classList.add('is-warn');
+    else if (savePlaqueState.ok) dot.classList.add('is-ok');
+    else dot.classList.add('is-err');
+  }
+  if (slotEl) {
+    setText(slotEl, savePlaqueState.ok ? label : (savePlaqueState.loaded ? '存档接口待连' : '读取存档中…'));
+    slotEl.title = label;
+  }
+  if (metaEl) {
+    if (savePlaqueState.flashText) {
+      setText(metaEl, savePlaqueState.flashText);
+    } else if (savePlaqueState.ok) {
+      setText(metaEl, '快照 ' + savePlaqueState.snapshotCount + ' · 槽位 ' + savePlaqueState.slotCount + ' · ' + savePlaqueState.memoryEngine);
+    } else {
+      setText(metaEl, '换脑不失忆 · .tars-save');
+    }
+  }
+  if (railBtn) {
+    railBtn.title = '当前存档：' + label + '（点击打开存档中心）';
+    railBtn.setAttribute('aria-label', '存档中心 ' + label);
+  }
+  if (quickBtn) {
+    quickBtn.disabled = savePlaqueState.busy;
+    setText(quickBtn, savePlaqueState.busy ? '保存中…' : '快存 S');
+  }
+}
+
+async function refreshSavePlaque() {
+  try {
+    const slotsRes = await apiGet('/api/saves/slots', { passthroughErrors: true });
+    if (!slotsRes || slotsRes.ok === false) {
+      savePlaqueState.loaded = true;
+      savePlaqueState.ok = false;
+      renderSavePlaque();
+      return;
+    }
+    const activeSlotId = String(slotsRes.activeSlotId || 'default');
+    const slots = Array.isArray(slotsRes.slots) ? slotsRes.slots : [];
+    const cur = slots.find((s) => s && s.slotId === activeSlotId) || slots[0] || null;
+    savePlaqueState.activeSlotId = activeSlotId;
+    savePlaqueState.agentName = cur && cur.agentName ? String(cur.agentName) : '';
+    savePlaqueState.memoryEngine = cur && cur.memoryEngine ? String(cur.memoryEngine) : 'bm25';
+    savePlaqueState.slotCount = slots.length;
+    savePlaqueState.ok = true;
+    savePlaqueState.loaded = true;
+    const snapRes = await apiGet('/api/saves/snapshots?slotId=' + encodeURIComponent(activeSlotId), { passthroughErrors: true });
+    if (snapRes && snapRes.ok !== false && Array.isArray(snapRes.snapshots)) {
+      savePlaqueState.snapshotCount = snapRes.snapshots.length;
+    }
+  } catch (err) {
+    void err;
+    savePlaqueState.loaded = true;
+    savePlaqueState.ok = false;
+  }
+  renderSavePlaque();
+}
+
+async function triggerQuickSaveSnapshot() {
+  if (savePlaqueState.busy) return;
+  savePlaqueState.busy = true;
+  savePlaqueState.flashText = '正在创建快照…';
+  renderSavePlaque();
+  try {
+    const res = await apiPost('/api/saves/snapshots', {
+      slotId: savePlaqueState.activeSlotId || 'default',
+      label: 'quick-plaque',
+    }, { passthroughErrors: true });
+    if (res && res.ok !== false) {
+      savePlaqueState.flashText = '快存成功 · ' + hms();
+      await refreshSavePlaque();
+      setTimeout(() => {
+        savePlaqueState.flashText = '';
+        renderSavePlaque();
+      }, 2800);
+    } else {
+      savePlaqueState.flashText = '快存失败: ' + String((res && res.error) || 'error');
+    }
+  } catch (err) {
+    savePlaqueState.flashText = '快存异常: ' + String(err && err.message ? err.message : err);
+  } finally {
+    savePlaqueState.busy = false;
+    renderSavePlaque();
+  }
+}
+
+function ensureSavePlaque() {
+  const existing = $('save-plaque');
+  if (existing) { renderSavePlaque(); return existing; }
+  const side = document.querySelector('.side');
+  const nav = $('side-nav');
+  if (!side) return null;
+
+  const plaque = el('section', 'save-plaque');
+  plaque.id = 'save-plaque';
+  plaque.setAttribute('aria-label', '当前激活存档槽位');
+
+  const head = el('div', 'save-plaque-head');
+  head.appendChild(el('span', 'save-plaque-dot'));
+  head.appendChild(el('span', 'save-plaque-kicker', 'ACTIVE SAVE · .TARS-SAVE'));
+  plaque.appendChild(head);
+
+  const slotLine = el('div', 'save-plaque-slot', '读取存档中…');
+  plaque.appendChild(slotLine);
+
+  const metaLine = el('div', 'save-plaque-meta', '换脑不失忆 · .tars-save');
+  plaque.appendChild(metaLine);
+
+  const actions = el('div', 'save-plaque-actions');
+  const openBtn = el('button', 'save-plaque-btn is-primary', '存档中心');
+  openBtn.type = 'button';
+  openBtn.dataset.role = 'open-archive';
+  openBtn.addEventListener('click', () => goModule('archive'));
+  const quickBtn = el('button', 'save-plaque-btn', '快存 S');
+  quickBtn.type = 'button';
+  quickBtn.dataset.role = 'quick-save';
+  quickBtn.addEventListener('click', () => { void triggerQuickSaveSnapshot(); });
+  actions.appendChild(openBtn);
+  actions.appendChild(quickBtn);
+  plaque.appendChild(actions);
+
+  const railBtn = el('button', 'save-plaque-rail-btn');
+  railBtn.type = 'button';
+  railBtn.appendChild(sideiconSvg('archive'));
+  railBtn.addEventListener('click', () => goModule('archive'));
+  plaque.appendChild(railBtn);
+
+  if (nav && nav.parentNode === side) side.insertBefore(plaque, nav);
+  else side.appendChild(plaque);
+  renderSavePlaque();
+  return plaque;
 }
 
 /* 顶部 1px 加载进度线：全站唯一循环动画；数据到达后 150ms 淡出 */
@@ -2545,6 +2769,9 @@ function resolveHash(raw) {
     /* W58：直达设置悬浮窗；不再重定向到帮助页，避免打断当前页面。 */
     return { moduleId: null, section: 'settings', raw: 'settings', redirected: false, modal: true };
   }
+  if (h === 'archive/memory') {
+    return { moduleId: 'archive', section: 'memory', raw: 'archive/memory', redirected: false };
+  }
   if (h === HELP_HASH_PREFIX || h.startsWith(HELP_HASH_PREFIX + '/')) {
     const rest = h.slice((HELP_HASH_PREFIX + '/').length);
     const section = rest ? rest.split('/')[0] : null;
@@ -2600,7 +2827,8 @@ function buildNavButton(m) {
 }
 
 function syncNavActive(btn, m) {
-  const active = !!(state.current && state.current.id === m.id);
+  const curId = state.current ? state.current.id : '';
+  const active = !!(curId && (curId === m.id || hubParentId(curId) === m.id));
   btn.classList.toggle('is-active', active);
   if (active) btn.setAttribute('aria-current', 'page');
   else btn.removeAttribute('aria-current');
@@ -2642,7 +2870,8 @@ function toggleTouchDrawer() {
 }
 
 function touchEntryActive(m) {
-  return !!(state.current && state.current.id === m.id);
+  const curId = state.current ? state.current.id : '';
+  return !!(curId && (curId === m.id || hubParentId(curId) === m.id));
 }
 
 function syncTouchDrawerActive() {
@@ -2816,7 +3045,8 @@ function navEntryCollapsed(m) {
 function syncGroupHeadActive(head, group) {
   if (!head || !group || !group.id) return;
   const activeId = state.current ? state.current.id : '';
-  const inGroup = group.entries.some((m) => m.id === activeId);
+  const parentId = hubParentId(activeId);
+  const inGroup = group.entries.some((m) => m.id === activeId || m.id === parentId);
   const collapsed = navGroupCollapsed(group.id);
   head.classList.toggle('is-group-active', collapsed && inGroup);
   if (collapsed && inGroup) head.setAttribute('aria-current', 'page');
@@ -3011,8 +3241,17 @@ function goModule(id, section) {
   state.routeNotice = !exact && id
     ? '页面「' + String(id) + '」对应插件未启用或不可用，已切换至「' + m.title + '」（可在插件市场或插件管理中开启）。'
     : null;
-  if (section !== undefined) state.helpSection = section;
-  const hash = m.id === HELP_MODULE_ID ? helpHashFor(state.helpSection) : m.id;
+  if (m.id === HELP_MODULE_ID) {
+    if (section !== undefined) state.helpSection = section;
+    state.hubSection = null;
+  } else if (m.id === 'archive' && section === 'memory') {
+    state.hubSection = 'memory';
+  } else {
+    state.hubSection = null;
+  }
+  const hash = m.id === HELP_MODULE_ID
+    ? helpHashFor(state.helpSection)
+    : (m.id === 'archive' && state.hubSection === 'memory' ? 'archive/memory' : m.id);
   history.replaceState(null, '', '#' + hash);
   const app = $('app');
   if (app) app.dataset.view = m.id;
@@ -3587,6 +3826,241 @@ function playPageEnter(body, node) {
   });
 }
 
+function buildHubSubtabs(m) {
+  const fam = hubFamilyFor(m && m.id);
+  if (!fam) return null;
+  const enabledIds = new Set(allEntries().map((e) => e.id));
+  const tabs = fam.tabs.filter((t) => t.virtualSection || enabledIds.has(t.id));
+  if (tabs.length < 2) return null;
+  const bar = el('div', 'hub-subtabs');
+  bar.setAttribute('role', 'tablist');
+  bar.setAttribute('aria-label', fam.parentId + ' 子视图');
+  tabs.forEach((tab) => {
+    const active = tab.virtualSection
+      ? (m.id === tab.moduleId && state.hubSection === tab.virtualSection)
+      : (!state.hubSection && m.id === tab.id);
+    const btn = el('button', 'hub-subtab' + (active ? ' is-active' : ''), tab.label);
+    btn.type = 'button';
+    btn.dataset.hubTab = tab.id;
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    btn.addEventListener('click', () => {
+      if (tab.virtualSection) goModule(tab.moduleId, tab.virtualSection);
+      else goModule(tab.id, null);
+    });
+    bar.appendChild(btn);
+  });
+  return bar;
+}
+
+async function buildArchiveMemoryPanel(ctx) {
+  const root = el('div', 'archive-mem-panel');
+  const statusCard = el('div', 'archive-mem-card');
+  statusCard.appendChild(el('div', 'archive-mem-title', '存档槽位与 SHA-256 快照（.tars-save）'));
+  const slotRow = el('div', 'archive-mem-row');
+  const slotSel = el('select', 'archive-mem-select');
+  const btnSwitch = el('button', 'archive-mem-btn', '切换激活槽位');
+  btnSwitch.type = 'button';
+  const snapInput = el('input', 'archive-mem-input');
+  snapInput.placeholder = '快照标签（如 pre-upgrade）';
+  const btnSnap = el('button', 'archive-mem-btn is-primary', '创建快照 S');
+  btnSnap.type = 'button';
+  slotRow.appendChild(slotSel);
+  slotRow.appendChild(btnSwitch);
+  slotRow.appendChild(snapInput);
+  slotRow.appendChild(btnSnap);
+  statusCard.appendChild(slotRow);
+  const snapList = el('div', 'archive-mem-list');
+  statusCard.appendChild(snapList);
+  root.appendChild(statusCard);
+
+  const writeCard = el('div', 'archive-mem-card');
+  writeCard.appendChild(el('div', 'archive-mem-title', '写入新事实 / 锁定核心记忆（同 factKey 自动覆盖旧事实）'));
+  const writeRow = el('div', 'archive-mem-row');
+  const inContent = el('input', 'archive-mem-input');
+  inContent.placeholder = '记忆内容（如：办公机改为组网优先同步，传送盘兜底）';
+  const inFactKey = el('input', 'archive-mem-input');
+  inFactKey.style.maxWidth = '180px';
+  inFactKey.placeholder = '可选 factKey（如 office-sync）';
+  const lockWrap = el('label', 'archive-mem-check');
+  const cbLock = el('input');
+  cbLock.type = 'checkbox';
+  lockWrap.appendChild(cbLock);
+  lockWrap.appendChild(el('span', null, '锁定不衰减'));
+  const btnRemember = el('button', 'archive-mem-btn is-primary', '写入记忆');
+  btnRemember.type = 'button';
+  writeRow.appendChild(inContent);
+  writeRow.appendChild(inFactKey);
+  writeRow.appendChild(lockWrap);
+  writeRow.appendChild(btnRemember);
+  writeCard.appendChild(writeRow);
+  root.appendChild(writeCard);
+
+  const searchCard = el('div', 'archive-mem-card');
+  searchCard.appendChild(el('div', 'archive-mem-title', '记忆检索与覆盖溯源（active vs superseded）'));
+  const searchRow = el('div', 'archive-mem-row');
+  const inQuery = el('input', 'archive-mem-input');
+  inQuery.placeholder = '输入关键词检索（留空查看最近记忆）';
+  const supWrap = el('label', 'archive-mem-check');
+  const cbSup = el('input');
+  cbSup.type = 'checkbox';
+  cbSup.checked = true;
+  supWrap.appendChild(cbSup);
+  supWrap.appendChild(el('span', null, '含已被覆盖旧事实'));
+  const btnSearch = el('button', 'archive-mem-btn', '检索');
+  btnSearch.type = 'button';
+  searchRow.appendChild(inQuery);
+  searchRow.appendChild(supWrap);
+  searchRow.appendChild(btnSearch);
+  searchCard.appendChild(searchRow);
+  const notice = el('div', 'archive-mem-meta', '');
+  searchCard.appendChild(notice);
+  const hitList = el('div', 'archive-mem-list');
+  searchCard.appendChild(hitList);
+  root.appendChild(searchCard);
+
+  let activeSlotId = savePlaqueState.activeSlotId || 'default';
+
+  async function loadSlotsAndSnapshots() {
+    const slotsRes = await ctx.api.get('/api/saves/slots', { passthroughErrors: true });
+    slotSel.replaceChildren();
+    if (slotsRes && slotsRes.ok !== false) {
+      activeSlotId = String(slotsRes.activeSlotId || 'default');
+      const slots = Array.isArray(slotsRes.slots) ? slotsRes.slots : [];
+      slots.forEach((s) => {
+        const opt = el('option', null, (s.agentName || s.slotId) + ' (' + s.slotId + ')');
+        opt.value = s.slotId;
+        if (s.slotId === activeSlotId) opt.selected = true;
+        slotSel.appendChild(opt);
+      });
+    }
+    const snapRes = await ctx.api.get('/api/saves/snapshots?slotId=' + encodeURIComponent(activeSlotId), { passthroughErrors: true });
+    snapList.replaceChildren();
+    const snaps = (snapRes && Array.isArray(snapRes.snapshots)) ? snapRes.snapshots.slice(0, 6) : [];
+    if (snaps.length === 0) {
+      snapList.appendChild(el('div', 'archive-mem-meta', '暂无快照记录，建议点击上方「创建快照 S」。'));
+      return;
+    }
+    snaps.forEach((sn) => {
+      const row = el('div', 'archive-mem-row');
+      const info = el('span', 'archive-mem-meta', (sn.snapshotId || sn.id || 'snap') + ' · ' + (sn.label || 'manual'));
+      info.style.flex = '1 1 auto';
+      const btnRestore = el('button', 'archive-mem-btn', '回档 L');
+      btnRestore.type = 'button';
+      btnRestore.addEventListener('click', () => {
+        void ctx.api.post('/api/saves/restore', { slotId: activeSlotId, snapshotId: sn.snapshotId || sn.id }, { passthroughErrors: true })
+          .then((res) => {
+            setText(notice, res && res.ok !== false ? '已回档至快照: ' + (sn.snapshotId || sn.id) : '回档失败: ' + String((res && res.error) || 'error'));
+            void refreshSavePlaque();
+            void runSearch();
+          });
+      });
+      row.appendChild(info);
+      row.appendChild(btnRestore);
+      snapList.appendChild(row);
+    });
+  }
+
+  async function runSearch() {
+    const res = await ctx.api.post('/api/saves/search', {
+      slotId: activeSlotId,
+      query: String(inQuery.value || '').trim(),
+      topK: 20,
+      includeSuperseded: cbSup.checked,
+    }, { passthroughErrors: true });
+    hitList.replaceChildren();
+    if (!res || res.ok === false) {
+      setText(notice, '记忆检索失败: ' + String((res && res.error) || 'unavailable'));
+      return;
+    }
+    const hits = Array.isArray(res.hits) ? res.hits : [];
+    setText(notice, '槽位 ' + activeSlotId + ' · 返回 ' + hits.length + ' 条记忆');
+    if (hits.length === 0) {
+      hitList.appendChild(el('div', 'archive-mem-meta', '未命中记忆条目（可切换关键词或勾选「含已被覆盖旧事实」）。'));
+      return;
+    }
+    hits.forEach((h) => {
+      const entry = (h && h.entry) ? h.entry : h;
+      const isSup = !!(entry && entry.supersededBy);
+      const item = el('div', 'archive-mem-item' + (isSup ? ' is-superseded' : ''));
+      const badges = el('div', 'archive-mem-badges');
+      badges.appendChild(el('span', 'archive-mem-badge ' + (isSup ? 'is-warn' : 'is-ok'), isSup ? '已被覆盖' : '生效中'));
+      if (entry && entry.locked) badges.appendChild(el('span', 'archive-mem-badge is-led', '锁定'));
+      if (entry && entry.factKey) badges.appendChild(el('span', 'archive-mem-badge', 'key:' + entry.factKey));
+      if (typeof (entry && entry.citeCount) === 'number') badges.appendChild(el('span', 'archive-mem-badge', '引用 ' + entry.citeCount));
+      if (isSup) badges.appendChild(el('span', 'archive-mem-meta', '→ ' + entry.supersededBy));
+      item.appendChild(badges);
+      item.appendChild(el('div', 'archive-mem-content', String((entry && entry.content) || '')));
+      if (h && typeof h.score === 'number') {
+        item.appendChild(el('div', 'archive-mem-meta', '相关度 ' + h.score.toFixed(3)));
+      }
+      hitList.appendChild(item);
+    });
+  }
+
+  btnSwitch.addEventListener('click', () => {
+    const target = slotSel.value;
+    if (!target) return;
+    void ctx.api.post('/api/saves/active', { slotId: target }, { passthroughErrors: true }).then((res) => {
+      if (res && res.ok !== false) {
+        activeSlotId = target;
+        setText(notice, '已切换激活槽位: ' + target);
+        void loadSlotsAndSnapshots();
+        void refreshSavePlaque();
+        void runSearch();
+      } else {
+        setText(notice, '切换失败: ' + String((res && res.error) || 'error'));
+      }
+    });
+  });
+
+  btnSnap.addEventListener('click', () => {
+    const label = String(snapInput.value || '').trim() || 'manual-ui';
+    void ctx.api.post('/api/saves/snapshots', { slotId: activeSlotId, label }, { passthroughErrors: true }).then((res) => {
+      if (res && res.ok !== false) {
+        snapInput.value = '';
+        setText(notice, '已创建快照: ' + label);
+        void loadSlotsAndSnapshots();
+        void refreshSavePlaque();
+      } else {
+        setText(notice, '创建快照失败: ' + String((res && res.error) || 'error'));
+      }
+    });
+  });
+
+  btnRemember.addEventListener('click', () => {
+    const content = String(inContent.value || '').trim();
+    if (!content) { setText(notice, '请先填写记忆内容。'); return; }
+    const factKey = String(inFactKey.value || '').trim() || undefined;
+    void ctx.api.post('/api/saves/remember', {
+      slotId: activeSlotId,
+      content,
+      factKey,
+      locked: cbLock.checked,
+      scope: 'public',
+      source: 'archive-memory-ui',
+    }, { passthroughErrors: true }).then((res) => {
+      if (res && res.ok !== false) {
+        inContent.value = '';
+        setText(notice, '已写入记忆' + (factKey ? '（factKey=' + factKey + '）' : ''));
+        void runSearch();
+      } else {
+        setText(notice, '写入失败: ' + String((res && res.error) || 'error'));
+      }
+    });
+  });
+
+  btnSearch.addEventListener('click', () => { void runSearch(); });
+  cbSup.addEventListener('change', () => { void runSearch(); });
+  inQuery.addEventListener('keydown', (e) => {
+    if (e && e.key === 'Enter') { void runSearch(); }
+  });
+
+  await loadSlotsAndSnapshots();
+  await runSearch();
+  return root;
+}
+
 let mountGen = 0;
 
 async function mountPage(enter) {
@@ -3599,7 +4073,9 @@ async function mountPage(enter) {
   const body0 = $('page-body');
   if (body0) body0.dataset.module = m.id;
   setText($('page-title'), m.title);
-  const subText = state.subOverride || m.sub;
+  const subText = (m.id === 'archive' && state.hubSection === 'memory')
+    ? '记忆治理 · 覆盖溯源与快照回档'
+    : (state.subOverride || m.sub);
   const subEl = $('page-subtitle');
   setText(subEl, subText);
   if (subEl) subEl.title = subText || '';
@@ -3628,51 +4104,60 @@ async function mountPage(enter) {
   body.replaceChildren();
   ensurePrompt(body, m);
   if (state.routeNotice) showRouteNotice(state.routeNotice);
+  const hubSubtabs = buildHubSubtabs(m);
+  if (hubSubtabs) body.appendChild(hubSubtabs);
   if (state.helpOpen) body.appendChild(helpCard(m));
   const chromeSlot = el('div', 'plugin-chrome-slot');
-  body.appendChild(chromeSlot);
+  const isVirtualArchiveMem = (m.id === 'archive' && state.hubSection === 'memory');
+  if (!isVirtualArchiveMem) body.appendChild(chromeSlot);
   const loadingHint = el('div', 'empty-state page-loading', '正在载入「' + m.title + '」…');
   body.appendChild(loadingHint);
   let node = null;
   let failure = null;
   const ctx = makeCtx(m);
-  void Promise.resolve()
-    .then(async () => {
-      let pluginMeta = Array.isArray(state.plugins) ? state.plugins.find((p) => p && p.id === m.id) : null;
-      if (!pluginMeta || pluginMeta.enabled === false) {
-        const fresh = await apiGet('/api/plugins', { passthroughErrors: true });
-        if (fresh && Array.isArray(fresh.plugins)) {
-          state.plugins = fresh.plugins;
-          pluginMeta = fresh.plugins.find((p) => p && p.id === m.id) || pluginMeta;
+  if (!isVirtualArchiveMem) {
+    void Promise.resolve()
+      .then(async () => {
+        let pluginMeta = Array.isArray(state.plugins) ? state.plugins.find((p) => p && p.id === m.id) : null;
+        if (!pluginMeta || pluginMeta.enabled === false) {
+          const fresh = await apiGet('/api/plugins', { passthroughErrors: true });
+          if (fresh && Array.isArray(fresh.plugins)) {
+            state.plugins = fresh.plugins;
+            pluginMeta = fresh.plugins.find((p) => p && p.id === m.id) || pluginMeta;
+          }
         }
-      }
-      if (!pluginMeta) return null;
-      const chromeMod = await import('/plugins/_shared/plugin-chrome.js');
-      if (gen !== mountGen || state.current !== m || !chromeSlot.isConnected) return null;
-      if (chromeMod && typeof chromeMod.mountPluginChrome === 'function') {
-        return chromeMod.mountPluginChrome(chromeSlot, {
-          plugin: pluginMeta,
-          ctx,
-          onRefresh: () => { void refresh(); },
-          onDisabled: () => {
-            void refresh().then(() => { goModule('overview'); });
-          },
-        });
-      }
-      return null;
-    })
-    .catch((err) => {
-      if (typeof console !== 'undefined' && typeof console.warn === 'function') {
-        console.warn('[app] plugin-chrome mount skipped:', err && err.message ? err.message : String(err));
-      }
-    });
+        if (!pluginMeta) return null;
+        const chromeMod = await import('/plugins/_shared/plugin-chrome.js');
+        if (gen !== mountGen || state.current !== m || !chromeSlot.isConnected) return null;
+        if (chromeMod && typeof chromeMod.mountPluginChrome === 'function') {
+          return chromeMod.mountPluginChrome(chromeSlot, {
+            plugin: pluginMeta,
+            ctx,
+            onRefresh: () => { void refresh(); },
+            onDisabled: () => {
+              void refresh().then(() => { goModule('overview'); });
+            },
+          });
+        }
+        return null;
+      })
+      .catch((err) => {
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn('[app] plugin-chrome mount skipped:', err && err.message ? err.message : String(err));
+        }
+      });
+  }
   try {
-    const mod = await loadUi(m.id);
-    if (gen !== mountGen || state.current !== m) return;
-    const out = await mod.default.render(ctx);
-    if (gen !== mountGen || state.current !== m) return;
-    if (!(out instanceof Element)) throw new Error('页面未返回 Element');
-    node = out;
+    if (isVirtualArchiveMem) {
+      node = await buildArchiveMemoryPanel(ctx);
+    } else {
+      const mod = await loadUi(m.id);
+      if (gen !== mountGen || state.current !== m) return;
+      const out = await mod.default.render(ctx);
+      if (gen !== mountGen || state.current !== m) return;
+      if (!(out instanceof Element)) throw new Error('页面未返回 Element');
+      node = out;
+    }
   } catch (err) {
     failure = err;
   }
@@ -3682,8 +4167,8 @@ async function mountPage(enter) {
     node = buildFallback(m, failure);
     state.pageRoot = null; // 兜底/失败态：patchPage 不接管
   } else if (node) {
-    state.pageRoot = node;
-    state.pageModuleId = m.id;
+    state.pageRoot = isVirtualArchiveMem ? null : node;
+    state.pageModuleId = isVirtualArchiveMem ? null : m.id;
   }
   if (node) body.appendChild(node);
   // 空态标记：render 抛错，或页面根节点内出现统一空态盒 `.empty-state`，都视为空态，供后续修复判定。
@@ -3922,7 +4407,8 @@ function bindEvents() {
       return;
     }
     if (parsed.redirected) history.replaceState(null, '', '#' + parsed.raw);
-    state.helpSection = parsed.section;
+    if (parsed.moduleId === HELP_MODULE_ID) state.helpSection = parsed.section;
+    state.hubSection = parsed.moduleId === 'archive' ? parsed.section : null;
     goModule(parsed.moduleId, parsed.section);
   });
   window.addEventListener('keydown', (e) => {
@@ -4049,10 +4535,12 @@ async function boot() {
   initGlobalTarsSelects();
   const parsed0 = resolveHash(hashId());
   if (parsed0.redirected) history.replaceState(null, '', '#' + parsed0.raw);
-  state.helpSection = parsed0.section;
+  state.helpSection = parsed0.moduleId === HELP_MODULE_ID ? parsed0.section : null;
+  state.hubSection = parsed0.moduleId === 'archive' ? parsed0.section : null;
   state.current = currentFromHash();
   buildBrand();
   initRailToggle();
+  ensureSavePlaque();
   buildLoadLine();
   renderNav();
   buildStatusbar();
@@ -4117,6 +4605,8 @@ if (typeof window !== 'undefined') {
   window.__tars = {
     get state() { return state; },
     navEntries, allEntries, patchNav, goModule, refresh, syncPlugins,
+    hubFamilies: () => HUB_FAMILIES,
+    savePlaqueState: () => ({ ...savePlaqueState }),
     alertSeverity,
     navPrefs: () => ({ ...navPrefs }),
     alertPrefs: () => [...alertPrefs.ids],

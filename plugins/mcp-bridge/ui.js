@@ -53,11 +53,15 @@ export default {
     inTarget.placeholder = 'stdio 命令（如 npx -y @modelcontextprotocol/server-memory）或 https/loopback URL';
     inTarget.style.cssText = 'flex:1 1 260px;padding:5px 8px;';
     const btnAdd = makeBtn(ui, '添加并保存', true);
+    const btnCorePreset = makeBtn(ui, '一键挂载内置 TARS Core MCP', false);
+    btnCorePreset.style.borderColor = 'var(--led)';
+    btnCorePreset.style.color = 'var(--led-hi)';
     form.appendChild(inId);
     form.appendChild(inName);
     form.appendChild(selTrans);
     form.appendChild(inTarget);
     form.appendChild(btnAdd);
+    form.appendChild(btnCorePreset);
     addBlock.appendChild(form);
     root.appendChild(addBlock);
 
@@ -167,6 +171,32 @@ export default {
         statusLine.textContent = '读取失败: ' + String(err && err.message ? err.message : err);
       }
     }
+
+    btnCorePreset.addEventListener('click', () => {
+      statusLine.textContent = '正在挂载并探测内置 TARS Core MCP…';
+      const preset = {
+        action: 'add',
+        id: 'tars-core',
+        name: 'TARS Core MCP（存档/知识库/态势/时间线）',
+        transport: 'stdio',
+        command: 'node',
+        args: ['server/mcp/tars-core-mcp.mjs'],
+        readOnlyOnly: false,
+      };
+      void callManage(preset).then((res) => {
+        const p = res && res.data ? res.data : res;
+        if (p && p.ok === false && p.error !== 'already_exists' && p.error !== 'duplicate_id') {
+          statusLine.textContent = '挂载失败: ' + (p.error || 'invalid');
+          return null;
+        }
+        return callManage({ action: 'probe', id: 'tars-core' });
+      }).then(() => {
+        statusLine.textContent = '内置 TARS Core MCP 已挂载完成。';
+        void refresh();
+      }).catch((err) => {
+        statusLine.textContent = '挂载异常: ' + String(err && err.message ? err.message : err);
+      });
+    });
 
     btnAdd.addEventListener('click', () => {
       const id = String(inId.value || '').trim().toLowerCase();

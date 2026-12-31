@@ -6592,3 +6592,323 @@ html[data-wireframe-glow='on']
   opacity: 1;
 }
 /* ===================== W189-END ===================== */
+
+/* ===================== SAVE-PLAQUE & HUB-SUBTABS ===================== */
+.save-plaque {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 8px 10px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--led) 6%, var(--bg));
+  border-radius: 0;
+  flex-shrink: 0;
+}
+
+.save-plaque-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.save-plaque-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  background: var(--dot-idle);
+  border-radius: 0;
+}
+
+.save-plaque-dot.is-ok {
+  background: var(--ok);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--ok) 55%, transparent);
+}
+
+.save-plaque-dot.is-warn {
+  background: var(--warn);
+}
+
+.save-plaque-dot.is-err {
+  background: var(--err);
+}
+
+.save-plaque-kicker {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+
+.save-plaque-slot {
+  font-size: 12px;
+  color: var(--led-hi);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.save-plaque-meta {
+  font-size: 11px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.save-plaque-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.save-plaque-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 4px 6px;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.save-plaque-btn:hover {
+  background: var(--hover);
+  border-color: var(--led);
+  color: var(--led-hi);
+}
+
+.save-plaque-btn.is-primary {
+  border-color: var(--led);
+  background: color-mix(in srgb, var(--led) 14%, transparent);
+  color: var(--led-hi);
+}
+
+.save-plaque-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.save-plaque-rail-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  margin: 0 auto;
+  border: 1px solid var(--led);
+  background: color-mix(in srgb, var(--led) 12%, transparent);
+  color: var(--led-hi);
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.save-plaque-rail-btn:hover {
+  background: color-mix(in srgb, var(--led) 22%, transparent);
+}
+
+.app.is-rail .save-plaque {
+  margin: 0 4px 8px 4px;
+  padding: 4px;
+  border-color: transparent;
+  background: transparent;
+  align-items: center;
+}
+
+.app.is-rail .save-plaque-head,
+.app.is-rail .save-plaque-slot,
+.app.is-rail .save-plaque-meta,
+.app.is-rail .save-plaque-actions {
+  display: none;
+}
+
+.app.is-rail .save-plaque-rail-btn {
+  display: flex;
+}
+
+.hub-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 0 12px 0;
+  margin: 0 0 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.hub-subtab {
+  padding: 5px 12px;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--fg-2);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hub-subtab:hover {
+  color: var(--fg);
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+.hub-subtab.is-active {
+  color: var(--led-hi);
+  border-color: var(--led);
+  background: color-mix(in srgb, var(--led) 14%, transparent);
+}
+
+.archive-mem-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.archive-mem-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 0;
+}
+
+.archive-mem-title {
+  font-size: 12px;
+  color: var(--led-hi);
+  letter-spacing: 0.06em;
+}
+
+.archive-mem-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.archive-mem-input {
+  flex: 1 1 200px;
+  min-width: 140px;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+}
+
+.archive-mem-select {
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+}
+
+.archive-mem-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.archive-mem-btn:hover {
+  border-color: var(--led);
+  color: var(--led-hi);
+}
+
+.archive-mem-btn.is-primary {
+  border-color: var(--led);
+  background: color-mix(in srgb, var(--led) 14%, transparent);
+  color: var(--led-hi);
+}
+
+.archive-mem-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.archive-mem-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 0;
+}
+
+.archive-mem-item.is-superseded {
+  border-color: var(--line);
+  opacity: 0.72;
+}
+
+.archive-mem-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fg-3);
+}
+
+.archive-mem-badge {
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  font-size: 10px;
+  color: var(--fg-2);
+}
+
+.archive-mem-badge.is-ok {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.archive-mem-badge.is-warn {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.archive-mem-badge.is-led {
+  border-color: var(--led);
+  color: var(--led-hi);
+}
+
+.archive-mem-content {
+  font-size: 12.5px;
+  color: var(--fg);
+  word-break: break-word;
+}
+
+.archive-mem-meta {
+  font-size: 11px;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.archive-mem-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--fg-2);
+  cursor: pointer;
+}
+/* ===================== SAVE-PLAQUE & HUB-SUBTABS END ===================== */
