@@ -699,6 +699,25 @@ internal static class TarsDesktopDaemon
         var vs = SystemInformation.VirtualScreen;
         long focusHwnd = Long(req, "focusHwnd", 0);
         bool focusedOk = focusHwnd > 0 ? BringToFront(new IntPtr(focusHwnd)) : true;
+        bool isProtectedInteractiveMode =
+            mode == "click" || mode == "dclick" || mode == "rclick" ||
+            mode == "drag" || mode == "arc" ||
+            mode == "key" || mode == "hold_key" || mode == "key_down" ||
+            mode == "hotkey" || mode == "type";
+        if (focusHwnd > 0 && !focusedOk && isProtectedInteractiveMode)
+        {
+            IntPtr actualFg = GetForegroundWindow();
+            return new Dictionary<string, object>
+            {
+                { "ok", false },
+                { "mode", mode },
+                { "error", "focus_window_mismatch" },
+                { "focused", false },
+                { "expectedHwnd", focusHwnd },
+                { "foregroundHwnd", actualFg.ToInt64() },
+                { "foregroundTitle", GetTitle(actualFg) }
+            };
+        }
         bool verifyDiff = Bool(req, "verifyDiff", false);
         bool restoreCursor = Bool(req, "restoreCursor", true);
         int rl = Int(req, "rectLeft", 0);

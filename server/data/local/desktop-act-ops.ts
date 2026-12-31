@@ -84,6 +84,9 @@ export interface DesktopActionResult {
   readonly length?: number;
   readonly name?: string;
   readonly focused?: boolean;
+  readonly expectedHwnd?: number;
+  readonly foregroundHwnd?: number;
+  readonly foregroundTitle?: string;
   readonly diffRatio?: number;
   readonly localDiffRatio?: number;
   readonly changed?: boolean;

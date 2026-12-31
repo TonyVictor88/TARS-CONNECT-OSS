@@ -135,18 +135,37 @@ test('WD-1: safety-supervisor applies Watchdog plans safely, deduplicates lesson
     const hudGuidance = sup.getCompactGuidance('hud-companion-live');
     assert.ok(hudGuidance.compactHint.includes('少用书面套话'));
 
-    // Consecutive healthy reviews auto-decay active LessonCards so cured issues retire cleanly
+    // Quiet-window healthy reviews (observedActivity=false) must NOT falsely decay or archive active LessonCards
     const beforeStreak = sup.getLessons()[0]?.compliantStreak ?? 0;
+    const beforeWeight = sup.getLessons()[0]?.weight ?? 1;
+    for (let i = 0; i < 6; i++) {
+      const quietRes = await sup.applyExternalRemediationPlan({
+        source: 'dsh-watchdog',
+        sessionKey: 'global',
+        category: 'healthy',
+        summary: `静默窗口第 ${i + 1} 轮巡检`,
+        observedActivity: false,
+      });
+      assert.equal(quietRes.ok, true);
+      assert.equal(quietRes.review?.observedActivity, false);
+      assert.deepEqual(quietRes.review?.decayedTags, []);
+    }
+    assert.equal(sup.getLessons()[0]?.compliantStreak, beforeStreak, 'quiet window must not increment compliantStreak');
+    assert.equal(sup.getLessons()[0]?.weight, beforeWeight, 'quiet window must not decay lesson weight');
+    assert.equal(sup.getLessons()[0]?.archived, false, 'quiet window must not archive active lesson');
+
+    // Consecutive active healthy reviews auto-decay active LessonCards so cured issues retire cleanly
     for (let i = 0; i < 6; i++) {
       await sup.applyExternalRemediationPlan({
         source: 'dsh-watchdog',
         sessionKey: 'global',
         category: 'healthy',
-        summary: `第 ${i + 1} 轮健康巡检`,
+        summary: `第 ${i + 1} 轮有新发言健康巡检`,
+        observedActivity: true,
       });
     }
     assert.ok((sup.getLessons()[0]?.compliantStreak ?? 0) > beforeStreak);
-    assert.equal(sup.getLessons()[0]?.archived, true, 'cured lesson card must auto-archive after repeated healthy reviews');
+    assert.equal(sup.getLessons()[0]?.archived, true, 'cured lesson card must auto-archive after repeated active healthy reviews');
 
     // Watchdog interval clamps to [10m, 180m]
     const updatedLow = sup.updatePolicy({ watchdogIntervalMs: 1000, watchdogEnabled: true });

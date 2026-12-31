@@ -59,3 +59,15 @@ test('LAT-4: see plugin uses negative model cache, debounced async session save,
   assert.ok(src.includes('不要再额外调 hud_observe'), 'dshPrompt must tell DSH to reuse inline returnFrame');
   assert.ok(src.includes('offloadedImages'), 'scheduleIdleAotCompact must allow mid-turn image offload');
 });
+
+test('LAT-5: native desktop daemon and see plugin enforce focusHwnd guard to prevent wrong-window clicks', () => {
+  const cs = readText('scripts/desktop-act-native.cs');
+  assert.ok(cs.includes('focus_window_mismatch'), 'native daemon must abort interactive input when BringToFront fails');
+  assert.ok(cs.includes('isProtectedInteractiveMode'), 'native daemon must guard click/drag/arc/key/type modes');
+
+  const see = readText('plugins/see/index.ts');
+  assert.ok(see.includes('performDesktopClick(kind, m.vsX, m.vsY, { verify: doVerify, focusHwnd'), 'click must pass focusHwnd');
+  assert.ok(see.includes('performDesktopDrag(m1.vsX, m1.vsY, m2.vsX, m2.vsY, { verify: doVerify, focusHwnd'), 'drag must pass focusHwnd');
+  assert.ok(see.includes('performDesktopArcDrag(m.vsX, m.vsY, rad, startD, sweepD, { verify: doVerify, focusHwnd'), 'arc must pass focusHwnd');
+  assert.ok(see.includes("lastRes.error === 'focus_window_mismatch'"), 'batch loop must abort immediately on focus_window_mismatch');
+});

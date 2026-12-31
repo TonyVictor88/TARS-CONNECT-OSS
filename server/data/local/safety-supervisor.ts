@@ -61,6 +61,8 @@ export interface WatchdogReviewRecord {
   proposalsAdded: number;
   directivesAdded: number;
   suggestedCircuit: 'keep' | 'CAUTIOUS';
+  observedActivity?: boolean;
+  decayedTags?: string[];
 }
 
 export interface AuditEventRecord {
@@ -734,6 +736,7 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
     plan?: unknown;
     suggestedCircuit?: 'keep' | 'CAUTIOUS';
     rotateSessionKey?: string;
+    observedActivity?: boolean;
   }): Promise<{
     ok: boolean;
     healthy?: boolean;
@@ -749,14 +752,19 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
       input.severity === 'S2' || input.severity === 'S3' ? input.severity : 'S1';
     const suggestedCircuit: 'keep' | 'CAUTIOUS' =
       input.suggestedCircuit === 'CAUTIOUS' ? 'CAUTIOUS' : 'keep';
+    const observedActivity = input.observedActivity !== false;
 
     if (input.category === 'healthy') {
-      const activeTags = [...new Set(lessons.filter((l) => l && !l.archived && l.tag).map((l) => l.tag))];
-      if (activeTags.length > 0) {
-        for (const tag of activeTags) {
-          lessons = applyMasteryDecay(lessons, tag);
+      const decayedTags: string[] = [];
+      if (observedActivity) {
+        const activeTags = [...new Set(lessons.filter((l) => l && !l.archived && l.tag).map((l) => l.tag))];
+        if (activeTags.length > 0) {
+          for (const tag of activeTags) {
+            lessons = applyMasteryDecay(lessons, tag);
+            decayedTags.push(tag);
+          }
+          saveLessons();
         }
-        saveLessons();
       }
       const review: WatchdogReviewRecord = {
         ts,
@@ -769,6 +777,8 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
         proposalsAdded: 0,
         directivesAdded: 0,
         suggestedCircuit: 'keep',
+        observedActivity,
+        decayedTags,
       };
       recordWatchdogReview(review);
       return { ok: true, healthy: true, review };
@@ -853,14 +863,18 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
         void Promise.resolve(deps.onProposalCreated(newlyCreatedProposals)).catch(() => {});
       }
     }
-    // Auto-decay non-recurring active lesson tags so cured issues retire automatically.
-    const recurringTag = plan.lessonCard?.tag || '';
-    const otherActiveTags = [...new Set(lessons.filter((l) => l && !l.archived && l.tag && l.tag !== recurringTag).map((l) => l.tag))];
-    if (otherActiveTags.length > 0) {
-      for (const tag of otherActiveTags) {
-        lessons = applyMasteryDecay(lessons, tag);
+    // Auto-decay non-recurring active lesson tags only when real new utterance/activity was observed.
+    const decayedTags: string[] = [];
+    if (observedActivity) {
+      const recurringTag = plan.lessonCard?.tag || '';
+      const otherActiveTags = [...new Set(lessons.filter((l) => l && !l.archived && l.tag && l.tag !== recurringTag).map((l) => l.tag))];
+      if (otherActiveTags.length > 0) {
+        for (const tag of otherActiveTags) {
+          lessons = applyMasteryDecay(lessons, tag);
+          decayedTags.push(tag);
+        }
+        saveLessons();
       }
-      saveLessons();
     }
 
     if (suggestedCircuit === 'CAUTIOUS' && (circuitMap.global || 'NORMAL') === 'NORMAL') {
@@ -892,6 +906,8 @@ export function createSafetySupervisor(deps: SafetySupervisorDeps) {
       proposalsAdded,
       directivesAdded,
       suggestedCircuit,
+      observedActivity,
+      decayedTags,
     };
     recordWatchdogReview(review);
     return { ok: true, healthy: false, review, plan };

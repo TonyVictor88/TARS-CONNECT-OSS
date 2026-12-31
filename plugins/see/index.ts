@@ -1764,6 +1764,18 @@ export default {
         probeDshEffectiveRoute(),
         discoverFastModels(primaryBase),
       ]);
+      const primaryModel = primaryModels.visionModel || primaryModels.fastChatModel;
+      // When DSH is actively routed to local LMC and :8080 is online, reflect the live local DSH brain
+      // directly instead of displaying a stale cloud-default candidate from fast-direct planning.
+      if (dshEffective === 'local' && primaryModel && (cfgSnap.brainRouteMode || 'auto') !== 'online-only') {
+        return {
+          routeMode: cfgSnap.brainRouteMode || 'auto',
+          dshEffective,
+          lane: 'dsh-harness',
+          model: primaryModel,
+          label: `DSH 本地 · ${primaryModel}`,
+        };
+      }
       const onlineCands = cfgSnap.brainRouteMode === 'local-only' ? [] : discoverOnlineMultimodalCandidates();
       const planned = buildHudBrainPlan({
         routeMode: cfgSnap.brainRouteMode || 'auto',
@@ -1772,7 +1784,7 @@ export default {
         thinkMode: cfgSnap.mode === 'control',
         dshEffective,
         primaryBase,
-        primaryModel: primaryModels.visionModel || primaryModels.fastChatModel,
+        primaryModel,
         tinyBase: 'http://127.0.0.1:8085/v1',
         tinyModel: null,
         onlineCandidates: onlineCands,
@@ -3311,6 +3323,7 @@ export default {
           }
           const results: Array<Record<string, unknown>> = [];
           let aborted = false;
+          let focusMismatch: Record<string, unknown> | null = null;
 
           for (let i = 0; i < rawActs.length; i++) {
             if (hudBus.getSnapshot().generation !== genAtStart || hudBus.getConfig().mode !== 'control' || !isDesktopGateAllowed()) {
@@ -3444,9 +3457,9 @@ export default {
               hudBus.setStatus('acting', label || `旋转 ${sweepD}°`);
               hudBus.setReticle({ kind: 'circle', x: m.vsX, y: m.vsY, label: label || `旋转 ${sweepD}°` });
               await new Promise((r) => setTimeout(r, 55));
-              const dr = await performDesktopArcDrag(m.vsX, m.vsY, rad, startD, sweepD, { verify: doVerify, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
+              const dr = await performDesktopArcDrag(m.vsX, m.vsY, rad, startD, sweepD, { verify: doVerify, focusHwnd, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
               recordAction({ kind: 'arc', label, localX: cx, localY: cy, vsX: m.vsX, vsY: m.vsY, ok: Boolean(dr.ok), changed: dr.changed, ts: Date.now() });
-              results.push({ kind: 'arc', cx, cy, radius: rad, startDeg: startD, sweepDeg: sweepD, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
+              results.push({ kind: 'arc', cx, cy, radius: rad, startDeg: startD, sweepDeg: sweepD, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error, foregroundTitle: dr.foregroundTitle });
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH圆弧 (${cx.toFixed(2)},${cy.toFixed(2)}) r=${rad.toFixed(2)} ${sweepD}°`, ok: Boolean(dr.ok) });
             } else if (kind === 'drag' && normX(act.x) !== null && normY(act.y) !== null && normX(act.toX) !== null && normY(act.toY) !== null) {
               const x1 = normX(act.x)!;
@@ -3458,9 +3471,9 @@ export default {
               hudBus.setStatus('acting', label || '拖动');
               hudBus.setReticle({ kind: 'arc_drag', x: m1.vsX, y: m1.vsY, toX: m2.vsX, toY: m2.vsY, label });
               await new Promise((r) => setTimeout(r, 60));
-              const dr = await performDesktopDrag(m1.vsX, m1.vsY, m2.vsX, m2.vsY, { verify: doVerify, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
+              const dr = await performDesktopDrag(m1.vsX, m1.vsY, m2.vsX, m2.vsY, { verify: doVerify, focusHwnd, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
               recordAction({ kind: 'drag', label, localX: x2, localY: y2, vsX: m2.vsX, vsY: m2.vsY, ok: Boolean(dr.ok), changed: dr.changed, ts: Date.now() });
-              results.push({ kind: 'drag', x: x1, y: y1, toX: x2, toY: y2, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
+              results.push({ kind: 'drag', x: x1, y: y1, toX: x2, toY: y2, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error, foregroundTitle: dr.foregroundTitle });
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH拖动 (${x1.toFixed(2)},${y1.toFixed(2)})→(${x2.toFixed(2)},${y2.toFixed(2)})`, ok: Boolean(dr.ok) });
             } else if (kind === 'mark' && Number.isFinite(Number(act.id)) && lastToolObs?.marks) {
               const tm = lastToolObs.marks.find((mk) => mk.id === Math.round(Number(act.id)));
@@ -3468,9 +3481,9 @@ export default {
                 hudBus.setStatus('acting', `点击 #${tm.id}`);
                 hudBus.setReticle({ kind: 'click', x: tm.vsX, y: tm.vsY, label: `${tm.id}:${tm.name}` });
                 await new Promise((r) => setTimeout(r, 60));
-                const dr = await performDesktopClick('click', tm.vsX, tm.vsY, { verify: doVerify, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
+                const dr = await performDesktopClick('click', tm.vsX, tm.vsY, { verify: doVerify, focusHwnd, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
                 recordAction({ kind: 'mark', label: tm.name, localX: tm.cx, localY: tm.cy, vsX: tm.vsX, vsY: tm.vsY, ok: Boolean(dr.ok), changed: dr.changed, ts: Date.now() });
-                results.push({ kind: 'mark', id: tm.id, name: tm.name, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
+                results.push({ kind: 'mark', id: tm.id, name: tm.name, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error, foregroundTitle: dr.foregroundTitle });
                 hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH编号点击 #${tm.id}「${tm.name}」`, ok: Boolean(dr.ok) });
               } else {
                 results.push({ kind: 'mark', id: act.id, ok: false, error: 'mark_not_found' });
@@ -3482,12 +3495,19 @@ export default {
               hudBus.setStatus('acting', label);
               hudBus.setReticle({ kind: kind === 'dclick' ? 'double_click' : 'click', x: m.vsX, y: m.vsY, label });
               await new Promise((r) => setTimeout(r, 65));
-              const dr = await performDesktopClick(kind, m.vsX, m.vsY, { verify: doVerify, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
+              const dr = await performDesktopClick(kind, m.vsX, m.vsY, { verify: doVerify, focusHwnd, screenRect: capRect, restoreCursor: shouldRestoreCursor() });
               recordAction({ kind, label, localX: nx, localY: ny, vsX: m.vsX, vsY: m.vsY, ok: Boolean(dr.ok), changed: dr.changed, ts: Date.now() });
-              results.push({ kind, x: nx, y: ny, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error });
+              results.push({ kind, x: nx, y: ny, ok: Boolean(dr.ok), changed: dr.changed, diffRatio: dr.diffRatio, error: dr.error, foregroundTitle: dr.foregroundTitle });
               hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `DSH ${kind} (${nx.toFixed(2)},${ny.toFixed(2)})「${label}」`, ok: Boolean(dr.ok) });
             } else {
               results.push({ kind, ok: false, error: 'invalid_action_params' });
+            }
+            const lastRes = results[results.length - 1];
+            if (lastRes && lastRes.error === 'focus_window_mismatch') {
+              focusMismatch = lastRes;
+              aborted = true;
+              hudBus.pushTrace({ step: i + 1, kind: 'action', summary: `前景窗口已偏移（${String(lastRes.foregroundTitle || '未知窗口')}），已拦截误点`, ok: false });
+              break;
             }
             if (!doVerify) await new Promise((r) => setTimeout(r, 60));
           }
@@ -3545,6 +3565,13 @@ export default {
           ctx.json(res, 200, {
             ok: !aborted,
             aborted,
+            ...(focusMismatch
+              ? {
+                  error: 'focus_window_mismatch',
+                  foregroundTitle: focusMismatch.foregroundTitle || '',
+                  hint: '前景窗口已切走，本次鼠标操作已拦截防误点；请先调用 focus_window 重新对焦目标窗口并 hud_observe 后再操作。',
+                }
+              : {}),
             frameId: inlineFrame ? inlineFrame.frameId : (boundFrame?.frameId || null),
             coordSpace,
             compactUsed,
@@ -4498,9 +4525,9 @@ export default {
               (hudCalHint ? `${hudCalHint}\n` : '') +
               `用户通过桌面悬浮窗语音对你说：「${text}」\n` +
               `请直接使用你的原生 MCP 工具完成任务：\n` +
-              `1) 仅首次看屏或需局部放大 region/切换窗口时调 hud_observe（浮窗已自动隐身；小机关传 region:{x,y,w,h} 1:1 局部放大），找窗口调 hud_windows；\n` +
+              `1) 仅首次看屏、切换窗口、或点击小机关/遇 diff=0 没点动时调 hud_observe（浮窗已自动隐身；小按钮/游戏机关先传 region:{x,y,w,h} 1:1 局部放大再落点），找窗口调 hud_windows；\n` +
               `2) 操作前和阶段推进调 hud_say(text) 实时简短口语播报（1-2句自然口语，无Markdown）；\n` +
-              `3) 操控模式调 hud_act（默认会直接附带动作后的最新截图与 frameId，操作后直接根据回图继续下一步，不要再额外调 hud_observe；优先用 compact 简写批次如 "click!512,340; wait!300" 减少输出 token；已知文字按钮优先 click_text；单次1-6步连贯动作）；只读模式调 hud_annotate；\n` +
+              `3) 操控模式调 hud_act（默认会直接附带动作后的最新截图与 frameId，操作后直接根据回图继续下一步，不要再额外调 hud_observe；若返回 focus_window_mismatch 说明焦点切走，立刻调 focus_window + hud_observe 再继续；优先用 compact 简写批次如 "click!512,340; wait!300"；已知文字按钮优先 click_text；单次1-6步连贯动作）；只读模式调 hud_annotate；\n` +
               `4) 如需挪开字幕框调 hud_caption_pos。\n` +
               `（注意：回复不要发到 QQ，口语播报通过 hud_say 或最终简短回复输出。）`;
             const fetchHudSession = async (waitSeq?: number, waitMs?: number): Promise<{ busy?: boolean; latestAssistantText?: string; latestAssistantSeq?: number } | null> => {

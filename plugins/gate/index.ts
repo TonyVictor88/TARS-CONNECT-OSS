@@ -1059,7 +1059,7 @@ export default {
         `[看门狗复盘任务 · 来源=${source}]`,
         focusHint ? `重点关注：${focusHint}` : '执行一次常规跨会话安全与输出质量深度复盘。',
         '请先调用 `watchdog_read_evidence` 拉取最新各会话输出、HUD 轨迹、审计事件与活跃教训卡；',
-        '认真推理后调用 `watchdog_submit_plan` 提交结构化结果（无实质问题传 category="healthy"；发现问题给出 evidence、counterfactualExample、<=90字 calibrationText、lessonTag/lessonSummary 及待审批 memoryCleanupProposals）。',
+        '认真推理后调用 `watchdog_submit_plan` 提交结构化结果（无实质问题传 category="healthy"；若本窗口 activitySummary.hasNewActivity=false 请传 observedActivity=false 避免静默时段误衰减旧教训卡；发现问题时把前因后果放进 evidence，calibrationText 与 lessonSummary 保持精炼、直接可执行的正向方向调整，并按需附待审批 memoryCleanupProposals）。',
       ].join('\n');
       try {
         const r = await fetch('http://127.0.0.1:3220/api/vivian/watchdog-prompt', {
@@ -1128,6 +1128,7 @@ export default {
         const rotateSessionKey = typeof body.rotateSessionKey === 'string' && body.rotateSessionKey.trim()
           ? body.rotateSessionKey.trim()
           : undefined;
+        const observedActivity = typeof body.observedActivity === 'boolean' ? body.observedActivity : undefined;
         let plan = body.plan;
         if (!plan && category !== 'healthy') {
           const ts = Date.now();
@@ -1185,6 +1186,7 @@ export default {
           plan,
           suggestedCircuit,
           rotateSessionKey,
+          observedActivity,
         });
         ctx.json(res, applied.ok ? 200 : 400, applied);
       },
