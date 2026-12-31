@@ -37,7 +37,9 @@ function fmtTime(ts) {
 }
 
 export default {
-  render(ui, ctx) {
+  stage: 'now',
+  render(ctx) {
+    const ui = ctx.ui;
     const root = ui.el('div', 'sat-page');
     root.style.cssText = 'padding:12px 16px;color:var(--fg);font-size:12.5px;';
 
