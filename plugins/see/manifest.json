@@ -241,6 +241,26 @@
       "method": "POST",
       "path": "/api/see/hud/stop-all",
       "readOnly": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/see/avatar-state",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/see/avatar-stream",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/see/timeline",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/see/timeline/config",
+      "readOnly": false
     }
   ],
   "actions": [

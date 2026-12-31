@@ -509,16 +509,37 @@ export function createVivianSelf({ wsRoot, log, deliverPrompt, fallbackKey }) {
     const bodyText = asText(body.body, MAX_BODY);
     if (!bodyText) return { ok: false, error: 'body 不能为空（要记下的内容）' };
     const now = Date.now();
+    const tags = normalizeTags(body.tags);
+    const title = asText(body.title, MAX_TITLE);
+    const sourceKey = asText(body.key, 60);
+    const rawFactKey = asText(body.factKey, 64).toLowerCase().replace(/[\s_]+/g, '-');
+    const tagFact = tags.map((t) => /^(?:fact|key|slot|topic)[:=](.+)$/i.exec(String(t))).find(Boolean);
+    const factKey = rawFactKey || (tagFact ? tagFact[1].trim().toLowerCase().replace(/[\s_]+/g, '-') : '');
+    const explicitSupersede = asText(body.supersedeId, 40);
     const item = {
       id: tsId('v-n'),
+      ...(title ? { title } : {}),
       body: bodyText,
-      tags: normalizeTags(body.tags),
-      sourceKey: asText(body.key, 60),
+      tags,
+      ...(factKey ? { factKey } : {}),
+      sourceKey,
       sourceLabel: labelFor(body.key),
       createdAt: now,
       updatedAt: now
     };
     const data = loadNotes();
+    const replaceCue = /(?:改成|改做|换成|改用|搬到|移到|换到|更新为|调整为|切到|改为|不再是|不再用|不再做)/.test(bodyText);
+    for (const prev of data.items) {
+      if (!prev || prev.pinned === true || prev.supersededBy) continue;
+      if (prev.sourceKey !== sourceKey) continue;
+      const hitExplicit = explicitSupersede && prev.id === explicitSupersede;
+      const hitFactKey = factKey && String(prev.factKey || '').toLowerCase() === factKey && prev.body !== bodyText;
+      const hitTitleCue = replaceCue && title && prev.title && String(prev.title).toLowerCase() === title.toLowerCase() && prev.body !== bodyText;
+      if (hitExplicit || hitFactKey || hitTitleCue) {
+        prev.supersededBy = item.id;
+        prev.supersededAt = now;
+      }
+    }
     data.items.push(item);
     saveNotes(data);
     return { ok: true, item };
@@ -526,15 +547,20 @@ export function createVivianSelf({ wsRoot, log, deliverPrompt, fallbackKey }) {
 
   function noteList(body = {}) {
     const data = loadNotes();
-    const items = scopedItems(clone(data.items), body?.key).sort((a, b) => b.createdAt - a.createdAt);
+    const includeSuperseded = body?.includeSuperseded === true;
+    const raw = scopedItems(clone(data.items), body?.key);
+    const items = (includeSuperseded ? raw : raw.filter((e) => !e?.supersededBy))
+      .sort((a, b) => b.createdAt - a.createdAt);
     return { ok: true, total: items.length, items };
   }
 
   function noteSearch(body) {
     const q = asText(body.query, 200).toLowerCase();
     const tag = asText(body.tag, MAX_TAG_LEN).toLowerCase();
+    const includeSuperseded = body?.includeSuperseded === true;
     const data = loadNotes();
     let items = scopedItems(clone(data.items), body?.key);
+    if (!includeSuperseded) items = items.filter((e) => !e?.supersededBy);
     if (tag) items = items.filter((e) => e.tags.some((t) => String(t).toLowerCase() === tag));
     if (q) {
       items = items.filter((e) => e.body.toLowerCase().includes(q)
@@ -688,6 +714,41 @@ export function buildDailyBrief(selfRoot, options = {}) {
 // ── W240：随手记按需自动召回（纯函数，不读写盘、不改既有原子写/备份逻辑） ──
 const AUTO_NOTES_DEFAULT_MAX = 3;
 const AUTO_NOTES_DEFAULT_CHARS = 900;
+const AUTO_NOTES_MIN_SCORE = 6;
+const STOP_BIGRAMS = new Set([
+  '时候', '可以', '觉得', '一个', '现在', '知道', '没有', '怎么', '什么',
+  '这个', '那个', '不是', '就是', '还是', '应该', '已经', '有点', '感觉',
+  '今天', '明天', '昨天', '这样', '那样', '一下', '自己', '我们', '你们',
+  '他们', '因为', '所以', '如果', '但是', '虽然', '然后', '或者', '比较',
+  '真的', '其实', '大概', '可能', '出来', '进去', '起来', '下来', '这么',
+  '那么', '不会', '不能', '不要', '东西', '问题', '地方', '开始', '一直',
+  '哪些', '有哪', '觉现', '在有', '些地', '方要', '你是', '我是', '咱们',
+  '大家', '这里', '那里', '哪里', '顺便', '看看', '告诉', '帮忙', '帮我',
+]);
+const FUNC_CHARS = new Set([
+  '的', '了', '吗', '呢', '吧', '啊', '呀', '哦', '嘛', '哈', '嗯',
+  '是', '在', '有', '要', '把', '被', '让', '给', '和', '与', '跟', '或',
+  '你', '我', '他', '她', '它', '们', '这', '那', '哪', '都', '也', '还',
+  '就', '才', '又', '再', '很', '太', '更', '最', '不', '没', '别', '去',
+  '来', '到', '从', '向', '往', '对', '于', '上', '下', '里', '外', '个',
+]);
+
+function noteBigramJaccard(a, b) {
+  const sA = String(a || '').toLowerCase().replace(/\s+/g, '');
+  const sB = String(b || '').toLowerCase().replace(/\s+/g, '');
+  const mk = (s) => {
+    const chars = Array.from(s);
+    const out = new Set();
+    for (let i = 0; i < chars.length - 1; i += 1) out.add(chars[i] + chars[i + 1]);
+    return out;
+  };
+  const setA = mk(sA);
+  const setB = mk(sB);
+  if (!setA.size || !setB.size) return sA === sB ? 1 : 0;
+  let inter = 0;
+  for (const bg of setA) if (setB.has(bg)) inter += 1;
+  return inter / (setA.size + setB.size - inter);
+}
 
 function extractSearchTokens(text) {
   const raw = asText(text, 2000).toLowerCase();
@@ -695,24 +756,27 @@ function extractSearchTokens(text) {
   const tokens = new Set();
   const chunks = raw.split(/[\s,，。.!！?？:：;；/\\|()（）\[\]【】"'“”‘’<>《》\-_]+/).filter(Boolean);
   for (const chunk of chunks) {
-    if (chunk.length >= 2) tokens.add(chunk);
+    if (chunk.length >= 2 && !STOP_BIGRAMS.has(chunk)) tokens.add(chunk);
     if (/^[\u4e00-\u9fff]{3,}$/.test(chunk)) {
       const limit = Math.min(chunk.length - 1, 24);
-      for (let i = 0; i < limit; i += 1) tokens.add(chunk.slice(i, i + 2));
+      for (let i = 0; i < limit; i += 1) {
+        const bg = chunk.slice(i, i + 2);
+        if (STOP_BIGRAMS.has(bg)) continue;
+        if (FUNC_CHARS.has(bg[0]) || FUNC_CHARS.has(bg[1])) continue;
+        tokens.add(bg);
+      }
     }
   }
   return [...tokens];
 }
 
 /**
- * W240：随手记按需自动召回。
- * 只从 pinned === true，或标题/标签/正文命中 text 关键词的笔记里挑 Top-K：
- * 置顶优先，其次命中分高者，同分按更新时间倒序。
- * 兼容 options.maxNotes / options.topK。
+ * W240：随手记按需自动召回（含防污染硬门槛、supersededBy 过滤与近似去重）。
  */
 export function matchNotesForText(notes, text, opts = {}) {
   const list = Array.isArray(notes) ? notes : [];
   const options = opts && typeof opts === 'object' ? opts : {};
+  const includeSuperseded = options.includeSuperseded === true;
   const rawMax = options.maxNotes !== undefined ? options.maxNotes : options.topK;
   const topK = Math.max(0, Math.min(10, Math.floor(Number(rawMax ?? AUTO_NOTES_DEFAULT_MAX))));
   if (list.length === 0 || topK === 0) return [];
@@ -723,6 +787,7 @@ export function matchNotesForText(notes, text, opts = {}) {
 
   for (const note of list) {
     if (!note || typeof note !== 'object') continue;
+    if (!includeSuperseded && note.supersededBy) continue;
     const pinned = note.pinned === true;
     const title = asText(note.title ?? '', MAX_TITLE).toLowerCase();
     const body = asText(note.body ?? note.content ?? note.text ?? '', MAX_BODY).toLowerCase();
@@ -731,6 +796,7 @@ export function matchNotesForText(notes, text, opts = {}) {
       : [];
 
     let score = 0;
+    let bodyHits = 0;
     if (needle) {
       if (title && title.length >= 2 && needle.includes(title)) score += 16;
       for (const tag of tags) {
@@ -739,11 +805,16 @@ export function matchNotesForText(notes, text, opts = {}) {
       for (const tok of tokens) {
         if (title && title.includes(tok)) score += 6;
         if (tags.some((t) => t.includes(tok))) score += 5;
-        if (body && body.includes(tok)) score += 2;
+        if (body && body.includes(tok)) {
+          bodyHits += 1;
+          score += 2;
+        }
       }
     }
 
-    if (!pinned && score <= 0) continue;
+    const minScore = Number.isFinite(Number(options.minScore)) ? Number(options.minScore) : AUTO_NOTES_MIN_SCORE;
+    // 宁缺毋滥：非置顶笔记必须达到标题/标签命中，或正文命中 >= 2 个实义词且总分 >= minScore
+    if (!pinned && (score < minScore || (score < 10 && bodyHits < 2))) continue;
     scored.push({
       note,
       pinned,
@@ -759,7 +830,15 @@ export function matchNotesForText(notes, text, opts = {}) {
     return String(a.note.id ?? '').localeCompare(String(b.note.id ?? ''));
   });
 
-  return scored.slice(0, topK).map((entry) => clone(entry.note));
+  const picked = [];
+  for (const entry of scored) {
+    if (picked.length >= topK) break;
+    const body = asText(entry.note.body ?? entry.note.content ?? entry.note.text ?? '', MAX_BODY);
+    const dup = picked.some((p) => noteBigramJaccard(p.body ?? p.content ?? p.text ?? '', body) >= 0.82);
+    if (dup) continue;
+    picked.push(clone(entry.note));
+  }
+  return picked;
 }
 
 /**

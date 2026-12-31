@@ -1,5 +1,12 @@
 import { assertCanWriteScope, filterRowsByScope, type CallerContext, type MemoryScope } from './scope-guard.ts';
 import { SelfHostedEmbedClient } from './embed-client.ts';
+import {
+  findSupersededEntryIds,
+  resolveEntryFactKey,
+  scoreDistinctiveLexical,
+  suppressNearDuplicateHits,
+  tokenizeDistinctive,
+} from './memory-governance.ts';
 
 export interface MemoryRecord {
   id: string;
@@ -8,6 +15,10 @@ export interface MemoryRecord {
   tags: string[];
   source: string;
   createdAt: number;
+  factKey?: string | null;
+  supersededBy?: string | null;
+  supersededAt?: number | null;
+  supersedes?: string[];
   embedding?: Float32Array | null;
 }
 
@@ -16,6 +27,8 @@ export interface MemoryQueryInput {
   caller: CallerContext;
   topK?: number;
   vecWeight?: number;
+  minScore?: number;
+  includeSuperseded?: boolean;
 }
 
 export interface MemoryHit {
@@ -87,6 +100,9 @@ export class VectorMemoryStore {
     content: string;
     tags?: string[];
     source?: string;
+    factKey?: string | null;
+    supersedeIds?: string[];
+    autoSupersede?: boolean;
     caller: CallerContext;
     embedding?: Float32Array | null;
   }): Promise<MemoryRecord> {
@@ -98,14 +114,44 @@ export class VectorMemoryStore {
       }
     };
     checkCapacity();
+    const tags = [...(input.tags ?? [])];
+    const resolvedFactKey = resolveEntryFactKey({
+      factKey: input.factKey,
+      tags,
+      content: input.content,
+    });
     const embedding = input.embedding !== undefined ? input.embedding : await this.embedClient.embedOne(input.content);
+    const now = Date.now();
+    const supersededIds = findSupersededEntryIds(
+      {
+        id: input.id,
+        scope: input.scope,
+        content: input.content,
+        tags,
+        factKey: resolvedFactKey,
+        supersedeIds: input.supersedeIds,
+        autoSupersede: input.autoSupersede,
+      },
+      Array.from(this.records.values()),
+    );
+    if (supersededIds.length > 0) {
+      const supSet = new Set(supersededIds);
+      for (const old of this.records.values()) {
+        if (old.scope === input.scope && supSet.has(old.id)) {
+          old.supersededBy = input.id;
+          old.supersededAt = now;
+        }
+      }
+    }
     const rec: MemoryRecord = {
       id: input.id,
       scope: input.scope,
       content: input.content,
-      tags: [...(input.tags ?? [])],
+      tags,
       source: input.source ?? 'manual',
-      createdAt: Date.now(),
+      createdAt: now,
+      ...(resolvedFactKey ? { factKey: resolvedFactKey } : {}),
+      ...(supersededIds.length > 0 ? { supersedes: supersededIds } : {}),
       embedding,
     };
     checkCapacity(); // A concurrent embedding may have filled the last slot.
@@ -114,14 +160,41 @@ export class VectorMemoryStore {
   }
 
   public async query(input: MemoryQueryInput): Promise<{ mode: 'onnx_bge' | 'bm25_fallback'; hits: MemoryHit[] }> {
-    const scoped = filterRowsByScope(Array.from(this.records.values()), input.caller);
+    const allScoped = filterRowsByScope(Array.from(this.records.values()), input.caller);
+    const scoped = input.includeSuperseded === true
+      ? allScoped
+      : allScoped.filter((r) => !r.supersededBy);
     const topK = Math.max(1, Math.min(20, Math.floor(input.topK ?? 5)));
-    const qTokens = tokenize(input.query);
-    const qVec = await this.embedClient.embedOne(input.query);
-    const w = input.vecWeight ?? Number(process.env.MEOW_VEC_WEIGHT ?? 0.5);
+    const rawQuery = String(input.query ?? '').trim();
+    const qVec = rawQuery ? await this.embedClient.embedOne(rawQuery) : null;
+    if (!rawQuery) {
+      const recent = scoped
+        .slice()
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, topK)
+        .map((row) => ({
+          id: row.id,
+          scope: row.scope,
+          content: row.content,
+          score: 1,
+          bm25Score: 1,
+          vecScore: null,
+          createdAt: row.createdAt,
+        }));
+      return { mode: this.embedClient.getHealth().mode, hits: recent };
+    }
 
-    const scored: MemoryHit[] = scoped.map((row) => {
-      const bm25Score = bm25LikeScore(qTokens, row.content);
+    const qTokens = tokenizeDistinctive(rawQuery);
+    const w = input.vecWeight ?? Number(process.env.MEOW_VEC_WEIGHT ?? 0.5);
+    const minScore = typeof input.minScore === 'number' && Number.isFinite(input.minScore)
+      ? Math.max(0, Math.min(1, input.minScore))
+      : 0.16;
+    const avgLen = scoped.reduce((sum, r) => sum + Array.from(r.content).length, 0) / Math.max(1, scoped.length);
+
+    const scored: MemoryHit[] = [];
+    for (const row of scoped) {
+      const lex = scoreDistinctiveLexical(qTokens, row.content, row.tags, avgLen);
+      const bm25Score = lex.calibrated;
       let vecScore: number | null = null;
       let score = bm25Score;
       if (qVec && row.embedding) {
@@ -129,21 +202,23 @@ export class VectorMemoryStore {
         vecScore = Math.max(0, Math.min(1, (cos - COS_LO) / COS_SPAN));
         score = (1 - w) * bm25Score + w * vecScore;
       }
-      return {
-        id: row.id,
-        scope: row.scope,
-        content: row.content,
-        score,
-        bm25Score,
-        vecScore,
-        createdAt: row.createdAt,
-      };
-    });
+      if (score >= minScore) {
+        scored.push({
+          id: row.id,
+          scope: row.scope,
+          content: row.content,
+          score,
+          bm25Score,
+          vecScore,
+          createdAt: row.createdAt,
+        });
+      }
+    }
 
     scored.sort((a, b) => b.score - a.score || b.createdAt - a.createdAt);
     return {
       mode: qVec ? 'onnx_bge' : this.embedClient.getHealth().mode,
-      hits: scored.slice(0, topK),
+      hits: suppressNearDuplicateHits(scored, (h) => h.content, topK),
     };
   }
 

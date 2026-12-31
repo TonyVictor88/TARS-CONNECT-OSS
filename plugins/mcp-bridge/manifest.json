@@ -1,0 +1,56 @@
+{
+  "contract": "v1",
+  "id": "mcp-bridge",
+  "name": "MCP 生态桥",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "new",
+  "stage": "now",
+  "order": 12,
+  "defaultEnabled": true,
+  "icon": "layers",
+  "navCategory": "adapters",
+  "topologyRole": "adapter",
+  "description": "任意标准 MCP Server 一键接入并受 TARS 动作闸/熔断管控，支持导出原生插件骨架",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/mcp-bridge/status",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/mcp-bridge/manage",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/mcp-bridge/call",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "probe-all",
+      "family": "mcp-bridge",
+      "label": "探测全部服务",
+      "style": "ghost",
+      "method": "POST",
+      "path": "/api/mcp-bridge/manage",
+      "body": { "action": "probe-all" },
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "探测中…"
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

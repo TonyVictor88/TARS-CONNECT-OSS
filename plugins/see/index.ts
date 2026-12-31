@@ -26,6 +26,8 @@ import {
 import { bridgeApi } from '../../server/data/local/bridge-client.ts';
 import { createLumineController, parseTakeoverMode, type DualGpuSnapshot, type LumineRawEvent } from './lumine-controller.ts';
 import { normalizePerceptEvent, validateActionIntent, type EmbodimentAction } from '../../server/data/local/embodiment-bus.ts';
+import { buildAvatarFrame } from '../../server/core/avatar-protocol.ts';
+import { createPassiveTimelineStore } from '../../server/core/passive-timeline.ts';
 import {
   createLiveHudBus,
   DEFAULT_LIVE_HUD_CONFIG,
@@ -5683,6 +5685,96 @@ export default {
         },
       });
     }, { readOnly: false, timeoutMs: 25_000, delegateTokenGate: true });
+
+    // Standard Avatar Broadcast Protocol (VMC / Live2D / VRM ready) + Passive Desktop Timeline (opt-in local only)
+    const seeRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const passiveTimeline = createPassiveTimelineStore({
+      filePath: path.join(seeRepoRoot, 'user-data', 'passive-timeline.jsonl'),
+      configPath: path.join(seeRepoRoot, 'user-data', 'passive-timeline.config.json'),
+    });
+
+    const currentAvatarFrame = () => {
+      const snap = hudBus.getSnapshot();
+      const lastSub = Array.isArray(snap.subtitles) && snap.subtitles.length > 0
+        ? snap.subtitles[snap.subtitles.length - 1]
+        : null;
+      const st = String(snap.agentStatus ?? '').toLowerCase();
+      return buildAvatarFrame({
+        mode: snap.config?.mode,
+        speaking: snap.pendingSpeechChunks > 0 || st === 'speaking',
+        listening: st === 'listening',
+        thinking: st === 'thinking' || st === 'working',
+        alert: st === 'error' || st === 'stopped',
+        speechText: lastSub && lastSub.role === 'assistant' ? lastSub.text : '',
+        cursorX: snap.activeReticle?.x,
+        cursorY: snap.activeReticle?.y,
+      });
+    };
+
+    ctx.addRoute('GET', '/api/see/avatar-state', async (_req, res) => {
+      ctx.json(res, 200, { ok: true, frame: currentAvatarFrame() });
+    }, { readOnly: true, cacheMs: 0, timeoutMs: 3000 });
+
+    ctx.addRoute('GET', '/api/see/avatar-stream', async (req, res) => {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      const push = () => {
+        if (res.writableEnded || res.destroyed) return;
+        res.write(`event: avatar\ndata: ${JSON.stringify(currentAvatarFrame())}\n\n`);
+      };
+      push();
+      const timer = setInterval(push, 250);
+      const cleanup = () => {
+        clearInterval(timer);
+        activeSseClients.delete(clientRef);
+      };
+      const clientRef = { end: () => { cleanup(); try { res.end(); } catch (err) { void err; } } };
+      activeSseClients.add(clientRef);
+      req.on('close', cleanup);
+      res.on('close', cleanup);
+    }, { readOnly: true, timeoutMs: 0 });
+
+    ctx.addRoute('GET', '/api/see/timeline', async (req, res) => {
+      const sp = new URL(String(req.url ?? '/'), 'http://127.0.0.1').searchParams;
+      const q = sp.get('q') ?? '';
+      const source = sp.get('source') ?? '';
+      const limit = Number(sp.get('limit') ?? 30);
+      const sinceMs = Number(sp.get('sinceMs') ?? 0);
+      ctx.json(res, 200, {
+        ok: true,
+        config: passiveTimeline.getConfig(),
+        total: passiveTimeline.count(),
+        entries: passiveTimeline.query({
+          query: q || undefined,
+          source: source || undefined,
+          sinceMs: Number.isFinite(sinceMs) && sinceMs > 0 ? sinceMs : undefined,
+          limit: Number.isFinite(limit) && limit > 0 ? limit : 30,
+        }),
+      });
+    }, { readOnly: true, cacheMs: 0, timeoutMs: 4000 });
+
+    ctx.addRoute('POST', '/api/see/timeline/config', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['config', 'timeline-config'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const obj = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
+          const next = passiveTimeline.setConfig({
+            enabled: typeof obj.enabled === 'boolean' ? obj.enabled : undefined,
+            minIntervalMs: Number.isFinite(Number(obj.minIntervalMs)) ? Number(obj.minIntervalMs) : undefined,
+            maxEntries: Number.isFinite(Number(obj.maxEntries)) ? Number(obj.maxEntries) : undefined,
+            retentionDays: Number.isFinite(Number(obj.retentionDays)) ? Number(obj.retentionDays) : undefined,
+          });
+          ctx.json(res, 200, { ok: true, config: next });
+        },
+      });
+    }, { readOnly: false, timeoutMs: 5000, delegateTokenGate: true });
   },
   onDisable() {
     try { activeLiveCleanup?.(); } catch { /* ignore */ }

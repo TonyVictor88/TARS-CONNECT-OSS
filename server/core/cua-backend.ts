@@ -167,3 +167,59 @@ export function mergeExternalMarks(
   }
   return out;
 }
+
+export interface GroundedTargetResult {
+  readonly source: 'uia-exact' | 'uia-fuzzy' | 'ocr' | 'external-grounding';
+  readonly x: number;
+  readonly y: number;
+  readonly markId?: number;
+  readonly label?: string;
+}
+
+/**
+ * Deterministic grounding cascade:
+ *   1. Exact UIA/OmniParser mark label match
+ *   2. Fuzzy substring mark match
+ *   3. Optional OCR word-box callback
+ *   4. Optional specialized GUI grounding model callback (e.g. UI-TARS / OmniParser V2)
+ */
+export async function resolveGroundedTarget(
+  intent: string,
+  marks: readonly BoundingBoxMark[],
+  deps: {
+    ocrLookup?: (intent: string) => Promise<{ x: number; y: number; label?: string } | null>;
+    externalGround?: (intent: string) => Promise<{ x: number; y: number; label?: string } | null>;
+  } = {},
+): Promise<GroundedTargetResult | null> {
+  const q = String(intent ?? '').trim().toLowerCase();
+  if (!q) return null;
+
+  const exact = marks.find((m) => m.name.trim().toLowerCase() === q);
+  if (exact) {
+    return { source: 'uia-exact', x: exact.cx, y: exact.cy, markId: exact.id, label: exact.name };
+  }
+
+  const fuzzy = marks.find((m) => {
+    const n = m.name.trim().toLowerCase();
+    return n.length >= 2 && (n.includes(q) || q.includes(n));
+  });
+  if (fuzzy) {
+    return { source: 'uia-fuzzy', x: fuzzy.cx, y: fuzzy.cy, markId: fuzzy.id, label: fuzzy.name };
+  }
+
+  if (deps.ocrLookup) {
+    const ocr = await deps.ocrLookup(intent);
+    if (ocr && Number.isFinite(ocr.x) && Number.isFinite(ocr.y)) {
+      return { source: 'ocr', x: ocr.x, y: ocr.y, label: ocr.label ?? intent };
+    }
+  }
+
+  if (deps.externalGround) {
+    const ext = await deps.externalGround(intent);
+    if (ext && Number.isFinite(ext.x) && Number.isFinite(ext.y)) {
+      return { source: 'external-grounding', x: ext.x, y: ext.y, label: ext.label ?? intent };
+    }
+  }
+
+  return null;
+}

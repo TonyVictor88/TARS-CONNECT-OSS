@@ -6,6 +6,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { assertCanWriteScope, filterRowsByScope, type CallerContext, type MemoryScope } from './scope-guard.ts';
+import {
+  findSupersededEntryIds,
+  resolveEntryFactKey,
+  scoreDistinctiveLexical,
+  suppressNearDuplicateHits,
+  tokenizeDistinctive,
+} from './memory-governance.ts';
 
 export type SaveLayer = 'L1-self' | 'L2-episodic' | 'L3-social' | 'L4-blackboard';
 
@@ -30,6 +37,14 @@ export interface EpisodicEntry {
   source: string;
   createdAt: number;
   locked?: boolean;
+  /** Optional normalized fact slot key for automatic superseding when facts change. */
+  factKey?: string | null;
+  /** ID of the newer entry that superseded this stale fact (excluded from default recall). */
+  supersededBy?: string | null;
+  /** Timestamp (ms) when this entry was superseded. */
+  supersededAt?: number | null;
+  /** IDs of older entries that this entry replaced. */
+  supersedes?: string[];
   /** Number of times this memory was genuinely cited/recalled into context. */
   citeCount?: number;
   /** Last timestamp (ms) this memory was cited; defaults to createdAt for decay. */
@@ -423,6 +438,9 @@ export class TarsSaveBus {
     moodTag?: string | null;
     source?: string;
     locked?: boolean;
+    factKey?: string | null;
+    supersedeIds?: string[];
+    autoSupersede?: boolean;
     caller: CallerContext;
   }): EpisodicEntry {
     assertCanWriteScope(input.scope, input.caller);
@@ -431,15 +449,46 @@ export class TarsSaveBus {
     const dir = this.slotDir(slotId);
     const filePath = path.join(dir, 'L2-episodic', 'entries.json');
     const entries = readJson<EpisodicEntry[]>(filePath, []);
+    const tags = Array.isArray(input.tags) ? input.tags.map((t) => String(t).trim()).filter(Boolean) : [];
+    const now = Date.now();
+    const entryId = input.id && input.id.trim() ? input.id.trim() : `mem_${randomUUID()}`;
+    const resolvedFactKey = resolveEntryFactKey({
+      factKey: input.factKey,
+      tags,
+      content,
+    });
+    const supersededIds = findSupersededEntryIds(
+      {
+        id: entryId,
+        scope: input.scope,
+        content,
+        tags,
+        factKey: resolvedFactKey,
+        supersedeIds: input.supersedeIds,
+        autoSupersede: input.autoSupersede,
+      },
+      entries,
+    );
+    if (supersededIds.length > 0) {
+      const supSet = new Set(supersededIds);
+      for (const old of entries) {
+        if (supSet.has(old.id) && !old.locked) {
+          old.supersededBy = entryId;
+          old.supersededAt = now;
+        }
+      }
+    }
     const entry: EpisodicEntry = {
-      id: input.id && input.id.trim() ? input.id.trim() : `mem_${randomUUID()}`,
+      id: entryId,
       scope: input.scope,
       content,
-      tags: Array.isArray(input.tags) ? input.tags.map((t) => String(t).trim()).filter(Boolean) : [],
+      tags,
       moodTag: input.moodTag ?? null,
       source: String(input.source ?? 'manual'),
-      createdAt: Date.now(),
+      createdAt: now,
       locked: Boolean(input.locked),
+      ...(resolvedFactKey ? { factKey: resolvedFactKey } : {}),
+      ...(supersededIds.length > 0 ? { supersedes: supersededIds } : {}),
     };
     const existingIdx = entries.findIndex((e) => e.id === entry.id && e.scope === entry.scope);
     if (existingIdx >= 0) {
@@ -463,6 +512,9 @@ export class TarsSaveBus {
     moodTag?: string | null;
     source?: string;
     locked?: boolean;
+    factKey?: string | null;
+    supersedeIds?: string[];
+    autoSupersede?: boolean;
     caller: CallerContext;
   }): EpisodicEntry {
     return this.withSlotLock(slotId, () => this.rememberUnlocked(slotId, input));
@@ -474,15 +526,20 @@ export class TarsSaveBus {
     topK?: number;
     nowMs?: number;
     useDynamicWeight?: boolean;
+    includeSuperseded?: boolean;
+    minScore?: number;
   }): SaveSearchHit[] {
     const dir = this.slotDir(slotId);
     const entries = readJson<EpisodicEntry[]>(path.join(dir, 'L2-episodic', 'entries.json'), []);
-    const allowed = filterRowsByScope(entries, input.caller);
-    const qTokens = tokenize(input.query ?? '');
+    const scoped = filterRowsByScope(entries, input.caller);
+    const allowed = input.includeSuperseded === true
+      ? scoped
+      : scoped.filter((e) => !e.supersededBy);
+    const rawQuery = String(input.query ?? '').trim();
     const topK = Math.max(1, Math.min(50, Math.floor(input.topK ?? 8)));
     const useDynamic = input.useDynamicWeight !== false;
     const nowMs = input.nowMs ?? Date.now();
-    if (!qTokens.length) {
+    if (!rawQuery) {
       return allowed
         .slice()
         .sort((a, b) => b.createdAt - a.createdAt)
@@ -492,16 +549,26 @@ export class TarsSaveBus {
           score: useDynamic ? computeDynamicMemoryFactor(entry, nowMs) : 1,
         }));
     }
-    const avgDocLen = allowed.reduce((sum, e) => sum + e.content.length, 0) / Math.max(1, allowed.length);
-    return allowed
+    const qTokens = tokenizeDistinctive(rawQuery);
+    if (!qTokens.distinctive.length) {
+      return [];
+    }
+    const minScore = typeof input.minScore === 'number' && Number.isFinite(input.minScore)
+      ? Math.max(0, input.minScore)
+      : 0.18;
+    const avgDocLen = allowed.reduce((sum, e) => sum + Array.from(e.content).length, 0) / Math.max(1, allowed.length);
+    const scored = allowed
       .map((entry) => {
-        const base = computeBm25Score(qTokens, `${entry.content} ${entry.tags.join(' ')}`, avgDocLen);
+        const lex = scoreDistinctiveLexical(qTokens, entry.content, entry.tags, avgDocLen);
+        if (lex.matchedCount === 0 || lex.calibrated < minScore) {
+          return { entry, score: 0 };
+        }
         const factor = useDynamic ? computeDynamicMemoryFactor(entry, nowMs) : 1;
-        return { entry, score: base > 0 ? base * factor : 0 };
+        return { entry, score: lex.calibrated * factor };
       })
-      .filter((h) => h.score > 0)
-      .sort((a, b) => b.score - a.score || b.entry.createdAt - a.entry.createdAt)
-      .slice(0, topK);
+      .filter((h) => h.score >= minScore)
+      .sort((a, b) => b.score - a.score || b.entry.createdAt - a.entry.createdAt);
+    return suppressNearDuplicateHits(scored, (h) => h.entry.content, topK);
   }
 
   /**

@@ -123,6 +123,9 @@ export function createSavesApiHandler(options?: {
           moodTag: typeof body.moodTag === 'string' ? body.moodTag : null,
           source: typeof body.source === 'string' ? body.source : 'console',
           locked: Boolean(body.locked),
+          factKey: typeof body.factKey === 'string' ? body.factKey : undefined,
+          supersedeIds: Array.isArray(body.supersedeIds) ? body.supersedeIds.map(String) : undefined,
+          autoSupersede: typeof body.autoSupersede === 'boolean' ? body.autoSupersede : undefined,
           caller: OWNER_CONSOLE_CALLER,
         });
         sendJson(res, 200, { ok: true, entry });
@@ -137,6 +140,8 @@ export function createSavesApiHandler(options?: {
           query: String(body.query ?? ''),
           topK: typeof body.topK === 'number' ? body.topK : 8,
           recordCitations: body.recordCitations === true,
+          includeSuperseded: body.includeSuperseded === true,
+          minScore: typeof body.minScore === 'number' ? body.minScore : undefined,
           caller: OWNER_CONSOLE_CALLER,
         });
         sendJson(res, 200, { ok: true, slotId, ...result });

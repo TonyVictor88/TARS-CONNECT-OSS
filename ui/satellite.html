@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TARS Satellite · 轻量跨端浮窗</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    .sat-hud-orb {
+      width: 112px;
+      height: 112px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .sat-hud-orb svg {
+      width: 104px;
+      height: 104px;
+    }
+    .sat-caption {
+      width: min(680px, 94vw);
+      min-height: 52px;
+      padding: 12px 16px;
+      background: var(--bg-2);
+      border: 1px solid var(--line);
+      color: var(--fg);
+      font-size: 16px;
+      line-height: 1.5;
+      text-align: center;
+    }
+    .sat-panel {
+      width: min(680px, 94vw);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px;
+      background: var(--bg-2);
+      border: 1px solid var(--line);
+    }
+    .sat-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .sat-row input {
+      flex: 1 1 180px;
+      padding: 8px 10px;
+      background: var(--bg);
+      color: var(--fg);
+      border: 1px solid var(--line);
+      font-size: 13px;
+    }
+    .sat-row button {
+      padding: 8px 14px;
+      background: var(--bg);
+      color: var(--fg);
+      border: 1px solid var(--led);
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .sat-meta {
+      font-size: 12px;
+      color: var(--fg-3);
+    }
+  </style>
+</head>
+<body>
+  <div id="sat-orb" class="sat-hud-orb" title="TARS 卫星状态几何体">
+    <svg viewBox="0 0 100 100" aria-label="TARS 状态菱形">
+      <polygon id="sat-outer" points="50,6 94,50 50,94 6,50" fill="none" stroke="var(--led)" stroke-width="4" />
+      <polygon id="sat-inner" points="50,30 70,50 50,70 30,50" fill="var(--led)" />
+    </svg>
+  </div>
+  <div id="sat-caption" class="sat-caption">未连接主脑 · 请输入 6 位配对码接入家里主机</div>
+  <div id="sat-pair-box" class="sat-panel">
+    <div class="sat-row">
+      <input id="sat-name" type="text" placeholder="终端名称（如 Office Mac）" />
+      <input id="sat-code" type="text" maxlength="6" placeholder="6 位配对码" />
+      <button id="sat-btn-pair" type="button">配对接入</button>
+    </div>
+    <div id="sat-status" class="sat-meta">支持 Safari / Chrome / 手机浏览器，零安装接入主脑。</div>
+  </div>
+  <div id="sat-chat-box" class="sat-panel" hidden>
+    <div class="sat-row">
+      <input id="sat-msg" type="text" placeholder="输入消息或点右侧语音..." />
+      <button id="sat-btn-voice" type="button">语音</button>
+      <button id="sat-btn-send" type="button">发送</button>
+      <button id="sat-btn-reset" type="button">解绑</button>
+    </div>
+    <div id="sat-chat-meta" class="sat-meta">已连接</div>
+  </div>
+  <script src="/satellite.js"></script>
+</body>
+</html>

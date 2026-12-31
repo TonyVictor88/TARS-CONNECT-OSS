@@ -47,7 +47,15 @@ export function createMemoryApiHandler(store = new VectorMemoryStore()) {
       // Do not trust caller identity from request body; legacy /api/memory/* operates in public loopback scope.
       const caller = LOOPBACK_PUBLIC_CALLER;
       const topK = typeof body.topK === 'number' ? body.topK : 5;
-      const resData = await store.query({ query, caller, topK });
+      const minScore = typeof body.minScore === 'number' ? body.minScore : undefined;
+      const includeSuperseded = body.includeSuperseded === true;
+      const resData = await store.query({
+        query,
+        caller,
+        topK,
+        ...(minScore !== undefined ? { minScore } : {}),
+        ...(includeSuperseded ? { includeSuperseded } : {}),
+      });
       sendJson(res, 200, { ok: true, ...resData });
       return true;
     }
@@ -62,9 +70,18 @@ export function createMemoryApiHandler(store = new VectorMemoryStore()) {
           content: String(body.content ?? ''),
           tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
           source: String(body.source ?? 'api'),
+          factKey: typeof body.factKey === 'string' ? body.factKey : undefined,
+          supersedeIds: Array.isArray(body.supersedeIds) ? body.supersedeIds.map(String) : undefined,
+          autoSupersede: typeof body.autoSupersede === 'boolean' ? body.autoSupersede : undefined,
           caller,
         });
-        sendJson(res, 200, { ok: true, id: rec.id, scope: rec.scope });
+        sendJson(res, 200, {
+          ok: true,
+          id: rec.id,
+          scope: rec.scope,
+          ...(rec.factKey ? { factKey: rec.factKey } : {}),
+          ...(rec.supersedes ? { supersedes: rec.supersedes } : {}),
+        });
       } catch (err) {
         if ((err as { code?: string })?.code === 'MEMORY_FULL') {
           sendJson(res, 507, { ok: false, error: 'MEMORY_FULL' });

@@ -215,6 +215,8 @@ const features: FeatureGetter = (featureId) => {
 
 const MIME: Record<string, string> = {
   'index.html': 'text/html; charset=utf-8',
+  'satellite.html': 'text/html; charset=utf-8',
+  'satellite.js': 'text/javascript; charset=utf-8',
   'styles.css': 'text/css; charset=utf-8',
   'app.js': 'text/javascript; charset=utf-8',
   'motion.css': 'text/css; charset=utf-8',

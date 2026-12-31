@@ -9,6 +9,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { CallerContext } from './scope-guard.ts';
 import { TarsSaveBus, type EpisodicEntry, type SaveSearchHit } from './tars-save.ts';
+import { suppressNearDuplicateHits } from './memory-governance.ts';
 
 export type EmbedFn = (text: string) => Promise<Float32Array | null>;
 
@@ -19,6 +20,8 @@ export interface TarsMemoryEngineOptions {
   vecWeight?: number;
   /** Max missing vectors computed inline per query to bound tail latency (default 20). */
   inlineEmbedMax?: number;
+  /** Hard minimum final score in [0, 1] required to return a hit (default 0.16). */
+  minScore?: number;
 }
 
 export interface HybridMemoryHit {
@@ -70,12 +73,16 @@ export class TarsMemoryEngine {
   private readonly embedOne?: EmbedFn;
   private readonly vecWeight: number;
   private readonly inlineEmbedMax: number;
+  private readonly minScore: number;
 
   constructor(bus: TarsSaveBus, options: TarsMemoryEngineOptions = {}) {
     this.bus = bus;
     this.embedOne = options.embedOne;
     this.vecWeight = clampWeight(options.vecWeight);
     this.inlineEmbedMax = Math.max(0, Math.floor(options.inlineEmbedMax ?? DEFAULT_INLINE_EMBED_MAX));
+    this.minScore = typeof options.minScore === 'number' && Number.isFinite(options.minScore)
+      ? Math.max(0, Math.min(1, options.minScore))
+      : 0.16;
   }
 
   private vectorCachePath(slotId: string): string {
@@ -116,16 +123,17 @@ export class TarsMemoryEngine {
   }
 
   private toPureHits(bm25Hits: SaveSearchHit[]): HybridMemoryHit[] {
-    let maxScore = 0;
-    for (const h of bm25Hits) {
-      if (h.score > maxScore) maxScore = h.score;
-    }
-    return bm25Hits.map((h) => ({
-      entry: h.entry,
-      score: maxScore > 0 ? h.score / maxScore : 0,
-      bm25Norm: maxScore > 0 ? h.score / maxScore : 0,
-      vecCos: null,
-    }));
+    // Use calibrated absolute score (capped to [0, 1]) instead of dividing by maxScore,
+    // so weak residual hits never get artificially inflated to 1.0.
+    return bm25Hits.map((h) => {
+      const clamped = Math.max(0, Math.min(1, h.score));
+      return {
+        entry: h.entry,
+        score: clamped,
+        bm25Norm: clamped,
+        vecCos: null,
+      };
+    });
   }
 
   public async remember(slotId: string, input: {
@@ -136,6 +144,9 @@ export class TarsMemoryEngine {
     moodTag?: string | null;
     source?: string;
     locked?: boolean;
+    factKey?: string | null;
+    supersedeIds?: string[];
+    autoSupersede?: boolean;
     caller: CallerContext;
   }): Promise<EpisodicEntry> {
     const entry = this.bus.remember(slotId, input);
@@ -157,17 +168,28 @@ export class TarsMemoryEngine {
     caller: CallerContext;
     topK?: number;
     recordCitations?: boolean;
+    includeSuperseded?: boolean;
+    minScore?: number;
   }): Promise<HybridSearchResult> {
     const topK = Math.max(1, Math.min(50, Math.floor(input.topK ?? 8)));
     const candidateLimit = Math.min(50, Math.max(topK * 3, 15));
+    const effectiveMin = typeof input.minScore === 'number' && Number.isFinite(input.minScore)
+      ? Math.max(0, Math.min(1, input.minScore))
+      : this.minScore;
     const bm25Hits = this.bus.search(slotId, {
       query: input.query,
       caller: input.caller,
       topK: candidateLimit,
+      includeSuperseded: input.includeSuperseded,
+      minScore: effectiveMin,
     });
 
     if (!bm25Hits.length || !this.embedOne || !String(input.query ?? '').trim()) {
-      const topHits = this.toPureHits(bm25Hits).slice(0, topK);
+      const topHits = suppressNearDuplicateHits(
+        this.toPureHits(bm25Hits).filter((h) => !String(input.query ?? '').trim() || h.score >= effectiveMin),
+        (h) => h.entry.content,
+        topK,
+      );
       if (input.recordCitations && topHits.length > 0) {
         this.bus.recordCitation(slotId, topHits.map((h) => h.entry.id));
       }
@@ -181,24 +203,24 @@ export class TarsMemoryEngine {
       qVec = null;
     }
     if (!qVec || qVec.length === 0) {
-      const topHits = this.toPureHits(bm25Hits).slice(0, topK);
+      const topHits = suppressNearDuplicateHits(
+        this.toPureHits(bm25Hits).filter((h) => h.score >= effectiveMin),
+        (h) => h.entry.content,
+        topK,
+      );
       if (input.recordCitations && topHits.length > 0) {
         this.bus.recordCitation(slotId, topHits.map((h) => h.entry.id));
       }
       return { mode: 'bm25', hits: topHits };
     }
 
-    let maxBm = 0;
-    for (const h of bm25Hits) {
-      if (h.score > maxBm) maxBm = h.score;
-    }
     const cache = this.loadVectorCache(slotId);
     let cacheDirty = false;
     let inlineBudget = this.inlineEmbedMax;
     const mixed: HybridMemoryHit[] = [];
 
     for (const h of bm25Hits) {
-      const bm25Norm = maxBm > 0 ? h.score / maxBm : 0;
+      const bm25Norm = Math.max(0, Math.min(1, h.score));
       const docHash = this.entryTextHash(h.entry);
       const cached = cache[h.entry.id];
       let dVec: Float32Array | null = cached && cached.hash === docHash && Array.isArray(cached.vec) && cached.vec.length === qVec.length
@@ -221,7 +243,9 @@ export class TarsMemoryEngine {
       const rawCos = dVec ? cosine(qVec, dVec) : null;
       const mapped = rawCos !== null ? mapCosine(rawCos) : 0;
       const finalScore = (1 - this.vecWeight) * bm25Norm + this.vecWeight * mapped;
-      mixed.push({ entry: h.entry, score: finalScore, bm25Norm, vecCos: rawCos });
+      if (finalScore >= effectiveMin || bm25Norm >= Math.max(0.28, effectiveMin)) {
+        mixed.push({ entry: h.entry, score: finalScore, bm25Norm, vecCos: rawCos });
+      }
     }
 
     if (cacheDirty) {
@@ -231,7 +255,7 @@ export class TarsMemoryEngine {
     }
 
     mixed.sort((a, b) => b.score - a.score || b.entry.createdAt - a.entry.createdAt);
-    const finalHits = mixed.slice(0, topK);
+    const finalHits = suppressNearDuplicateHits(mixed, (h) => h.entry.content, topK);
     if (input.recordCitations && finalHits.length > 0) {
       this.bus.recordCitation(slotId, finalHits.map((h) => h.entry.id));
     }

@@ -14,6 +14,7 @@ export type TtsEngineId =
   | 'breeze'
   | 'gpt-sovits'
   | 'openai-compat'
+  | 'system-native'
   | 'none';
 
 export interface TtsModelOption {
@@ -110,6 +111,21 @@ export const TTS_ENGINE_CATALOG: readonly TtsEngineSpec[] = [
     summary: '对接任意本地 OpenAI /v1/audio/speech 兼容服务端（Kokoro / Piper / Edge 桥等）。',
   },
   {
+    id: 'system-native',
+    name: '系统零依赖原生语音（Win SAPI / macOS say / sherpa-onnx）',
+    defaultEndpoint: 'local://system-native',
+    defaultModel: 'native',
+    models: [{ id: 'native', label: 'native（0 GB GPU · 零 Python 即开即用）' }],
+    vramHint: '0 GB（纯 CPU）',
+    latencyHint: '无需启动常驻服务，直接调用系统语音或单文件 sherpa-onnx',
+    supportsRefClone: false,
+    supportsInstruction: false,
+    supportsModelSwitch: false,
+    repo: 'https://github.com/k2-fsa/sherpa-onnx',
+    license: 'Apache-2.0',
+    summary: '零 Python 兜底方案：新装机无需配置 CUDA/Conda，直接合成 16-bit WAV；若 tools/voice/ 放置 sherpa-onnx 单文件二进制则自动优先使用。',
+  },
+  {
     id: 'none',
     name: '离线占位（禁用合成）',
     defaultEndpoint: '-',
@@ -168,7 +184,7 @@ export function sanitizeTtsEngineConfig(
 
   const spec = getEngineSpec(provider)!;
   let endpoint = providerChanged ? spec.defaultEndpoint : base.endpoint;
-  if ('endpoint' in input && input.endpoint !== undefined && provider !== 'none') {
+  if ('endpoint' in input && input.endpoint !== undefined && provider !== 'none' && provider !== 'system-native') {
     const rawEp = String(input.endpoint).trim();
     if (rawEp !== '') {
       const checked = normalizeLoopbackEndpoint(rawEp, spec.defaultEndpoint);

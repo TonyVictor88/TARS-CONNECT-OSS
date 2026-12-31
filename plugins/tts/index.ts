@@ -34,6 +34,7 @@ import {
   type PersistedTtsEngineConfig,
   type TtsEngineId,
 } from '../../server/core/tts-providers.ts';
+import { getZeroPythonVoiceHealth, synthesizeZeroPythonTts } from '../../server/core/zero-python-voice.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const ENGINE_CFG_FILE = path.join(REPO_ROOT, 'user-data', 'tts-engine.json');
@@ -53,6 +54,15 @@ function resolveDeclaredTtsService() {
     return {
       label: 'TTS（已禁用）',
       sub: '离线占位 · 未启用推理',
+      ports: [] as readonly number[],
+      locatePorts: [] as readonly number[],
+      cmdlineKeywords: [] as readonly string[],
+    };
+  }
+  if (cfg.provider === 'system-native') {
+    return {
+      label: '系统原生零依赖 TTS',
+      sub: 'Win SAPI / macOS say / sherpa-onnx · 0 GB',
       ports: [] as readonly number[],
       locatePorts: [] as readonly number[],
       cmdlineKeywords: [] as readonly string[],
@@ -1436,6 +1446,25 @@ export default {
         }
         if (charLen(rawText) > MAX_TEXT_CHARS) {
           ctx.json(res, 400, { ok: false, error: 'text_too_long', max: MAX_TEXT_CHARS });
+          return;
+        }
+
+        /* zero-python system-native direct synthesis (works without refs.json / Python / CUDA) */
+        const activeEngineCfg = loadPersistedTtsEngine(ENGINE_CFG_FILE);
+        if (activeEngineCfg?.provider === 'system-native' || body.provider === 'system-native') {
+          const zRes = await synthesizeZeroPythonTts(rawText, {
+            voice: typeof body.voice === 'string' ? body.voice : undefined,
+          });
+          if (!zRes.ok || !zRes.wavBuffer) {
+            ctx.json(res, 503, {
+              ok: false,
+              error: zRes.error || 'system_native_tts_failed',
+              engine: zRes.engine,
+              voiceHealth: getZeroPythonVoiceHealth(),
+            });
+            return;
+          }
+          ctx.send(res, 200, zRes.wavBuffer, 'audio/wav');
           return;
         }
 

@@ -1,0 +1,61 @@
+{
+  "contract": "v1",
+  "id": "satellite",
+  "name": "跨端卫星",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "new",
+  "stage": "now",
+  "order": 11,
+  "defaultEnabled": true,
+  "icon": "monitor",
+  "navCategory": "adapters",
+  "topologyRole": "adapter",
+  "description": "轻量跨平台卫星网关（办公室 Mac / Windows / PWA 菱形浮窗远程接入家里主脑）",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/satellite/status",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/satellite/events",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/satellite/admin",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/satellite/client",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "mint-code",
+      "family": "satellite",
+      "label": "生成配对码",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/satellite/admin",
+      "body": { "action": "mint-code" },
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "生成中…"
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  }
+}

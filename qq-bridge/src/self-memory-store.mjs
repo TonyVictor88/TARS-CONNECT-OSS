@@ -139,6 +139,9 @@ function normalizeEntry(raw) {
     text,
     pinned: raw.pinned === true,
     tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
+    ...(typeof raw.factKey === 'string' && raw.factKey.trim() ? { factKey: raw.factKey.trim() } : {}),
+    ...(typeof raw.supersededBy === 'string' && raw.supersededBy.trim() ? { supersededBy: raw.supersededBy.trim() } : {}),
+    ...(typeof raw.supersededAt === 'string' && raw.supersededAt.trim() ? { supersededAt: raw.supersededAt.trim() } : {}),
     updatedAt: String(raw.updatedAt ?? new Date().toISOString()),
   };
 }
@@ -345,7 +348,7 @@ export function formatPinnedSelfSummary(storePath, maxChars = DEFAULT_MAX_CHARS)
   if (!Number.isFinite(limit) || limit <= 0) limit = DEFAULT_MAX_CHARS;
 
   const { entries } = readSelfMemory(resolvedPath);
-  const pinned = entries.filter((e) => e.pinned === true);
+  const pinned = entries.filter((e) => e.pinned === true && !e.supersededBy);
   pinned.sort(byPinnedThenUpdatedDesc);
 
   const ELLIPSIS = '…';
@@ -391,10 +394,11 @@ function matchesEntry(entry, token) {
  * 置顶优先，同置顶组内按 updatedAt 倒序；query 为空（含纯空格）时返回最近 limit 条。
  * 返回 { total, items }：total = 命中总数，items = 至多 limit 条。
  */
-export function querySelfMemories(query, { limit = DEFAULT_LIMIT, storePath, excludeOwnerPrivate = false } = {}) {
+export function querySelfMemories(query, { limit = DEFAULT_LIMIT, storePath, excludeOwnerPrivate = false, includeSuperseded = false } = {}) {
   const q = String(query ?? '').trim();
   const store = readStoreStrict(storePath);
-  const entries = excludeOwnerPrivate ? store.entries.filter(e => !ownerPrivate(e)) : store.entries;
+  let entries = excludeOwnerPrivate ? store.entries.filter(e => !ownerPrivate(e)) : store.entries;
+  if (!includeSuperseded) entries = entries.filter(e => !e.supersededBy);
 
   let matched;
   if (!q) {
@@ -414,7 +418,7 @@ export function querySelfMemories(query, { limit = DEFAULT_LIMIT, storePath, exc
  * 新增或更新一条自记忆。先过隐私闸：命中即抛 SelfMemoryError(code=PRIVACY_GUARD_REJECTED) 且不落盘。
  * 合法时原子写入，返回写入后的条目（含 id/updatedAt/pinned/tags/category）。
  */
-export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, storePath, scope, visibility, private: isPrivate } = {}) {
+export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, storePath, scope, visibility, private: isPrivate, factKey, supersedeId } = {}) {
   const cleanText = String(text ?? '').trim();
   if (!cleanText) throw new SelfMemoryError('条目 text 不能为空', 'BAD_TEXT');
 
@@ -436,6 +440,11 @@ export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, st
   const store = readStoreStrict(storePath);
   const nowIso = new Date().toISOString();
   const trimmedId = id ? String(id).trim() : '';
+  const normFactKey = typeof factKey === 'string' && factKey.trim()
+    ? factKey.trim().toLowerCase().replace(/[\s_]+/g, '-')
+    : '';
+  const trimSupersedeId = typeof supersedeId === 'string' ? supersedeId.trim() : '';
+  const resolvedCategory = category ? String(category) : 'general';
   const existingIdx = trimmedId ? store.entries.findIndex((e) => e.id === trimmedId) : -1;
 
   let entry;
@@ -449,6 +458,7 @@ export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, st
       text: cleanText,
       pinned: pinned === undefined ? old.pinned : pinned === true,
       tags: Array.isArray(tags) ? tags.map(String) : old.tags,
+      ...(normFactKey ? { factKey: normFactKey } : (old.factKey ? { factKey: old.factKey } : {})),
       updatedAt: nowIso,
     };
     store.entries[existingIdx] = entry;
@@ -456,13 +466,28 @@ export function upsertSelfMemory({ id, category, text, pinned, tags, ownerQQ, st
     entry = {
       ...visibilityFields({ scope, visibility, private: isPrivate }),
       id: trimmedId || generateId(),
-      category: category ? String(category) : 'general',
+      category: resolvedCategory,
       text: cleanText,
       pinned: pinned === true,
       tags: Array.isArray(tags) ? tags.map(String) : [],
+      ...(normFactKey ? { factKey: normFactKey } : {}),
       updatedAt: nowIso,
     };
     store.entries.push(entry);
+  }
+
+  // Fact superseding: mark older active non-seed entries in the same category with same factKey / explicit supersedeId
+  for (const prev of store.entries) {
+    if (!prev || prev.id === entry.id || prev.id === SEED_ENTRY.id || prev.supersededBy) continue;
+    const hitExplicit = trimSupersedeId && prev.id === trimSupersedeId;
+    const hitFactKey = normFactKey
+      && prev.category === entry.category
+      && String(prev.factKey || '').toLowerCase() === normFactKey
+      && prev.text !== entry.text;
+    if (hitExplicit || hitFactKey) {
+      prev.supersededBy = entry.id;
+      prev.supersededAt = nowIso;
+    }
   }
 
   writeStore(storePath, store);

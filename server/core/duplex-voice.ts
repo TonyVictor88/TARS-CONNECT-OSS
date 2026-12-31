@@ -57,17 +57,19 @@ export function splitTtsSentences(rawText, { firstChunkMaxChars = 24, chunkMaxCh
 }
 
 export type EarlyTurnDecision =
-  | { readonly decision: 'wait_more'; readonly reason: string }
-  | { readonly decision: 'act_now'; readonly reason: string }
-  | { readonly decision: 'abort_and_revise'; readonly reason: string };
+  | { readonly decision: 'wait_more'; readonly reason: string; readonly backchannelHint?: boolean }
+  | { readonly decision: 'act_now'; readonly reason: string; readonly backchannelHint?: boolean }
+  | { readonly decision: 'abort_and_revise'; readonly reason: string; readonly backchannelHint?: boolean };
 
 const REVISION_RE = /(?:不对|不是|改成|换成|算了|停一下|等等|先别|cancel|wait|actually|no[, ])/i;
 const COMPLETE_PUNCT_RE = /[。！？!?]$/;
 const ACTION_START_RE = /^(?:打开|点击|关闭|计算|算一下|帮我|切换|输入|写|查|搜索|open|click|close|calc)/i;
+const THINKING_PAUSE_RE = /(?:[…]+|\.{3,}|(?:嗯+|呃+|就是说|我想想|让我想想|然后呢|因为|如果|虽然|但是|不过|所以|比如|首先|第一|\bum+\b|\buh+\b|let\s+me\s+think|because|if|so|well))$/i;
 
 /**
- * Deterministic pre-gate for streaming ASR partial text (zero LLM cost).
- * Lets clear commands start early and mid-sentence corrections abort prior actions immediately.
+ * Deterministic semantic pre-gate for streaming ASR partial text (zero LLM cost).
+ * Lets clear commands start early, mid-sentence corrections abort prior actions immediately,
+ * and extends silence hold up to 1350ms when the user is clearly pausing mid-thought.
  */
 export function evaluateEarlyTurnDecision(input: {
   partialText: string;
@@ -81,7 +83,19 @@ export function evaluateEarlyTurnDecision(input: {
   if (input.hasActiveAction && REVISION_RE.test(text)) {
     return { decision: 'abort_and_revise', reason: 'user_correction_detected' };
   }
-  if (COMPLETE_PUNCT_RE.test(text) || silence >= 700) {
+  if (COMPLETE_PUNCT_RE.test(text)) {
+    return { decision: 'act_now', reason: 'utterance_boundary_reached' };
+  }
+  // Semantic turn-hold: avoid interrupting thinking pauses / open clauses until 1350ms
+  const isThinkingPause = THINKING_PAUSE_RE.test(text);
+  if (isThinkingPause && silence < 1350) {
+    return {
+      decision: 'wait_more',
+      reason: 'semantic_thinking_pause',
+      ...(silence >= 650 ? { backchannelHint: true } : {}),
+    };
+  }
+  if (silence >= 700) {
     return { decision: 'act_now', reason: 'utterance_boundary_reached' };
   }
   if (ACTION_START_RE.test(text) && text.length >= 5 && silence >= 280 && input.hasVisualTarget) {
