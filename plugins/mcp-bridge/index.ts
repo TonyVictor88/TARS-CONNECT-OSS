@@ -3,9 +3,9 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SELF_PORT } from '../../server/config.ts';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
 import { createMcpBridgeManager, type SafetyCircuitState } from '../../server/mcp/mcp-client-bridge.ts';
-import { getSafetySupervisorSnapshot } from '../../server/data/local/safety-supervisor.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const STORE_PATH = path.join(REPO_ROOT, 'user-data', 'mcp-servers.json');
@@ -18,11 +18,16 @@ export const pageMeta = {
   featureIds: [],
 };
 
-function currentCircuitState(): SafetyCircuitState {
+async function currentCircuitState(): Promise<SafetyCircuitState> {
   try {
-    const snap = getSafetySupervisorSnapshot() as { circuit?: string; state?: string } | null;
-    const raw = String(snap?.circuit ?? snap?.state ?? 'NORMAL').toUpperCase();
-    if (raw === 'ISOLATED' || raw === 'CAUTIOUS') return raw;
+    const res = await fetch(`http://127.0.0.1:${SELF_PORT}/api/safety-supervisor/status`, {
+      signal: AbortSignal.timeout(500),
+    });
+    if (res.ok) {
+      const snap = await res.json() as { circuit?: string; circuitState?: string; state?: string } | null;
+      const raw = String(snap?.circuit ?? snap?.circuitState ?? snap?.state ?? 'NORMAL').toUpperCase();
+      if (raw === 'ISOLATED' || raw === 'CAUTIOUS') return raw;
+    }
   } catch (err) {
     void err;
   }
@@ -36,7 +41,7 @@ export default {
     ctx.addRoute('GET', '/api/mcp-bridge/status', async (_req, res) => {
       ctx.json(res, 200, {
         ok: true,
-        circuit: currentCircuitState(),
+        circuit: await currentCircuitState(),
         servers: manager.listStatuses(),
       });
     }, { readOnly: true, cacheMs: 0, timeoutMs: 4000 });
@@ -106,7 +111,7 @@ export default {
             args: obj.args && typeof obj.args === 'object' && !Array.isArray(obj.args)
               ? (obj.args as Record<string, unknown>)
               : {},
-            circuit: currentCircuitState(),
+            circuit: await currentCircuitState(),
           });
           ctx.json(res, out.ok ? 200 : 403, out);
         },
