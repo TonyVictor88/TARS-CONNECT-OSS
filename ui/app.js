@@ -342,7 +342,7 @@ const NAV_SUPPRESSED = new Set([
   'console', 'guardian', 'monitor',
   'anywhere', 'wd-tagger',
   'entity', 'knowledge',
-  'snowluma', 'bridge', 'handoff',
+  'bridge', 'handoff',
   'low-power', 'mood', 'timeline',
   'marketplace', 'satellite',
 ]);
@@ -368,7 +368,6 @@ const HUB_FAMILIES = {
   ],
   vivian: [
     { id: 'vivian', label: 'DSH 运行面' },
-    { id: 'snowluma', label: 'SnowLuma' },
     { id: 'bridge', label: '桥切换' },
     { id: 'handoff', label: '双端切换' },
   ],
@@ -1054,7 +1053,7 @@ function ensureSavePlaque() {
 
   const head = el('div', 'save-plaque-head');
   head.appendChild(el('span', 'save-plaque-dot'));
-  head.appendChild(el('span', 'save-plaque-kicker', 'ACTIVE SAVE · .TARS-SAVE'));
+  head.appendChild(el('span', 'save-plaque-kicker', 'ACTIVE · .TARS-SAVE'));
   plaque.appendChild(head);
 
   const slotLine = el('div', 'save-plaque-slot', '读取存档中…');

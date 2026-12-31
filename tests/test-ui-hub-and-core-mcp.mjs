@@ -11,7 +11,7 @@ import { dispatchTarsCli, runCli } from '../server/cli.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('UI hub consolidation keeps 9 core entries, save plaque, archive/memory route, and zero innerHTML', () => {
+test('UI hub consolidation keeps 10 core entries (DSH and SnowLuma separated), save plaque, non-shrinking subtabs, and zero innerHTML', () => {
   const app = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT, 'ui', 'styles.css'), 'utf8');
   const mcpUi = fs.readFileSync(path.join(ROOT, 'plugins', 'mcp-bridge', 'ui.js'), 'utf8');
@@ -24,9 +24,16 @@ test('UI hub consolidation keeps 9 core entries, save plaque, archive/memory rou
   assert.match(app, /hubParentId\(curId\)/);
   assert.match(app, /'entity',\s*'knowledge'/);
   assert.match(app, /'satellite'/);
+  const suppressedMatch = app.match(/const NAV_SUPPRESSED\s*=\s*new Set\(\[([\s\S]*?)\]\);/);
+  assert.ok(suppressedMatch, 'NAV_SUPPRESSED should exist');
+  assert.doesNotMatch(suppressedMatch[1], /'snowluma'/);
+  const vivianFamMatch = app.match(/vivian:\s*\[([\s\S]*?)\]/);
+  assert.ok(vivianFamMatch, 'HUB_FAMILIES.vivian should exist');
+  assert.doesNotMatch(vivianFamMatch[1], /'snowluma'/);
   assert.doesNotMatch(app, /\.innerHTML\s*=/);
   assert.match(css, /\.save-plaque\s*\{/);
-  assert.match(css, /\.hub-subtabs\s*\{/);
+  assert.match(css, /\.hub-subtabs\s*\{[\s\S]*?flex:\s*0 0 auto;/);
+  assert.match(css, /:not\(\.hub-subtabs\)/);
   assert.match(mcpUi, /tars-core-mcp\.mjs/);
   assert.match(mcpUi, /一键挂载内置 TARS Core MCP/);
 });

@@ -761,7 +761,7 @@ html[data-motion="off"] .nav-group-arrow svg { transition: none; }
 
 /* 页面内容根（.blocks / .plugin-root / *-page）：吃掉剩余高度并在内部滚动。
    窗口再小，整壳也不会上下滑动，只有内容区动。 */
-.page-body > *:not(.tui-prompt):not(.plugin-chrome-slot) {
+.page-body > *:not(.tui-prompt):not(.plugin-chrome-slot):not(.hub-subtabs):not(.route-notice-bar) {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
@@ -6636,9 +6636,12 @@ html[data-wireframe-glow='on']
 
 .save-plaque-kicker {
   font-size: 10px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   color: var(--fg-3);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .save-plaque-slot {
@@ -6737,29 +6740,42 @@ html[data-wireframe-glow='on']
 
 .hub-subtabs {
   display: flex;
+  flex: 0 0 auto;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 0 0 12px 0;
-  margin: 0 0 12px 0;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 0 8px 0;
+  margin: 0;
+  overflow: visible;
+  box-sizing: border-box;
   border-bottom: 1px solid var(--line);
 }
 
+.hub-subtabs + .plugin-chrome-slot {
+  margin-top: 0;
+}
+
 .hub-subtab {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
   padding: 5px 12px;
   font-size: 12px;
   line-height: 1.3;
   color: var(--fg-2);
-  background: transparent;
-  border: 1px solid var(--line);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
   border-radius: 0;
   cursor: pointer;
   white-space: nowrap;
+  box-sizing: border-box;
 }
 
 .hub-subtab:hover {
   color: var(--fg);
-  border-color: var(--line-strong);
+  border-color: var(--led);
   background: var(--hover);
 }
 
