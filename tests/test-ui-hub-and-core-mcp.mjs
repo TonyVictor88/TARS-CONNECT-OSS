@@ -11,14 +11,14 @@ import { dispatchTarsCli, runCli } from '../server/cli.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('UI hub consolidation keeps 10 core entries (DSH and SnowLuma separated), save plaque, non-shrinking subtabs, and zero innerHTML', () => {
+test('UI hub consolidation keeps 10 core entries (DSH and SnowLuma separated), no save plaque, non-shrinking subtabs, and zero innerHTML', () => {
   const app = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT, 'ui', 'styles.css'), 'utf8');
   const mcpUi = fs.readFileSync(path.join(ROOT, 'plugins', 'mcp-bridge', 'ui.js'), 'utf8');
 
   assert.match(app, /const HUB_FAMILIES\s*=/);
   assert.match(app, /id:\s*'archive\/memory'/);
-  assert.match(app, /function ensureSavePlaque\(/);
+  assert.doesNotMatch(app, /ensureSavePlaque|save-plaque/);
   assert.match(app, /function buildHubSubtabs\(/);
   assert.match(app, /function buildArchiveMemoryPanel\(/);
   assert.match(app, /hubParentId\(curId\)/);
@@ -31,7 +31,7 @@ test('UI hub consolidation keeps 10 core entries (DSH and SnowLuma separated), s
   assert.ok(vivianFamMatch, 'HUB_FAMILIES.vivian should exist');
   assert.doesNotMatch(vivianFamMatch[1], /'snowluma'/);
   assert.doesNotMatch(app, /\.innerHTML\s*=/);
-  assert.match(css, /\.save-plaque\s*\{/);
+  assert.doesNotMatch(css, /\.save-plaque\b/);
   assert.match(css, /\.hub-subtabs\s*\{[\s\S]*?flex:\s*0 0 auto;/);
   assert.match(css, /:not\(\.hub-subtabs\)/);
   assert.match(mcpUi, /tars-core-mcp\.mjs/);

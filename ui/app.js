@@ -835,7 +835,6 @@ async function refreshOnce() {
   updateAlert(!anyOk);
   setText($('last-update'), '更新于 ' + hms());
   void refreshInboxBadge();
-  void refreshSavePlaque();
   fillBrand();
   reconcileAfterPlugins();
   updateStatusbar();
@@ -926,165 +925,6 @@ function buildBrand() {
   const version = $('brand-version');
   const rule = el('span', 'brand-rule');
   if (version) brand.insertBefore(rule, version); else brand.appendChild(rule);
-}
-
-/* ---- 全局常驻存档身份牌（#save-plaque）：位于 .brand 下、#side-nav 上 ---- */
-const savePlaqueState = {
-  loaded: false,
-  ok: false,
-  activeSlotId: 'default',
-  agentName: '',
-  memoryEngine: 'bm25',
-  snapshotCount: 0,
-  slotCount: 0,
-  busy: false,
-  flashText: '',
-};
-
-function renderSavePlaque() {
-  const plaque = $('save-plaque');
-  if (!plaque) return;
-  const dot = plaque.querySelector('.save-plaque-dot');
-  const slotEl = plaque.querySelector('.save-plaque-slot');
-  const metaEl = plaque.querySelector('.save-plaque-meta');
-  const railBtn = plaque.querySelector('.save-plaque-rail-btn');
-  const quickBtn = plaque.querySelector('[data-role="quick-save"]');
-
-  const label = savePlaqueState.agentName
-    ? savePlaqueState.agentName + ' · ' + savePlaqueState.activeSlotId
-    : savePlaqueState.activeSlotId;
-  if (dot) {
-    dot.classList.remove('is-ok', 'is-warn', 'is-err');
-    if (!savePlaqueState.loaded) dot.classList.add('is-warn');
-    else if (savePlaqueState.ok) dot.classList.add('is-ok');
-    else dot.classList.add('is-err');
-  }
-  if (slotEl) {
-    setText(slotEl, savePlaqueState.ok ? label : (savePlaqueState.loaded ? '存档接口待连' : '读取存档中…'));
-    slotEl.title = label;
-  }
-  if (metaEl) {
-    if (savePlaqueState.flashText) {
-      setText(metaEl, savePlaqueState.flashText);
-    } else if (savePlaqueState.ok) {
-      setText(metaEl, '快照 ' + savePlaqueState.snapshotCount + ' · 槽位 ' + savePlaqueState.slotCount + ' · ' + savePlaqueState.memoryEngine);
-    } else {
-      setText(metaEl, '换脑不失忆 · .tars-save');
-    }
-  }
-  if (railBtn) {
-    railBtn.title = '当前存档：' + label + '（点击打开存档中心）';
-    railBtn.setAttribute('aria-label', '存档中心 ' + label);
-  }
-  if (quickBtn) {
-    quickBtn.disabled = savePlaqueState.busy;
-    setText(quickBtn, savePlaqueState.busy ? '保存中…' : '快存 S');
-  }
-}
-
-async function refreshSavePlaque() {
-  try {
-    const slotsRes = await apiGet('/api/saves/slots', { passthroughErrors: true });
-    if (!slotsRes || slotsRes.ok === false) {
-      savePlaqueState.loaded = true;
-      savePlaqueState.ok = false;
-      renderSavePlaque();
-      return;
-    }
-    const activeSlotId = String(slotsRes.activeSlotId || 'default');
-    const slots = Array.isArray(slotsRes.slots) ? slotsRes.slots : [];
-    const cur = slots.find((s) => s && s.slotId === activeSlotId) || slots[0] || null;
-    savePlaqueState.activeSlotId = activeSlotId;
-    savePlaqueState.agentName = cur && cur.agentName ? String(cur.agentName) : '';
-    savePlaqueState.memoryEngine = cur && cur.memoryEngine ? String(cur.memoryEngine) : 'bm25';
-    savePlaqueState.slotCount = slots.length;
-    savePlaqueState.ok = true;
-    savePlaqueState.loaded = true;
-    const snapRes = await apiGet('/api/saves/snapshots?slotId=' + encodeURIComponent(activeSlotId), { passthroughErrors: true });
-    if (snapRes && snapRes.ok !== false && Array.isArray(snapRes.snapshots)) {
-      savePlaqueState.snapshotCount = snapRes.snapshots.length;
-    }
-  } catch (err) {
-    void err;
-    savePlaqueState.loaded = true;
-    savePlaqueState.ok = false;
-  }
-  renderSavePlaque();
-}
-
-async function triggerQuickSaveSnapshot() {
-  if (savePlaqueState.busy) return;
-  savePlaqueState.busy = true;
-  savePlaqueState.flashText = '正在创建快照…';
-  renderSavePlaque();
-  try {
-    const res = await apiPost('/api/saves/snapshots', {
-      slotId: savePlaqueState.activeSlotId || 'default',
-      label: 'quick-plaque',
-    }, { passthroughErrors: true });
-    if (res && res.ok !== false) {
-      savePlaqueState.flashText = '快存成功 · ' + hms();
-      await refreshSavePlaque();
-      setTimeout(() => {
-        savePlaqueState.flashText = '';
-        renderSavePlaque();
-      }, 2800);
-    } else {
-      savePlaqueState.flashText = '快存失败: ' + String((res && res.error) || 'error');
-    }
-  } catch (err) {
-    savePlaqueState.flashText = '快存异常: ' + String(err && err.message ? err.message : err);
-  } finally {
-    savePlaqueState.busy = false;
-    renderSavePlaque();
-  }
-}
-
-function ensureSavePlaque() {
-  const existing = $('save-plaque');
-  if (existing) { renderSavePlaque(); return existing; }
-  const side = document.querySelector('.side');
-  const nav = $('side-nav');
-  if (!side) return null;
-
-  const plaque = el('section', 'save-plaque');
-  plaque.id = 'save-plaque';
-  plaque.setAttribute('aria-label', '当前激活存档槽位');
-
-  const head = el('div', 'save-plaque-head');
-  head.appendChild(el('span', 'save-plaque-dot'));
-  head.appendChild(el('span', 'save-plaque-kicker', 'ACTIVE · .TARS-SAVE'));
-  plaque.appendChild(head);
-
-  const slotLine = el('div', 'save-plaque-slot', '读取存档中…');
-  plaque.appendChild(slotLine);
-
-  const metaLine = el('div', 'save-plaque-meta', '换脑不失忆 · .tars-save');
-  plaque.appendChild(metaLine);
-
-  const actions = el('div', 'save-plaque-actions');
-  const openBtn = el('button', 'save-plaque-btn is-primary', '存档中心');
-  openBtn.type = 'button';
-  openBtn.dataset.role = 'open-archive';
-  openBtn.addEventListener('click', () => goModule('archive'));
-  const quickBtn = el('button', 'save-plaque-btn', '快存 S');
-  quickBtn.type = 'button';
-  quickBtn.dataset.role = 'quick-save';
-  quickBtn.addEventListener('click', () => { void triggerQuickSaveSnapshot(); });
-  actions.appendChild(openBtn);
-  actions.appendChild(quickBtn);
-  plaque.appendChild(actions);
-
-  const railBtn = el('button', 'save-plaque-rail-btn');
-  railBtn.type = 'button';
-  railBtn.appendChild(sideiconSvg('archive'));
-  railBtn.addEventListener('click', () => goModule('archive'));
-  plaque.appendChild(railBtn);
-
-  if (nav && nav.parentNode === side) side.insertBefore(plaque, nav);
-  else side.appendChild(plaque);
-  renderSavePlaque();
-  return plaque;
 }
 
 /* 顶部 1px 加载进度线：全站唯一循环动画；数据到达后 150ms 淡出 */
@@ -3918,7 +3758,7 @@ async function buildArchiveMemoryPanel(ctx) {
   searchCard.appendChild(hitList);
   root.appendChild(searchCard);
 
-  let activeSlotId = savePlaqueState.activeSlotId || 'default';
+  let activeSlotId = 'default';
 
   async function loadSlotsAndSnapshots() {
     const slotsRes = await ctx.api.get('/api/saves/slots', { passthroughErrors: true });
@@ -3950,7 +3790,6 @@ async function buildArchiveMemoryPanel(ctx) {
         void ctx.api.post('/api/saves/restore', { slotId: activeSlotId, snapshotId: sn.snapshotId || sn.id }, { passthroughErrors: true })
           .then((res) => {
             setText(notice, res && res.ok !== false ? '已回档至快照: ' + (sn.snapshotId || sn.id) : '回档失败: ' + String((res && res.error) || 'error'));
-            void refreshSavePlaque();
             void runSearch();
           });
       });
@@ -4005,7 +3844,6 @@ async function buildArchiveMemoryPanel(ctx) {
         activeSlotId = target;
         setText(notice, '已切换激活槽位: ' + target);
         void loadSlotsAndSnapshots();
-        void refreshSavePlaque();
         void runSearch();
       } else {
         setText(notice, '切换失败: ' + String((res && res.error) || 'error'));
@@ -4020,7 +3858,6 @@ async function buildArchiveMemoryPanel(ctx) {
         snapInput.value = '';
         setText(notice, '已创建快照: ' + label);
         void loadSlotsAndSnapshots();
-        void refreshSavePlaque();
       } else {
         setText(notice, '创建快照失败: ' + String((res && res.error) || 'error'));
       }
@@ -4539,7 +4376,6 @@ async function boot() {
   state.current = currentFromHash();
   buildBrand();
   initRailToggle();
-  ensureSavePlaque();
   buildLoadLine();
   renderNav();
   buildStatusbar();
@@ -4605,7 +4441,6 @@ if (typeof window !== 'undefined') {
     get state() { return state; },
     navEntries, allEntries, patchNav, goModule, refresh, syncPlugins,
     hubFamilies: () => HUB_FAMILIES,
-    savePlaqueState: () => ({ ...savePlaqueState }),
     alertSeverity,
     navPrefs: () => ({ ...navPrefs }),
     alertPrefs: () => [...alertPrefs.ids],
