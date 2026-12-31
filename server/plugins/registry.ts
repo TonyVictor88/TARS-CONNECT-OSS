@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PLUGIN_COMPOSITIONS, type PluginComposition } from './loader.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 export const DEFAULT_REGISTRY_PATH = join(REPO_ROOT, 'registry', 'index.json');
@@ -33,6 +34,7 @@ export interface RegistryPluginEntry {
   description: string;
   installMode?: PluginInstallMode;
   riskTier?: PluginRiskTier;
+  composition?: PluginComposition[];
   sha256?: string;
   /** Community / external GitHub repository (`owner/repo`) hosting the plugin Release ZIP. */
   repo?: string;
@@ -56,14 +58,70 @@ export function deriveInstallMode(entry: Pick<RegistryPluginEntry, 'id' | 'insta
   return 'direct';
 }
 
-export function deriveRiskTier(permissions: readonly string[] = []): PluginRiskTier {
+export function deriveComposition(
+  entry: Pick<RegistryPluginEntry, 'composition' | 'permissions'>,
+): PluginComposition[] {
+  if (Array.isArray(entry.composition) && entry.composition.length > 0) {
+    const out: PluginComposition[] = [];
+    const seen = new Set<PluginComposition>();
+    for (const raw of entry.composition) {
+      if ((PLUGIN_COMPOSITIONS as readonly string[]).includes(raw) && !seen.has(raw)) {
+        seen.add(raw);
+        out.push(raw);
+      }
+    }
+    if (out.length > 0) return out;
+  }
+  if (Array.isArray(entry.permissions) && entry.permissions.includes('subprocess:cli-sandbox')) {
+    return ['cli'];
+  }
+  return ['native'];
+}
+
+export function deriveRiskTier(
+  permissions: readonly string[] = [],
+  composition: readonly PluginComposition[] = [],
+): PluginRiskTier {
   if (permissions.some((p) => p === 'privacy:screen-read' || p === 'subprocess:cli-sandbox' || p.startsWith('desktop:') || p.startsWith('phone:'))) {
     return 'high';
   }
-  if (permissions.some((p) => p === 'api:register:post' || p === 'legacy:proxy:post')) {
+  if (
+    permissions.some((p) => p === 'api:register:post' || p === 'legacy:proxy:post')
+    || composition.includes('cli')
+    || composition.includes('sidecar')
+  ) {
     return 'medium';
   }
   return 'low';
+}
+
+export function buildCompositionHint(
+  composition: readonly PluginComposition[],
+  requires?: { gpuVramMb?: number },
+): string {
+  const hints: string[] = [];
+  if (composition.includes('mcp-stdio') || composition.includes('mcp-http')) {
+    hints.push('受 MCP 生态桥只读/写闸与熔断管控');
+  }
+  if (composition.includes('cli')) {
+    hints.push('调用本机外部 CLI 子进程');
+  }
+  if (composition.includes('sidecar')) {
+    const vram = typeof requires?.gpuVramMb === 'number' && requires.gpuVramMb > 0
+      ? `（建议显存 ≥${Math.round(requires.gpuVramMb / 1024)}GB）`
+      : '';
+    hints.push(`依赖本地子进程/Python/ONNX 服务${vram}`);
+  }
+  if (composition.includes('proxy')) {
+    hints.push('代理上游外部服务端口');
+  }
+  if (composition.includes('ui-only') && hints.length === 0) {
+    hints.push('纯前端视图壳（复用核心接口）');
+  }
+  if (hints.length === 0) {
+    hints.push('纯 Node/TS 原生插件');
+  }
+  return hints.join('；');
 }
 
 export interface RegistryIndex {
@@ -118,7 +176,8 @@ export function queryRegistry(
   return registry.plugins.filter((item) => {
     if (cat && cat !== 'all' && item.category.toLowerCase() !== cat) return false;
     if (q) {
-      const hay = `${item.id} ${item.name} ${item.description} ${item.category}`.toLowerCase();
+      const compText = Array.isArray(item.composition) ? item.composition.join(' ') : '';
+      const hay = `${item.id} ${item.name} ${item.description} ${item.category} ${compText}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;

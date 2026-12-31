@@ -101,18 +101,52 @@ function updatePolicyLabel(policy) {
   return UPDATE_POLICY_LABELS[policy] || UPDATE_POLICY_LABELS.manual;
 }
 
+const COMPOSITION_LABELS = {
+  native: '原生',
+  'mcp-stdio': 'MCP·stdio',
+  'mcp-http': 'MCP·http',
+  cli: 'CLI',
+  sidecar: 'Sidecar',
+  proxy: '代理',
+  'ui-only': '纯界面',
+};
+
+function compositionLabel(comp) {
+  return COMPOSITION_LABELS[comp] || comp;
+}
+
+function itemMatchesComposition(item, filter) {
+  if (!filter || filter === 'all') return true;
+  const list = Array.isArray(item && item.composition) ? item.composition : [];
+  if (filter === 'mcp') return list.includes('mcp-stdio') || list.includes('mcp-http');
+  return list.includes(filter);
+}
+
 const PAGE_HASH_MAP = {
+  overview: '#overview',
+  console: '#console',
+  timeline: '#timeline',
+  monitor: '#monitor',
+  'low-power': '#low-power',
+  handoff: '#handoff',
+  anywhere: '#anywhere',
   chat: '#chat',
   vivian: '#vivian',
   bridge: '#bridge',
   snowluma: '#snowluma',
+  satellite: '#satellite',
   see: '#see',
   'wd-tagger': '#wd-tagger',
   tts: '#tts',
+  'mcp-bridge': '#mcp-bridge',
   archive: '#archive',
+  entity: '#entity',
+  knowledge: '#knowledge',
   gate: '#gate',
+  plugins: '#plugins',
   marketplace: '#marketplace',
   contract: '#help',
+  settings: '#settings',
   mood: '#mood',
   guardian: '#guardian',
 };
@@ -256,6 +290,12 @@ function buildMarketplace(ctx) {
   tabRow.style.gap = '8px';
   tabRow.style.marginTop = '8px';
 
+  const compTabRow = el('div', '');
+  compTabRow.style.display = 'flex';
+  compTabRow.style.flexWrap = 'wrap';
+  compTabRow.style.gap = '8px';
+  compTabRow.style.marginTop = '8px';
+
   const note = el('div', 'setting-hint', '正在读取全量插件清单与市场注册表…');
   note.style.marginTop = '10px';
 
@@ -263,6 +303,7 @@ function buildMarketplace(ctx) {
   toolBlk.body.appendChild(ghRow);
   toolBlk.body.appendChild(stateTabRow);
   toolBlk.body.appendChild(tabRow);
+  toolBlk.body.appendChild(compTabRow);
   toolBlk.body.appendChild(note);
 
   // Container for categorized section blocks
@@ -277,6 +318,7 @@ function buildMarketplace(ctx) {
 
   let selectedCat = 'all';
   let selectedState = 'all';
+  let selectedComp = 'all';
   let allCategories = [];
   let fullItems = [];
   let officialUpdates = new Map();
@@ -484,6 +526,26 @@ function buildMarketplace(ctx) {
       });
       tabRow.appendChild(btn);
     });
+
+    compTabRow.replaceChildren();
+    const compDefs = [
+      { id: 'all', name: '全部构成 (' + fullItems.length + ')' },
+      { id: 'native', name: '原生 (' + fullItems.filter((x) => itemMatchesComposition(x, 'native')).length + ')' },
+      { id: 'mcp', name: 'MCP (' + fullItems.filter((x) => itemMatchesComposition(x, 'mcp')).length + ')' },
+      { id: 'cli', name: 'CLI (' + fullItems.filter((x) => itemMatchesComposition(x, 'cli')).length + ')' },
+      { id: 'sidecar', name: '子进程 Sidecar (' + fullItems.filter((x) => itemMatchesComposition(x, 'sidecar')).length + ')' },
+      { id: 'proxy', name: '服务代理 (' + fullItems.filter((x) => itemMatchesComposition(x, 'proxy')).length + ')' },
+      { id: 'ui-only', name: '纯界面 (' + fullItems.filter((x) => itemMatchesComposition(x, 'ui-only')).length + ')' },
+    ];
+    compDefs.forEach((d) => {
+      const btn = makeActionBtn(d.name, d.id === selectedComp ? 'is-active' : '', () => {
+        selectedComp = d.id;
+        renderTabs();
+        renderSections();
+      });
+      btn.dataset.compositionFilter = d.id;
+      compTabRow.appendChild(btn);
+    });
   };
 
   const renderCard = (item) => {
@@ -550,6 +612,24 @@ function buildMarketplace(ctx) {
     desc.style.lineHeight = '1.5';
     desc.style.color = 'var(--fg-2, var(--fg))';
 
+    const compList = Array.isArray(item.composition) ? item.composition : [];
+    const compRow = el('div', '');
+    compRow.style.display = 'flex';
+    compRow.style.flexWrap = 'wrap';
+    compRow.style.gap = '6px';
+    compList.forEach((c) => {
+      const badge = el('span', 'tag', compositionLabel(c));
+      badge.style.fontSize = '10.5px';
+      badge.style.padding = '1px 6px';
+      badge.style.border = '1px solid var(--line-strong)';
+      badge.style.color = (c === 'mcp-stdio' || c === 'mcp-http')
+        ? 'var(--led-hi)'
+        : (c === 'cli' || c === 'sidecar')
+          ? 'var(--warn)'
+          : 'var(--fg-2)';
+      compRow.appendChild(badge);
+    });
+
     // Permissions + transparent installability & risk tier
     const riskLabel = item.riskTier === 'high' ? '高风险' : item.riskTier === 'medium' ? '中风险' : '低风险';
     const modeLabel = item.installMode === 'protected'
@@ -559,7 +639,8 @@ function buildMarketplace(ctx) {
         : '可直装 ZIP';
     const permText = (item.permissions || []).length ? item.permissions.join(', ') : '无特殊权限';
     const distTag = item.distribution === 'full-bundle' ? ' · 完整版内置' : '';
-    const perms = el('div', 'setting-hint', `方式：${modeLabel}${distTag} · 风险：${riskLabel} · 权限：${permText}`);
+    const compHintText = item.compositionHint ? ` · 构成提示：${item.compositionHint}` : '';
+    const perms = el('div', 'setting-hint', `方式：${modeLabel}${distTag} · 风险：${riskLabel}${compHintText} · 权限：${permText}`);
     perms.style.wordBreak = 'break-all';
 
     const body = el('div', '');
@@ -568,6 +649,7 @@ function buildMarketplace(ctx) {
     body.style.gap = '6px';
     body.appendChild(head);
     body.appendChild(meta);
+    if (compList.length > 0) body.appendChild(compRow);
     body.appendChild(desc);
     body.appendChild(perms);
 
@@ -747,6 +829,7 @@ function buildMarketplace(ctx) {
     const q = (search.value || '').trim().toLowerCase();
     const filtered = fullItems.filter((it) => {
       if (selectedCat !== 'all' && it.category !== selectedCat) return false;
+      if (!itemMatchesComposition(it, selectedComp)) return false;
       if (selectedState === 'installed' && !it.installed) return false;
       if (selectedState === 'uninstalled' && it.installed) return false;
       if (selectedState === 'update_available' && it.versionStatus !== 'update_available') return false;
@@ -755,7 +838,10 @@ function buildMarketplace(ctx) {
       if (selectedState === 'warn' && it.liveStatus !== 'broken' && it.liveStatus !== 'warn') return false;
       if (!q) return true;
       const upName = it.upstream && it.upstream.name ? it.upstream.name : '';
-      const hay = [it.id, it.name, it.description, it.category, it.versionStatus, upName, it.updatePolicy || ''].join(' ').toLowerCase();
+      const compText = Array.isArray(it.composition)
+        ? it.composition.map((c) => c + ' ' + compositionLabel(c)).join(' ')
+        : '';
+      const hay = [it.id, it.name, it.description, it.category, it.versionStatus, upName, it.updatePolicy || '', compText].join(' ').toLowerCase();
       return hay.includes(q);
     });
 

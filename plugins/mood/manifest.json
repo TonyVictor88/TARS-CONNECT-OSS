@@ -49,7 +49,9 @@
       "style": "ghost",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "mode": "off" }
+      "body": {
+        "mode": "off"
+      }
     },
     {
       "id": "mood-mode-shadow",
@@ -60,7 +62,9 @@
       "style": "ghost",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "mode": "shadow" }
+      "body": {
+        "mode": "shadow"
+      }
     },
     {
       "id": "mood-mode-live",
@@ -71,10 +75,15 @@
       "style": "ghost",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "mode": "live" }
+      "body": {
+        "mode": "live"
+      }
     }
   ],
   "ui": {
     "entry": "ui.js"
-  }
+  },
+  "composition": [
+    "native"
+  ]
 }

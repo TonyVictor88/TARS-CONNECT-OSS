@@ -11,7 +11,10 @@
   "description": "单实体活跃持有 · 手动授权切换 · 存档点与局域网互通",
   "deps": [],
   "featureIds": [],
-  "platforms": ["pc", "android"],
+  "platforms": [
+    "pc",
+    "android"
+  ],
   "permissions": [
     "api:register:get",
     "ui:render"
@@ -20,5 +23,8 @@
   "actions": [],
   "ui": {
     "entry": "ui.js"
-  }
+  },
+  "composition": [
+    "ui-only"
+  ]
 }

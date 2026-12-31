@@ -276,6 +276,7 @@ export function buildExportedPluginFiles(server: McpServerConfig): {
     icon: 'layers',
     navCategory: 'adapters',
     topologyRole: 'actuator',
+    composition: [server.transport === 'http' ? 'mcp-http' : 'mcp-stdio'],
     description: `由 MCP 生态桥自动生成的受控插件封装（${server.id}）`,
     deps: ['mcp-bridge'],
     featureIds: [],

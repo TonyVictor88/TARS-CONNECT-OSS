@@ -34,7 +34,9 @@
       "style": "primary",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "adopt": true }
+      "body": {
+        "adopt": true
+      }
     },
     {
       "id": "adopt-tts",
@@ -45,7 +47,9 @@
       "style": "primary",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "adopt": true }
+      "body": {
+        "adopt": true
+      }
     },
     {
       "id": "release-gateway",
@@ -56,7 +60,9 @@
       "style": "warn",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "adopt": false }
+      "body": {
+        "adopt": false
+      }
     },
     {
       "id": "release-tts",
@@ -67,10 +73,15 @@
       "style": "warn",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "adopt": false }
+      "body": {
+        "adopt": false
+      }
     }
   ],
   "ui": {
     "entry": "ui.js"
-  }
+  },
+  "composition": [
+    "native"
+  ]
 }

@@ -32,5 +32,8 @@
   "ui": {
     "entry": "ui.js"
   },
-  "defaultEnabled": true
+  "defaultEnabled": true,
+  "composition": [
+    "ui-only"
+  ]
 }

@@ -63,7 +63,9 @@
       "style": "primary",
       "method": "POST",
       "path": "/api/knowledge/import-legacy",
-      "body": { "includeSlang": true },
+      "body": {
+        "includeSlang": true
+      },
       "enableWhen": "always",
       "multi": "single",
       "busyLabel": "迁入中…"
@@ -83,5 +85,8 @@
   ],
   "ui": {
     "entry": "ui.js"
-  }
+  },
+  "composition": [
+    "native"
+  ]
 }

@@ -44,7 +44,9 @@
       "style": "ghost",
       "method": "POST",
       "path": "/api/mcp-bridge/manage",
-      "body": { "action": "probe-all" },
+      "body": {
+        "action": "probe-all"
+      },
       "enableWhen": "always",
       "multi": "single",
       "busyLabel": "探测中…"
@@ -52,5 +54,10 @@
   ],
   "ui": {
     "entry": "ui.js"
-  }
+  },
+  "composition": [
+    "native",
+    "mcp-stdio",
+    "mcp-http"
+  ]
 }

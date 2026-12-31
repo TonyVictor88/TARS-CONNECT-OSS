@@ -11,7 +11,10 @@
   "description": "局域网安卓盒子的屏幕监看与受控遥操",
   "deps": [],
   "featureIds": [],
-  "platforms": ["pc", "android"],
+  "platforms": [
+    "pc",
+    "android"
+  ],
   "permissions": [
     "api:register:get",
     "api:register:post",
@@ -19,9 +22,23 @@
     "privacy:screen-read"
   ],
   "routes": [
-    { "method": "GET", "path": "/api/anywhere/state", "readOnly": true, "timeoutMs": 8000 },
-    { "method": "GET", "path": "/api/anywhere/shot", "readOnly": true, "timeoutMs": 8000 },
-    { "method": "POST", "path": "/api/anywhere/act", "readOnly": false }
+    {
+      "method": "GET",
+      "path": "/api/anywhere/state",
+      "readOnly": true,
+      "timeoutMs": 8000
+    },
+    {
+      "method": "GET",
+      "path": "/api/anywhere/shot",
+      "readOnly": true,
+      "timeoutMs": 8000
+    },
+    {
+      "method": "POST",
+      "path": "/api/anywhere/act",
+      "readOnly": false
+    }
   ],
   "actions": [
     {
@@ -33,7 +50,10 @@
       "style": "danger",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "action": "cancel-run", "clear": false },
+      "body": {
+        "action": "cancel-run",
+        "clear": false
+      },
       "busyLabel": "刹车中"
     },
     {
@@ -45,7 +65,10 @@
       "style": "ghost",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "action": "cancel-run", "clear": true },
+      "body": {
+        "action": "cancel-run",
+        "clear": true
+      },
       "busyLabel": "解除中"
     },
     {
@@ -57,7 +80,10 @@
       "style": "ghost",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "action": "freedom-mode", "mode": "allowlist" },
+      "body": {
+        "action": "freedom-mode",
+        "mode": "allowlist"
+      },
       "busyLabel": "切换中"
     },
     {
@@ -69,7 +95,10 @@
       "style": "warn",
       "enableWhen": "always",
       "multi": "single",
-      "body": { "action": "freedom-mode", "mode": "full_freedom" },
+      "body": {
+        "action": "freedom-mode",
+        "mode": "full_freedom"
+      },
       "confirm": "切到全自由？白名单外的动作将直接下发到真机。",
       "busyLabel": "切换中"
     }
@@ -77,9 +106,20 @@
   "embodiment": {
     "adapter": "android-remote",
     "loop": "system1-fast",
-    "actions": ["start", "set_goal", "pause", "stop", "status", "trace"]
+    "actions": [
+      "start",
+      "set_goal",
+      "pause",
+      "stop",
+      "status",
+      "trace"
+    ]
   },
   "ui": {
     "entry": "ui.js"
-  }
+  },
+  "composition": [
+    "native",
+    "sidecar"
+  ]
 }

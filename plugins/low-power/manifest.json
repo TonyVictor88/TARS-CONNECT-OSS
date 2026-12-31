@@ -209,5 +209,8 @@
   "ui": {
     "entry": "ui.js"
   },
-  "defaultEnabled": true
+  "defaultEnabled": true,
+  "composition": [
+    "native"
+  ]
 }

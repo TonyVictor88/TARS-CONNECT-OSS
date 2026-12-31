@@ -26,5 +26,8 @@
   "actions": [],
   "ui": {
     "entry": "ui.js"
-  }
+  },
+  "composition": [
+    "native"
+  ]
 }

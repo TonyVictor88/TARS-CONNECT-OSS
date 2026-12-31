@@ -170,6 +170,7 @@ function publicItem(r: PluginRecord, metaRaw?: unknown, serviceDecl?: PluginServ
     upstream: r.upstream ?? null,
     references: Array.isArray(r.references) ? r.references : [],
     updatePolicy: r.updatePolicy ?? 'manual',
+    composition: Array.isArray(r.composition) ? r.composition : [],
     navCategory: r.navCategory ?? null,
     topologyRole: r.topologyRole ?? null,
     chrome: r.chrome ?? null,

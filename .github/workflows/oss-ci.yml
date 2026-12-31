@@ -60,7 +60,8 @@ jobs:
             'tests/test-6466d81-retest-fixes.mjs', 'tests/test-hud-frame-registry.mjs',
             'tests/test-b95f9cb-retest-fixes.mjs', 'tests/test-latency-optimizations.mjs', 'tests/test-safety-watchdog-session.mjs',
             'tests/test-memory-governance-and-supersede.mjs', 'tests/test-satellite-and-mcp-bridge.mjs',
-            'tests/test-zero-python-voice-and-peer-gaps.mjs', 'tests/test-ui-hub-and-core-mcp.mjs'
+            'tests/test-zero-python-voice-and-peer-gaps.mjs', 'tests/test-ui-hub-and-core-mcp.mjs',
+            'tests/test-plugin-composition.mjs'
           )
           foreach ($file in $tests) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing test $file" }

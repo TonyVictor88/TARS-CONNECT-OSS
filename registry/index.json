@@ -1,6 +1,6 @@
 {
   "schema": "tars-registry-v1",
-  "updatedAt": "2026-12-23",
+  "updatedAt": "2026-12-31",
   "categories": [
     { "id": "runtimes", "name": "推理与 CLI 内核" },
     { "id": "channels", "name": "通讯通道" },
@@ -20,6 +20,7 @@
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
       "installMode": "direct",
       "riskTier": "medium",
+      "composition": ["native", "proxy"],
       "description": "原生 Web 对话；无桥时自动走 OpenAI 兼容 Lite 直连模式并接入 .tars-save 记忆召回。"
     },
     {
@@ -33,6 +34,7 @@
       "permissions": ["subprocess:cli-sandbox"],
       "installMode": "bundled",
       "riskTier": "high",
+      "composition": ["cli"],
       "description": "BYOB 外部 CLI 薄适配器（server/runtime/gemini-cli-runtime.ts），聊天态默认禁写。"
     },
     {
@@ -47,6 +49,7 @@
       "installMode": "bundled",
       "distribution": "full-bundle",
       "riskTier": "medium",
+      "composition": ["native", "proxy"],
       "description": "独立 DSH 旗舰核接入（360K KV 热槽与多房间模型隔离）。"
     },
     {
@@ -60,6 +63,7 @@
       "permissions": ["api:register:get", "legacy:proxy:get", "ui:render", "api:register:post"],
       "installMode": "direct",
       "riskTier": "medium",
+      "composition": ["native", "proxy"],
       "description": "可选 QQ / OneBot 通讯桥管理页；无需 QQ 时可通过 update-policy.json 跳过。"
     },
     {
@@ -73,7 +77,22 @@
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
       "installMode": "direct",
       "riskTier": "medium",
+      "composition": ["native", "proxy"],
       "description": "SnowLuma WebUI 嵌入式镜像管理面板。"
+    },
+    {
+      "id": "satellite",
+      "name": "跨端卫星",
+      "category": "channels",
+      "version": "1.0.0",
+      "tier": 2,
+      "core": false,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "installMode": "direct",
+      "riskTier": "medium",
+      "composition": ["native", "proxy"],
+      "description": "轻量跨平台卫星网关（办公室 Mac / Windows / PWA 菱形浮窗远程接入家里主脑，按需启用）。"
     },
     {
       "id": "see",
@@ -87,6 +106,7 @@
       "installMode": "bundled",
       "distribution": "full-bundle",
       "riskTier": "high",
+      "composition": ["native", "sidecar", "mcp-stdio"],
       "description": "自主陪伴：四源陪看 + Skydive 伴随字幕浮窗/双工语音（sherpa-onnx SenseVoice + ZipVoice）+ 5Hz/30Hz 自主陪玩与一键急停。"
     },
     {
@@ -101,6 +121,7 @@
       "installMode": "bundled",
       "distribution": "full-bundle",
       "riskTier": "medium",
+      "composition": ["native", "sidecar"],
       "description": "本地图像标签识别 Sidecar（按需下载 ONNX 模型）。"
     },
     {
@@ -114,7 +135,22 @@
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
       "installMode": "direct",
       "riskTier": "medium",
+      "composition": ["native", "sidecar"],
       "description": "语音合成服务管理与显存让位控制。"
+    },
+    {
+      "id": "mcp-bridge",
+      "name": "MCP 生态桥",
+      "category": "actuators",
+      "version": "1.0.0",
+      "tier": 1,
+      "core": false,
+      "requires": { "node": ">=24", "os": ["win32", "linux", "darwin"], "gpuVramMb": 0 },
+      "permissions": ["api:register:get", "api:register:post", "ui:render"],
+      "installMode": "direct",
+      "riskTier": "medium",
+      "composition": ["native", "mcp-stdio", "mcp-http"],
+      "description": "任意标准 MCP Server 一键接入并受 TARS 动作闸/熔断管控，内置一键挂载 TARS Core MCP 并支持导出原生插件骨架。"
     },
     {
       "id": "archive",
@@ -127,6 +163,7 @@
       "permissions": ["api:register:get", "legacy:proxy:get", "ui:render", "api:register:post"],
       "installMode": "direct",
       "riskTier": "medium",
+      "composition": ["native"],
       "description": "整合历史批次备份与 .tars-save 四层存档槽、BM25 / 可选 ONNX 检索及 S/L 快照回滚。"
     },
     {
@@ -140,6 +177,7 @@
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
       "installMode": "protected",
       "riskTier": "low",
+      "composition": ["native"],
       "description": "可挂载实体包：人物卡、身份配置、记忆资产与人设一致性体检（更新器永远跳过槽位目录）。"
     },
     {
@@ -153,6 +191,7 @@
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
       "installMode": "protected",
       "riskTier": "low",
+      "composition": ["native"],
       "description": "槽位隔离的梗词与实体知识库：L0/L1 本地理解脚注、L3 待解梗本与巡检查错。"
     },
     {
@@ -166,6 +205,7 @@
       "permissions": ["api:register:get", "legacy:proxy:get", "ui:render", "api:register:post"],
       "installMode": "direct",
       "riskTier": "medium",
+      "composition": ["native"],
       "description": "统一安全与动作闸面板（已并入原安全中心）：动作开关、一键全封、四态熔断、审计事件、记忆检疫与回滚。"
     },
     {
@@ -179,7 +219,8 @@
       "permissions": ["api:register:get", "ui:render"],
       "installMode": "direct",
       "riskTier": "low",
-      "description": "五大分类官方插件注册表浏览、兼容徽章、一键启停与本地插件 ZIP 校验安装。"
+      "composition": ["native"],
+      "description": "五大分类官方插件注册表浏览、构成方式筛选、兼容徽章、一键启停与本地插件 ZIP 校验安装。"
     },
     {
       "id": "contract",
@@ -192,6 +233,7 @@
       "permissions": ["api:register:get", "ui:render"],
       "installMode": "protected",
       "riskTier": "low",
+      "composition": ["native"],
       "description": "内置 4 步首次启动向导（可随时重开）、契约参考与全局设置。"
     },
     {
@@ -205,6 +247,7 @@
       "permissions": ["api:register:get", "legacy:proxy:get", "ui:render", "api:register:post"],
       "installMode": "direct",
       "riskTier": "medium",
+      "composition": ["native"],
       "description": "多维情绪曲线与夜间回落可视化。"
     },
     {
@@ -218,6 +261,7 @@
       "permissions": ["api:register:get", "api:register:post", "ui:render"],
       "installMode": "direct",
       "riskTier": "medium",
+      "composition": ["native"],
       "description": "后台健康检查、自动归档与异常告警。"
     }
   ]

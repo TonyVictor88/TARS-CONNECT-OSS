@@ -46,6 +46,7 @@ type RulesShape = {
     method: string[];
     multi: string[];
     updatePolicy?: string[];
+    composition?: string[];
     enableWhen: { exact: string[]; param: EnableWhenParam[] };
   };
 };
@@ -399,6 +400,50 @@ export function normalizePluginTopologyRole(raw: unknown, warnings: string[] = [
   return null;
 }
 
+export type PluginComposition = 'native' | 'mcp-stdio' | 'mcp-http' | 'cli' | 'sidecar' | 'proxy' | 'ui-only';
+const DEFAULT_PLUGIN_COMPOSITIONS: readonly PluginComposition[] = [
+  'native', 'mcp-stdio', 'mcp-http', 'cli', 'sidecar', 'proxy', 'ui-only',
+];
+export const PLUGIN_COMPOSITIONS: readonly PluginComposition[] = (
+  Array.isArray(RULES.enums.composition) && RULES.enums.composition.length > 0
+    ? RULES.enums.composition.filter(
+        (v): v is PluginComposition => (DEFAULT_PLUGIN_COMPOSITIONS as readonly string[]).includes(v),
+      )
+    : DEFAULT_PLUGIN_COMPOSITIONS
+);
+
+/**
+ * 可选 manifest.composition（多值数组）：声明插件构成方式（原生/MCP/CLI/Sidecar/代理/纯界面）。
+ * 非法项仅记 warning 不拒载；缺省时按路由数量自动推断（0 路由 → ui-only，否则 native）。
+ */
+export function normalizePluginComposition(
+  raw: unknown,
+  routes: readonly DeclaredRoute[] = [],
+  warnings: string[] = [],
+): PluginComposition[] {
+  const inferred: PluginComposition[] = routes.length === 0 ? ['ui-only'] : ['native'];
+  if (raw === undefined || raw === null) return inferred;
+  if (!Array.isArray(raw)) {
+    warnings.push('composition 必须是数组，已按路由数自动推断');
+    return inferred;
+  }
+  const out: PluginComposition[] = [];
+  const seen = new Set<PluginComposition>();
+  for (const item of raw) {
+    const v = typeof item === 'string' ? item.trim().toLowerCase() : '';
+    if ((PLUGIN_COMPOSITIONS as readonly string[]).includes(v)) {
+      const comp = v as PluginComposition;
+      if (!seen.has(comp)) {
+        seen.add(comp);
+        out.push(comp);
+      }
+    } else {
+      warnings.push(`composition 非法项（仅允许 ${PLUGIN_COMPOSITIONS.join('|')}）：${String(item)}，已忽略`);
+    }
+  }
+  return out.length > 0 ? out : inferred;
+}
+
 export interface PluginChromeHints {
   hide?: boolean;
   nativeServiceBar?: boolean;
@@ -464,6 +509,8 @@ export type PluginRecord = {
   references: PluginReference[];
   /** manifest.updatePolicy（可选）：缺省 manual；绝不隐式执行 git pull / pip install -U。 */
   updatePolicy: PluginUpdatePolicy;
+  /** manifest.composition（可选）：插件构成方式标签（多值）；缺省按路由数推断。 */
+  composition: PluginComposition[];
   /** manifest.navCategory（可选）：侧栏默认分组。 */
   navCategory?: PluginNavCategory | null;
   /** manifest.topologyRole（可选）：信息中枢动态拓扑角色。 */
@@ -618,6 +665,7 @@ function placeholderRecord(dirName: string, error: string, problems: string[]): 
     upstream: null,
     references: [],
     updatePolicy: 'manual',
+    composition: ['native'],
     navCategory: null,
     topologyRole: null,
     chrome: null,
@@ -989,6 +1037,7 @@ function scanOne(
   const upstream = normalizePluginUpstream(m.upstream, warnings);
   const references = normalizePluginReferences(m.references, warnings);
   const updatePolicy = normalizePluginUpdatePolicy(m.updatePolicy, warnings);
+  const composition = normalizePluginComposition(m.composition, routes, warnings);
   const navCategory = normalizePluginNavCategory(m.navCategory, warnings);
   const topologyRole = normalizePluginTopologyRole(m.topologyRole, warnings);
   const chrome = normalizePluginChrome(m.chrome, warnings);
@@ -1044,6 +1093,7 @@ function scanOne(
     upstream,
     references,
     updatePolicy,
+    composition,
     navCategory,
     topologyRole,
     chrome,

@@ -100,6 +100,15 @@ function groupOf(p) {
 const LEGACY_IDS = ['overview', 'console', 'timeline', 'snowluma', 'monitor', 'archive', 'gate', 'mood', 'see', 'bridge'];
 const SUCCESSOR_IDS = ['guardian'];
 const ORIGIN_LABEL = { legacy: '基础功能', successor: '兜底', new: '新增' };
+const COMPOSITION_LABEL = {
+  native: '原生',
+  'mcp-stdio': 'MCP·stdio',
+  'mcp-http': 'MCP·http',
+  cli: 'CLI',
+  sidecar: 'Sidecar',
+  proxy: '代理',
+  'ui-only': '纯界面',
+};
 const ORIGIN_CHIPS = [
   { id: 'all', label: '全部' },
   { id: 'legacy', label: '基础功能' },
@@ -292,6 +301,7 @@ function pluginSignature(plugins) {
       p.id, p.name || '', p.version || '', p.stage || '',
       String(p.enabled === true), String(p.status || ''),
       String(p.protected === true), String(routeCount(p)),
+      Array.isArray(p.composition) ? p.composition.join(',') : '',
     ].join('~'));
   });
   return parts.join('|');
@@ -322,6 +332,19 @@ function buildRowNode(ui, p, state) {
   const badge = ui.el('span', 'tag tag-origin-' + origin, ORIGIN_LABEL[origin]);
   badge.title = origin === 'legacy' ? '老 TARS 面板已有功能迁移而来' : origin === 'successor' ? '兜底守护能力' : '本仓新增能力';
   line1.appendChild(badge);
+  const comps = Array.isArray(p.composition) ? p.composition : [];
+  comps.forEach((comp) => {
+    const label = COMPOSITION_LABEL[comp] || comp;
+    const cb = ui.el('span', 'tag', label);
+    cb.dataset.composition = comp;
+    cb.style.border = '1px solid var(--line-strong)';
+    cb.style.color = (comp === 'mcp-stdio' || comp === 'mcp-http')
+      ? 'var(--led-hi)'
+      : (comp === 'cli' || comp === 'sidecar')
+        ? 'var(--warn)'
+        : 'var(--fg-2)';
+    line1.appendChild(cb);
+  });
   main.appendChild(line1);
   row.dataset.origin = origin;
   main.appendChild(ui.el('span', 'tui-row-meta', metaText(p)));

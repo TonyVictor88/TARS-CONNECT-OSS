@@ -23,6 +23,7 @@
     "method": ["POST"],
     "multi": ["single", "multi"],
     "updatePolicy": ["manual", "verified_zip", "external_managed"],
+    "composition": ["native", "mcp-stdio", "mcp-http", "cli", "sidecar", "proxy", "ui-only"],
     "enableWhen": {
       "exact": ["always", "selected"],
       "param": [
