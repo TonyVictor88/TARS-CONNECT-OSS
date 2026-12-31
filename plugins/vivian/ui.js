@@ -1261,58 +1261,71 @@ function w230FmtK(n) {
  */
 function createBrainRouteBar(ui, ctx) {
   const bar = ui.el('div', 'vivian-brain-route-bar');
-  bar.style.cssText = 'display:flex;align-items:center;gap:6px;min-height:24px;padding:2px 8px;border-bottom:1px solid var(--line);background:var(--bg);font-size:11px;color:var(--fg-2);flex-wrap:wrap;';
-  const badge = ui.el('span', 'vivian-br-badge', '路由: 云端主用（大小脑分离）');
+  bar.style.cssText = 'display:flex;align-items:center;gap:8px;min-height:26px;padding:2px 8px;border-bottom:1px solid var(--line);background:var(--bg);font-size:11px;color:var(--fg-2);flex-wrap:wrap;';
+  const badge = ui.el('span', 'vivian-br-badge', '路由: 云端主脑 · 大小脑分离');
   badge.style.cssText = 'font-weight:600;color:var(--fg-2);';
-  const baseBtnCss = 'padding:2px 8px;border:1px solid var(--line);font-size:11px;background:var(--bg-2);color:var(--fg);';
-  const btnCloud = ui.el('button', 'sl-btn', '云端主用（大小脑分离）');
-  btnCloud.type = 'button';
-  btnCloud.style.cssText = baseBtnCss;
-  const btnLmc = ui.el('button', 'sl-btn', '本地 LMC CHAT 全接管（大小脑合一）');
-  btnLmc.type = 'button';
-  btnLmc.style.cssText = baseBtnCss;
-  const btnSplit = ui.el('button', 'sl-btn', '本地大小脑分离（主脑:8080 + 小脑:8085）');
-  btnSplit.type = 'button';
-  btnSplit.style.cssText = baseBtnCss;
+  const selectCss = 'padding:2px 6px;border:1px solid var(--line);font-size:11px;background:var(--bg-2);color:var(--fg);cursor:pointer;';
+  const lblSource = ui.el('label', 'vivian-br-lbl', '主脑');
+  lblSource.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--fg-3);';
+  const selSource = ui.el('select', 'sl-select vivian-br-source');
+  selSource.style.cssText = selectCss;
+  selSource.setAttribute('aria-label', '主脑路由');
+  const optCloud = ui.el('option', '', '云端主脑');
+  optCloud.value = 'cloud';
+  const optLocal = ui.el('option', '', '本地 LMC (:8080)');
+  optLocal.value = 'local';
+  selSource.appendChild(optCloud);
+  selSource.appendChild(optLocal);
+  lblSource.appendChild(selSource);
+
+  const lblSplit = ui.el('label', 'vivian-br-lbl', '大小脑');
+  lblSplit.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--fg-3);';
+  const selSplit = ui.el('select', 'sl-select vivian-br-split');
+  selSplit.style.cssText = selectCss;
+  selSplit.setAttribute('aria-label', '大小脑分离模式');
+  const optSplit = ui.el('option', '', '大小脑分离 (小脑 :8085)');
+  optSplit.value = 'split';
+  const optMerged = ui.el('option', '', '大小脑合一 (停 :8085)');
+  optMerged.value = 'merged';
+  selSplit.appendChild(optSplit);
+  selSplit.appendChild(optMerged);
+  lblSplit.appendChild(selSplit);
+
   const hint = ui.el('span', 'vivian-br-hint', '');
   hint.style.cssText = 'font-size:11px;color:var(--fg-3);';
   bar.appendChild(badge);
-  bar.appendChild(btnCloud);
-  bar.appendChild(btnLmc);
-  bar.appendChild(btnSplit);
+  bar.appendChild(lblSource);
+  bar.appendChild(lblSplit);
   bar.appendChild(hint);
   let busy = false;
-  function setBtnActive(btn, active, toneVar) {
-    if (active) {
-      btn.disabled = true;
-      btn.style.background = 'var(--bg-3, var(--bg-2))';
-      btn.style.borderColor = toneVar;
-      btn.style.color = toneVar;
-      btn.style.fontWeight = '600';
-      btn.style.cursor = 'default';
-      btn.style.opacity = '1';
-    } else {
-      btn.disabled = false;
-      btn.style.background = 'var(--bg-2)';
-      btn.style.borderColor = 'var(--line)';
-      btn.style.color = 'var(--fg)';
-      btn.style.fontWeight = '400';
-      btn.style.cursor = 'pointer';
-      btn.style.opacity = '0.92';
-    }
-  }
+  let lastSource = 'cloud';
+  let lastSplit = 'split';
   function formatShortTime(iso) {
     if (!iso) return '';
     try {
       const d = new Date(iso);
       if (Number.isNaN(d.getTime())) return '';
       return d.toLocaleTimeString('zh-CN', { hour12: false });
-    } catch {
+    } catch (err) {
+      void err;
       return '';
     }
   }
   function paint(snap) {
     const stName = snap && snap.state ? snap.state : 'CLOUD_PRIMARY';
+    const eff = snap && snap.effective ? snap.effective : 'cloud';
+    const isLocal = eff === 'local_lmc' || eff === 'local_split';
+    const isSplit = typeof (snap && snap.splitCerebellum) === 'boolean'
+      ? snap.splitCerebellum
+      : (eff === 'local_split' || eff === 'cloud');
+    lastSource = isLocal ? 'local' : 'cloud';
+    lastSplit = isSplit ? 'split' : 'merged';
+    selSource.value = lastSource;
+    selSplit.value = lastSplit;
+    selSource.disabled = busy;
+    selSplit.disabled = busy;
+    selSource.style.borderColor = isLocal ? 'var(--ok)' : 'var(--line)';
+    selSplit.style.borderColor = isSplit ? 'var(--ok)' : 'var(--line)';
     const liveProbeOnline = snap && snap.lmcProbe && snap.lmcProbe.online === true;
     const liveProbeLen = liveProbeOnline && Number(snap.lmcProbe.maxModelLen) > 0
       ? Math.round(Number(snap.lmcProbe.maxModelLen) / 1024) + 'K'
@@ -1333,37 +1346,26 @@ function createBrainRouteBar(ui, ctx) {
     const smallPort = snap && Number(snap.standalonePort) > 0 ? Number(snap.standalonePort) : 8085;
     const smallModel = snap && snap.standaloneModel ? String(snap.standaloneModel) : '独立小模型';
     if (stName === 'LOCAL_LMC_ACTIVE') {
-      badge.textContent = '本地 ' + (tier || 'LMC') + (primaryModel ? ' (' + primaryModel + ')' : '') + ' 大小脑合一接管中';
+      badge.textContent = '本地 ' + (tier || 'LMC') + (primaryModel ? ' (' + primaryModel + ')' : '') + ' · 大小脑合一';
       badge.style.color = 'var(--ok)';
-      setBtnActive(btnLmc, true, 'var(--ok)');
-      setBtnActive(btnSplit, false, 'var(--ok)');
-      setBtnActive(btnCloud, false, 'var(--accent, var(--fg))');
-      hint.textContent = 'LMC :8080 统一负责对话与低功耗' + (traceSuffix ? ' | ' + traceSuffix : '');
+      hint.textContent = '全会话走 :8080，小脑已停省显存' + (traceSuffix ? ' | ' + traceSuffix : '');
     } else if (stName === 'LOCAL_SPLIT_ACTIVE') {
-      badge.textContent = '本地 ' + (tier || 'LMC') + (primaryModel ? ' (' + primaryModel + ')' : '') + ' 大小脑分离中 · 主:8080 / 小:' + smallPort;
+      badge.textContent = '本地 ' + (tier || 'LMC') + (primaryModel ? ' (' + primaryModel + ')' : '') + ' · 大小脑分离';
       badge.style.color = 'var(--ok)';
-      setBtnActive(btnSplit, true, 'var(--ok)');
-      setBtnActive(btnLmc, false, 'var(--ok)');
-      setBtnActive(btnCloud, false, 'var(--accent, var(--fg))');
-      hint.textContent = 'LMC :8080 专供主对话（保4槽），' + smallModel + ' :' + smallPort + ' 负责旁路与低功耗' + (traceSuffix ? ' | ' + traceSuffix : '');
+      hint.textContent = '全会话走 :8080，' + smallModel + ' :' + smallPort + ' 负责旁路与低功耗' + (traceSuffix ? ' | ' + traceSuffix : '');
     } else if (stName === 'CLOUD_FALLBACK_LATCHED') {
-      badge.textContent = 'LMC 离线 · 已锁存兜底云端';
+      badge.textContent = 'LMC 离线 · 已锁存回云端';
       badge.style.color = 'var(--warn)';
-      setBtnActive(btnCloud, false, 'var(--accent, var(--fg))');
-      setBtnActive(btnLmc, false, 'var(--ok)');
-      setBtnActive(btnSplit, false, 'var(--ok)');
-      hint.textContent = (errStr || reasonStr || 'lmc_fallback') + ' · 需手动重新切本地' + (traceSuffix ? ' | ' + traceSuffix : '');
+      hint.textContent = (errStr || reasonStr || 'lmc_fallback') + ' · 请手动重切本地' + (traceSuffix ? ' | ' + traceSuffix : '');
     } else {
-      badge.textContent = '云端主用（大小脑分离）';
+      badge.textContent = isSplit ? '云端主脑 · 大小脑分离' : '云端主脑 · 大小脑合一';
       badge.style.color = 'var(--fg-2)';
-      setBtnActive(btnCloud, true, 'var(--accent, var(--fg))');
-      setBtnActive(btnLmc, false, 'var(--ok)');
-      setBtnActive(btnSplit, false, 'var(--ok)');
       const probeOnline = snap && snap.lmcProbe && snap.lmcProbe.online === true;
       const baseHint = probeOnline
-        ? ':8080 LMC 在线' + (primaryModel ? ' (' + primaryModel + ')' : '') + ' 可手动接管'
+        ? ':8080 LMC 在线' + (primaryModel ? ' (' + primaryModel + ')' : '') + ' 可切本地'
         : ':8080 LMC 离线（默认云端优先）';
-      hint.textContent = (errStr ? '上次失败: ' + errStr + ' · ' : '') + baseHint + (traceSuffix ? ' | ' + traceSuffix : '');
+      const splitHint = isSplit ? '小脑 :' + smallPort + ' 独立运行' : '小脑 :8085 已停';
+      hint.textContent = (errStr ? '上次失败: ' + errStr + ' · ' : '') + splitHint + ' · ' + baseHint + (traceSuffix ? ' | ' + traceSuffix : '');
     }
     const tx = snap && snap.transition;
     if (tx && tx.phase !== 'confirmed') {
@@ -1371,7 +1373,8 @@ function createBrainRouteBar(ui, ctx) {
       badge.style.color = 'var(--warn)';
       hint.textContent = '目标 ' + tx.target + ' · 轮转 ' + tx.rotate + ' · 主脑 ' + tx.vivian
         + ' · 桥 ' + tx.bridge + ' · ' + (errStr || '请核对进度，勿重复提交');
-      for (const btn of [btnCloud, btnLmc, btnSplit]) setBtnActive(btn, false, 'var(--warn)');
+      selSource.style.borderColor = 'var(--warn)';
+      selSplit.style.borderColor = 'var(--warn)';
     } else if (tx && tx.cleanupError) {
       hint.textContent += ' · ' + tx.cleanupError;
     }
@@ -1399,14 +1402,18 @@ function createBrainRouteBar(ui, ctx) {
       if (bar.isConnected && id === readId) hint.textContent = '状态探测失败: ' + String(err && err.message ? err.message : err);
     }
   }
-  async function doSwitch(mode) {
+  async function doSwitchFromSelects() {
     if (busy) return;
+    const source = selSource.value === 'local' ? 'local' : 'cloud';
+    const split = selSplit.value !== 'merged';
+    const mode = source === 'local'
+      ? (split ? 'local_split' : 'local_lmc')
+      : (split ? 'cloud' : 'cloud_merged');
     busy = true;
     readId++;
-    btnCloud.disabled = true;
-    btnLmc.disabled = true;
-    btnSplit.disabled = true;
-    hint.textContent = mode === 'local_split' ? '正在探测/拉起本地大小脑…' : '切换中…';
+    selSource.disabled = true;
+    selSplit.disabled = true;
+    hint.textContent = split ? '正在同步主脑与独立小脑…' : '正在同步全会话并切换模式…';
     try {
       const res = await postWithWriteGate(ctx, {
         pluginId: 'vivian',
@@ -1414,23 +1421,28 @@ function createBrainRouteBar(ui, ctx) {
         action: 'brain-route',
         url: '/api/vivian/brain-route',
         timeoutMs: 35_000,
-        body: { mode },
+        body: { mode, source, split },
       });
       const payload = res && res.data ? res.data : res;
       if (payload && payload.ok === false) {
+        selSource.value = lastSource;
+        selSplit.value = lastSplit;
         hint.textContent = payload.detail || payload.error || '切换被拒绝';
       }
       await refresh();
     } catch (err) {
+      selSource.value = lastSource;
+      selSplit.value = lastSplit;
       hint.textContent = '切换异常: ' + String(err && err.message ? err.message : err);
       await refresh();
     } finally {
       busy = false;
+      selSource.disabled = false;
+      selSplit.disabled = false;
     }
   }
-  btnCloud.addEventListener('click', () => void doSwitch('cloud'));
-  btnLmc.addEventListener('click', () => void doSwitch('local_lmc'));
-  btnSplit.addEventListener('click', () => void doSwitch('local_split'));
+  selSource.addEventListener('change', () => void doSwitchFromSelects());
+  selSplit.addEventListener('change', () => void doSwitchFromSelects());
   return { el: bar, refresh, paint };
 }
 

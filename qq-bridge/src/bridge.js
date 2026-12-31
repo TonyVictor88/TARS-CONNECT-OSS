@@ -23124,6 +23124,7 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
             : { rotatedCount: 0, rotatedKeys: [] };
           const out = lowPower.setBrainRouteTakeover({
             effective,
+            splitCerebellum: body?.splitCerebellum !== false,
             tier,
             standalonePort: body?.standalonePort ?? null,
             standaloneModel: body?.standaloneModel ?? null,
@@ -36987,6 +36988,16 @@ input.addEventListener('keydown',function(e){if(e&&e.key==='Enter'&&!e.shiftKey&
                 if (rr?.ok) syncedRooms += 1;
               }
             }
+            // 同步通知 dsh-superagent 全量热切（master / HUD / Watchdog / 所有未加载或用户会话）
+            await withTimeout(fetch(`${dshBase}/api/vivian/hud-sync-model`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                provider: target.provider,
+                model: target.model,
+                ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+              }),
+            }), 5000, 'DSH global session sync').catch(() => null);
           } catch { /* best-effort superagent room sync */ }
           const partsMsg = [];
           if (clearedGroups > 0) partsMsg.push(`已清除 ${clearedGroups} 个角色分组覆盖`);

@@ -123,6 +123,52 @@ test('W248-D: reconcileBrainRouteOnProbe 在探活离线时自动熔断回云，
   assert.equal(tripped.record.lastReason, 'lmc_gateway_offline');
 });
 
+test('W248-E2: 4-combo (cloud / cloud_merged / local_lmc / local_split) + cloudModel + fast probe', async () => {
+  const posted = [];
+  const deps = makeTempDeps(async (url, init) => {
+    const u = String(url);
+    if (u.includes(':8080/v1/models')) {
+      return new Response(JSON.stringify({ data: [{ id: 'LMC CHAT', max_model_len: 262144 }] }), { status: 200 });
+    }
+    if (init?.body) posted.push({ url: u, body: JSON.parse(String(init.body)) });
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  });
+  const cfg = JSON.parse(fs.readFileSync(deps.configFilePath, 'utf8'));
+  cfg.dsh = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' };
+  fs.writeFileSync(deps.configFilePath, JSON.stringify(cfg));
+
+  const cm = await switchBrainRoute('cloud_merged', deps);
+  assert.equal(cm.ok, true);
+  assert.equal(cm.record.effective, 'cloud_merged');
+  assert.equal(cm.record.splitCerebellum, false);
+  const vivianCm = posted.findLast((p) => p.url.includes(':3220/api/vivian/brain-route'));
+  assert.equal(vivianCm?.body.splitCerebellum, false);
+  assert.equal(vivianCm?.body.cloudModel?.model, 'deepseek-flash');
+
+  const lm = await switchBrainRoute('local_lmc', deps);
+  assert.equal(lm.ok, true);
+  assert.equal(lm.record.state, 'LOCAL_LMC_ACTIVE');
+  assert.equal(lm.record.splitCerebellum, false);
+
+  const cs = await switchBrainRoute('cloud', deps);
+  assert.equal(cs.ok, true);
+  assert.equal(cs.record.state, 'CLOUD_PRIMARY');
+  assert.equal(cs.record.splitCerebellum, true);
+  const vivianCs = posted.findLast((p) => p.url.includes(':3220/api/vivian/brain-route'));
+  assert.equal(vivianCs?.body.effective, 'cloud');
+  assert.equal(vivianCs?.body.splitCerebellum, true);
+  assert.equal(vivianCs?.body.cloudModel?.provider, 'deepseek-official');
+
+  let calls = 0;
+  const offlineDeps = makeTempDeps(async () => {
+    calls += 1;
+    throw new Error('ECONNREFUSED');
+  });
+  const fastProbe = await probeLmcGateway(offlineDeps, { fast: true });
+  assert.equal(fastProbe.online, false);
+  assert.equal(calls, 1);
+});
+
 test('W248-E: probeLmcGateway 动态识别 max_model_len (320k / 720k) 而非硬编码 512k', async () => {
   for (const [len, expectedTier] of [
     [327680, '320k'],

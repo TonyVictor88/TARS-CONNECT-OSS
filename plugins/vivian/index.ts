@@ -2187,12 +2187,17 @@ export default {
         actionFrom: 'pathTail',
         handler: async ({ body }) => {
           const obj = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
-          const mode =
-            obj.mode === 'local_lmc' || obj.mode === 'local_split' || obj.mode === 'cloud'
-              ? obj.mode
-              : null;
+          let mode: 'cloud' | 'cloud_merged' | 'local_lmc' | 'local_split' | null = null;
+          if (obj.mode === 'local_lmc' || obj.mode === 'local_split' || obj.mode === 'cloud' || obj.mode === 'cloud_merged') {
+            mode = obj.mode;
+          } else if (obj.source === 'cloud' || obj.source === 'local') {
+            const split = obj.split !== false;
+            mode = obj.source === 'local'
+              ? (split ? 'local_split' : 'local_lmc')
+              : (split ? 'cloud' : 'cloud_merged');
+          }
           if (!mode) {
-            ctx.json(res, 400, { ok: false, error: 'invalid_mode', detail: 'mode 必须为 cloud、local_lmc 或 local_split' });
+            ctx.json(res, 400, { ok: false, error: 'invalid_mode', detail: 'mode 必须为 cloud、cloud_merged、local_lmc 或 local_split' });
             return;
           }
           const result = await switchBrainRoute(mode, {}, { reason: `manual_ui_${mode}` });

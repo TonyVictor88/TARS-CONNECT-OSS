@@ -2102,6 +2102,7 @@ async function runLlm(ctx) {
       if (!isPassiveOnly()) void probeModels().catch(() => {});
       return { active: true, mode: effective, tier: brainRouteOverlay.tier, standalonePort: brainRouteOverlay.standalonePort };
     }
+    const splitCerebellum = opts?.splitCerebellum !== false;
     const snap = brainRouteOverlay?.savedConfig || opts?.savedLowPower || null;
     brainRouteOverlay = null;
     if (snap && typeof snap === 'object') {
@@ -2114,8 +2115,14 @@ async function runLlm(ctx) {
       if (Number.isFinite(Number(snap.softWakeCooldownMs))) config.softWakeCooldownMs = Number(snap.softWakeCooldownMs);
       refreshIntervalMs = config.mode === 'vrr' ? config.highIntervalMs : config.standbyIntervalMs;
     }
+    if (!splitCerebellum) {
+      config.profile = 'cloud';
+      if (String(config.baseURL || '').includes(':8085')) {
+        config.mode = 'off';
+      }
+    }
     reschedule();
-    return { active: false, tier: null };
+    return { active: false, tier: null, splitCerebellum };
   }
 
   function recordLmcOutcome(ok, reason = 'lmc_error') {

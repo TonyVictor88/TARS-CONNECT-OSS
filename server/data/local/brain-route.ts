@@ -21,8 +21,14 @@ export type BrainRouteStateName =
   | 'LOCAL_LMC_ACTIVE'
   | 'LOCAL_SPLIT_ACTIVE'
   | 'CLOUD_FALLBACK_LATCHED';
-export type BrainMode = 'cloud' | 'local_lmc' | 'local_split';
+export type BrainMode = 'cloud' | 'cloud_merged' | 'local_lmc' | 'local_split';
 export type LmcTier = string;
+
+export interface CloudModelConfig {
+  provider: string;
+  model: string;
+  reasoningEffort?: string | null;
+}
 
 export interface SavedLowPowerSnapshot {
   mode: string;
@@ -59,7 +65,7 @@ type Transition = {
 function readTransition(value: unknown): Transition | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const { id, target, phase, rotate, vivian, bridge, cleanupError } = value as Transition;
-  if (typeof id !== 'string' || !['cloud', 'local_lmc', 'local_split'].includes(target)
+  if (typeof id !== 'string' || !['cloud', 'cloud_merged', 'local_lmc', 'local_split'].includes(target)
     || !['switching', 'confirmed', 'failed'].includes(phase)) return undefined;
   const step = (s: StepStatus) => (['ok', 'failed', 'skipped'].includes(s) ? s : 'pending');
   return { id, target, phase, rotate: step(rotate), vivian: step(vivian), bridge: step(bridge),
@@ -71,6 +77,7 @@ export interface BrainRouteRecord {
   state: BrainRouteStateName;
   desired: BrainMode;
   effective: BrainMode;
+  splitCerebellum: boolean;
   tier: LmcTier | null;
   lmcModels: string[];
   standalonePort?: number | null;
@@ -115,6 +122,7 @@ export function defaultBrainRouteRecord(nowIso = new Date().toISOString()): Brai
     state: 'CLOUD_PRIMARY',
     desired: 'cloud',
     effective: 'cloud',
+    splitCerebellum: true,
     tier: null,
     lmcModels: [],
     standalonePort: null,
@@ -157,18 +165,24 @@ export function readBrainRouteState(deps: BrainRouteDeps = {}): BrainRouteRecord
         ? raw.state
         : 'CLOUD_PRIMARY';
     const desired: BrainMode =
-      raw.desired === 'local_lmc' || raw.desired === 'local_split' ? raw.desired : 'cloud';
+      raw.desired === 'local_lmc' || raw.desired === 'local_split' || raw.desired === 'cloud_merged'
+        ? raw.desired
+        : 'cloud';
     const effective: BrainMode =
       state === 'LOCAL_LMC_ACTIVE'
         ? 'local_lmc'
         : state === 'LOCAL_SPLIT_ACTIVE'
           ? 'local_split'
-          : 'cloud';
+          : (desired === 'cloud_merged' ? 'cloud_merged' : 'cloud');
+    const splitCerebellum: boolean = typeof raw.splitCerebellum === 'boolean'
+      ? raw.splitCerebellum
+      : (effective === 'local_split' || effective === 'cloud');
     return {
       state,
       transition: readTransition(raw.transition),
       desired,
       effective,
+      splitCerebellum,
       tier: typeof raw.tier === 'string' && raw.tier.trim() ? raw.tier.trim().toLowerCase() : null,
       lmcModels: Array.isArray(raw.lmcModels) ? raw.lmcModels.map(String).filter(Boolean) : [],
       standalonePort: typeof raw.standalonePort === 'number' && Number.isFinite(raw.standalonePort) ? raw.standalonePort : null,
@@ -228,6 +242,25 @@ function buildBridgeHeaders(deps: BrainRouteDeps, extra?: Record<string, string>
     ...(token ? { 'x-console-token': token } : {}),
     ...(extra ?? {}),
   };
+}
+
+export function readConfiguredCloudModel(deps: BrainRouteDeps = {}): CloudModelConfig | null {
+  const cfgPath = deps.configFilePath ?? DEFAULT_CONFIG_FILE;
+  try {
+    if (!existsSync(cfgPath)) return null;
+    const raw = JSON.parse(readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+    const dsh = raw.dsh && typeof raw.dsh === 'object' ? (raw.dsh as Record<string, unknown>) : null;
+    if (!dsh) return null;
+    const provider = typeof dsh.provider === 'string' ? dsh.provider.trim() : '';
+    const model = typeof dsh.model === 'string' ? dsh.model.trim() : '';
+    if (!provider || !model || provider.toLowerCase() === 'lmc') return null;
+    const effort = typeof dsh.reasoningEffort === 'string' && dsh.reasoningEffort.trim()
+      ? dsh.reasoningEffort.trim().toLowerCase()
+      : null;
+    return { provider, model, ...(effort ? { reasoningEffort: effort } : {}) };
+  } catch {
+    return null;
+  }
 }
 
 export function readCurrentLowPowerSnapshot(deps: BrainRouteDeps = {}): SavedLowPowerSnapshot {
@@ -331,6 +364,7 @@ async function probeLmcGatewayOnce(
 type ProbeOptions = {
   signal?: AbortSignal;
   deadline?: number;
+  fast?: boolean;
   sample?: (probe: LmcGatewayProbe) => void;
 };
 
@@ -350,14 +384,17 @@ function retryDelay(ms: number, signal?: AbortSignal): Promise<void> {
 export async function probeLmcGateway(deps: BrainRouteDeps = {}, opts: ProbeOptions = {}): Promise<LmcGatewayProbe> {
   const fetchFn = deps.fetchImpl ?? fetch;
   const base = (deps.lmcBaseUrl ?? DEFAULT_LMC_BASE).replace(/\/+$/, '');
+  const fast = opts.fast === true;
+  const maxAttempts = (deps.fetchImpl || fast) ? 1 : 3;
+  const perAttemptTimeout = fast ? 1200 : PROBE_TIMEOUT_MS;
   const remaining = () => (opts.deadline ?? Infinity) - Date.now();
   let last: LmcGatewayProbe = { online: false, hasLmcChat: false, models: [], tier: '256k', maxModelLen: null, error: 'probe_timeout' };
-  for (let attempt = 1; attempt <= 3 && !opts.signal?.aborted && remaining() > 0; attempt++) {
-    last = await probeLmcGatewayOnce(fetchFn, base, opts.signal, Math.min(PROBE_TIMEOUT_MS, remaining()));
+  for (let attempt = 1; attempt <= maxAttempts && !opts.signal?.aborted && remaining() > 0; attempt++) {
+    last = await probeLmcGatewayOnce(fetchFn, base, opts.signal, Math.min(perAttemptTimeout, remaining()));
     if (opts.signal?.aborted || remaining() <= 0) break;
     opts.sample?.(last);
     if (last.online && last.hasLmcChat) break;
-    if (attempt < 3) await retryDelay(Math.min(2500, remaining()), opts.signal);
+    if (attempt < maxAttempts) await retryDelay(Math.min(2500, remaining()), opts.signal);
   }
   return last;
 }
@@ -542,14 +579,19 @@ async function switchBrainRouteImpl(
   const fetchFn = deps.fetchImpl ?? fetch;
   const bridgeBase = (deps.bridgeBaseUrl ?? DEFAULT_BRIDGE_BASE).replace(/\/+$/, '');
   const vivianBase = (deps.vivianBaseUrl ?? DEFAULT_VIVIAN_BASE).replace(/\/+$/, '');
-  const local = targetMode !== 'cloud';
+  const local = targetMode === 'local_lmc' || targetMode === 'local_split';
   const fallback = options.fallback === true;
-  const reason = options.reason ?? (local ? 'manual_switch_' + targetMode : 'manual_switch_cloud');
+  const splitCerebellum = fallback
+    ? prev.splitCerebellum
+    : (targetMode === 'local_split' || targetMode === 'cloud');
+  const cloudModel = readConfiguredCloudModel(deps);
+  const reason = options.reason ?? (local ? 'manual_switch_' + targetMode : (splitCerebellum ? 'manual_switch_cloud' : 'manual_switch_cloud_merged'));
   const nextState: BrainRouteStateName = local
     ? (targetMode === 'local_split' ? 'LOCAL_SPLIT_ACTIVE' : 'LOCAL_LMC_ACTIVE')
     : (fallback ? 'CLOUD_FALLBACK_LATCHED' : 'CLOUD_PRIMARY');
   // 手动跨云端边界须先轮转。原有的故障兜底不依赖轮转，仍需两端确认。
-  const rotate = !fallback && local !== (prev.effective !== 'cloud');
+  const wasLocal = prev.effective === 'local_lmc' || prev.effective === 'local_split';
+  const rotate = !fallback && local !== wasLocal;
   const transition: Transition = {
     id: randomUUID(), target: targetMode, phase: 'switching',
     rotate: rotate ? 'pending' : 'skipped', vivian: 'pending', bridge: 'pending',
@@ -586,12 +628,23 @@ async function switchBrainRouteImpl(
       standalonePort = small.port;
       standaloneModel = small.model;
     }
+  } else if (splitCerebellum && !fallback && !deps.fetchImpl) {
+    // 仅在真实运行环境按需恢复 :8085（单测注入 fetchImpl 时不触碰真实进程）
+    const small = await ensureSplitSmallBrain(fetchFn);
+    if (small.ok) {
+      standalonePort = small.port;
+      standaloneModel = small.model;
+    }
   }
   const snapshot = prev.savedLowPower ?? readCurrentLowPowerSnapshot(deps);
   const threshold = local ? computePreSwitchCompactThreshold(probe?.maxModelLen ?? null) : 100;
+  const wireEffective: BrainMode = local ? targetMode : 'cloud';
   const route = {
-    state: nextState, effective: targetMode, tier: probe?.tier ?? null,
-    ...(local ? { standalonePort, standaloneModel } : {}),
+    state: nextState,
+    effective: wireEffective,
+    splitCerebellum,
+    tier: probe?.tier ?? null,
+    ...(local ? { standalonePort, standaloneModel } : (splitCerebellum ? { standalonePort: standalonePort ?? prev.standalonePort ?? 8085, standaloneModel: standaloneModel ?? prev.standaloneModel ?? null } : {})),
   };
   const steps: Array<{
     key: 'rotate' | 'vivian' | 'bridge'; url: string; payload: Record<string, unknown>; timeoutMs: number;
@@ -603,7 +656,7 @@ async function switchBrainRouteImpl(
   });
   steps.push({
     key: 'vivian', url: vivianBase + '/api/vivian/brain-route', timeoutMs: 3000,
-    payload: { ...route, maxModelLen: probe?.maxModelLen, lmcModels: probe?.models ?? [] },
+    payload: { ...route, cloudModel, maxModelLen: probe?.maxModelLen, lmcModels: probe?.models ?? [] },
   }, {
     key: 'bridge', url: bridgeBase + '/api/socialV2/brain-route', timeoutMs: local ? 15_000 : 3000,
     payload: { ...route, savedLowPower: snapshot, ...(local ? { compactSessions: rotate, tokenThreshold: threshold } : {}) },
@@ -622,9 +675,16 @@ async function switchBrainRouteImpl(
     if (key !== 'bridge') writeBrainRouteState(pending, deps);
   }
   transition.phase = 'confirmed';
+  const storedEffective: BrainMode = local ? targetMode : (splitCerebellum || fallback ? 'cloud' : 'cloud_merged');
   const next: BrainRouteRecord = {
-    ...pending, ...route, standalonePort, standaloneModel, lmcModels: probe?.models ?? [],
-    savedLowPower: local || fallback ? snapshot : null, lastError: fallback ? reason : null,
+    ...pending,
+    ...route,
+    effective: storedEffective,
+    standalonePort: splitCerebellum ? (standalonePort ?? prev.standalonePort ?? (local ? null : 8085)) : null,
+    standaloneModel: splitCerebellum ? (standaloneModel ?? prev.standaloneModel ?? null) : null,
+    lmcModels: probe?.models ?? [],
+    savedLowPower: local || fallback || !splitCerebellum ? snapshot : null,
+    lastError: fallback ? reason : null,
     history: appendHistory(prev, {
       at: nowIso, from: prev.state, to: nextState, ok: !fallback,
       tier: fallback ? prev.tier : route.tier, models: fallback ? prev.lmcModels : (probe?.models ?? []),
@@ -633,7 +693,7 @@ async function switchBrainRouteImpl(
   };
   writeBrainRouteState(next, deps);
   // 两端已接管后才能释放原小脑。清理失败不抹去已收到的切换确认。
-  if (targetMode === 'local_lmc') {
+  if (targetMode === 'local_lmc' || targetMode === 'cloud_merged') {
     try {
       const stopped = await stopStandaloneAndWait({});
       if (!stopped.ok) transition.cleanupError = stopped.detail;
