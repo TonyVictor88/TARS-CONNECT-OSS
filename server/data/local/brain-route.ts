@@ -115,7 +115,8 @@ const DEFAULT_CONFIG_FILE = join(ROOT, 'qq-bridge', 'config.json');
 const DEFAULT_LMC_BASE = 'http://127.0.0.1:8080';
 const DEFAULT_BRIDGE_BASE = 'http://127.0.0.1:3100';
 const DEFAULT_VIVIAN_BASE = 'http://127.0.0.1:3220';
-const PROBE_TIMEOUT_MS = 4000;
+const PROBE_TIMEOUT_MS = 8000;
+const MONITOR_MISS_ROUNDS_TO_LATCH = 2;
 
 export function defaultBrainRouteRecord(nowIso = new Date().toISOString()): BrainRouteRecord {
   return {
@@ -406,11 +407,12 @@ export function createBrainRouteMonitor(deps: BrainRouteDeps = {}, warn: (detail
   let last: LmcGatewayProbe | null = null;
   let observedAt: number | null = null;
   let first: Promise<void> | null = null;
+  let missRounds = 0;
 
   function refresh() {
     if (signal.aborted || first || (observedAt !== null && Date.now() - observedAt < 1000)) return;
     const initial = readBrainRouteState(deps);
-    const deadline = Date.now() + 18_000; // 三次 4s 探测和两次 2.5s 退避，含调度余量
+    const deadline = Date.now() + 34_000; // 三次 8s 探测和两次 2.5s 退避，含调度余量
     let ready!: () => void;
     first = new Promise<void>((resolve) => { ready = resolve; });
     void probeLmcGateway(deps, {
@@ -421,12 +423,22 @@ export function createBrainRouteMonitor(deps: BrainRouteDeps = {}, warn: (detail
         ready();
       },
     }).then(async (probe) => {
+      if (probe.online && probe.hasLmcChat) {
+        missRounds = 0;
+        return;
+      }
       if (signal.aborted || Date.now() >= deadline || switchInFlight || initial.effective === 'cloud'
         || (initial.transition && initial.transition.phase !== 'confirmed')) return;
       const current = readBrainRouteState(deps);
       // 跨手动切换、重载或进程重启的旧结果不能据以回退。
       if (initial.transition?.id !== current.transition?.id || initial.updatedAt !== current.updatedAt
         || initial.state !== current.state) return;
+      missRounds += 1;
+      if (missRounds < MONITOR_MISS_ROUNDS_TO_LATCH) {
+        warn(`LMC 探活暂不可达（${missRounds}/${MONITOR_MISS_ROUNDS_TO_LATCH}），暂不熔断回云`);
+        return;
+      }
+      missRounds = 0;
       const out = await reconcileBrainRouteOnProbe(probe, deps);
       if (out.record.transition?.phase === 'failed') warn(out.record.lastError || '脑路由回退未确认');
     }).catch(() => {
