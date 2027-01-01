@@ -193,3 +193,11 @@ test('console: discoverLogSources dynamically detects chain & plugin logs and bu
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('overview: hero heal button calls triggerQuickServiceAction with alias resolution (no dangling triggerQuickServiceStart)', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'plugins', 'overview', 'ui.js'), 'utf8');
+  assert.doesNotMatch(src, /triggerQuickServiceStart/);
+  assert.match(src, /triggerQuickServiceAction\(ctx,\s*state,\s*h\.primaryAction\.serviceId,\s*'start'/);
+  assert.match(src, /'dsh-web':\s*'vivian'/);
+  assert.match(src, /'qq-bridge':\s*'bridge'/);
+});

@@ -1457,6 +1457,9 @@ function renderChainTopology(ui, state, services, ctx) {
 
 async function triggerQuickServiceAction(ctx, state, svcId, actionId, triggerBtn, noteEl) {
   const showNote = (ok, msg) => {
+    if (state && (!noteEl || (noteEl.dataset && noteEl.dataset.scope === 'hero'))) {
+      state.heroNote = { ok, msg, at: Date.now() };
+    }
     if (!noteEl) return;
     noteEl.textContent = msg;
     noteEl.style.display = '';
@@ -1466,7 +1469,9 @@ async function triggerQuickServiceAction(ctx, state, svcId, actionId, triggerBtn
     const res = await ctx.api.get('/api/system/services', { timeoutMs: 4000 });
     const rows = res && Array.isArray(res.services) ? res.services : [];
     if (state) state.sysServices = rows;
-    const target = rows.find((r) => r && (r.id === svcId || r.ownerPlugin === svcId));
+    const aliasMap = { 'dsh-web': 'vivian', 'qq-bridge': 'bridge', 'snowluma-ws': 'snowluma' };
+    const resolvedId = aliasMap[svcId] || svcId;
+    const target = rows.find((r) => r && (r.id === resolvedId || r.ownerPlugin === resolvedId || r.id === svcId || r.ownerPlugin === svcId));
     const act = target && Array.isArray(target.actions)
       ? target.actions.find((a) => a && a.id === actionId)
       : null;
@@ -1537,12 +1542,25 @@ function renderHeroBar(ui, state, ctx, summary, services, plSum) {
   addMeta('待办审批', h.pendingCount + ' 项', h.pendingCount > 0 ? 'state-degraded' : '');
   main.appendChild(meta);
 
+  const heroNote = ui.el('div', 'setting-hint', '');
+  heroNote.dataset.scope = 'hero';
+  heroNote.style.marginTop = '4px';
+  const freshNote = state.heroNote && (Date.now() - state.heroNote.at < 12_000) ? state.heroNote : null;
+  if (freshNote && freshNote.msg) {
+    heroNote.textContent = freshNote.msg;
+    heroNote.style.display = '';
+    heroNote.style.color = freshNote.ok ? 'var(--ok)' : 'var(--warn)';
+  } else {
+    heroNote.style.display = 'none';
+  }
+  main.appendChild(heroNote);
+
   const acts = ui.el('div', 'ov-hero-actions');
   const pBtn = ui.el('button', 'tool-btn is-active', h.primaryAction.label);
   pBtn.type = 'button';
   pBtn.addEventListener('click', () => {
     if (h.primaryAction.kind === 'heal') {
-      void triggerQuickServiceStart(ctx, state, h.primaryAction.serviceId, pBtn);
+      void triggerQuickServiceAction(ctx, state, h.primaryAction.serviceId, 'start', pBtn, heroNote);
     } else if (typeof location !== 'undefined') {
       location.hash = h.primaryAction.hash || '#chat';
     }
