@@ -22,6 +22,7 @@ export type LiveHudMode = 'companion' | 'control' | 'passive';
 export type LiveHudAsrBackend =
   | 'browser-webspeech'
   | 'sherpa-onnx-sensevoice'
+  | 'tinyasr-wasm'
   | 'whisper-cpp'
   | 'custom-http';
 export type LiveHudTtsBackend =
@@ -344,6 +345,7 @@ const VALID_MODES = new Set<LiveHudMode>(['companion', 'control', 'passive']);
 const VALID_ASR = new Set<LiveHudAsrBackend>([
   'browser-webspeech',
   'sherpa-onnx-sensevoice',
+  'tinyasr-wasm',
   'whisper-cpp',
   'custom-http',
 ]);

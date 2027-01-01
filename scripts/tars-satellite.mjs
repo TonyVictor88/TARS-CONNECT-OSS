@@ -23,6 +23,7 @@ function parseArgs(argv) {
     noWindow: false,
     pushScreen: false,
     speak: false,
+    asrWav: '',
     intervalMs: 20_000,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -32,6 +33,7 @@ function parseArgs(argv) {
     else if (a === '--name' && argv[i + 1]) out.name = argv[++i].trim();
     else if (a === '--config' && argv[i + 1]) out.config = path.resolve(argv[++i]);
     else if (a === '--interval' && argv[i + 1]) out.intervalMs = Math.max(5000, Number(argv[++i]) || 20_000);
+    else if (a === '--asr-wav' && argv[i + 1]) out.asrWav = path.resolve(argv[++i]);
     else if (a === '--no-window') out.noWindow = true;
     else if (a === '--push-screen') out.pushScreen = true;
     else if (a === '--speak') out.speak = true;
@@ -126,6 +128,21 @@ async function postClient(host, token, body) {
   return { status: res.status, data: await res.json().catch(() => ({})) };
 }
 
+async function transcribeWavFile(host, token, wavPath) {
+  const full = path.resolve(wavPath);
+  if (!fs.existsSync(full)) {
+    return { ok: false, error: 'wav_not_found' };
+  }
+  const b64 = fs.readFileSync(full).toString('base64');
+  const out = await postClient(host, token, {
+    action: 'transcribe',
+    audioBase64: b64,
+    lang: 'zh-Hans',
+    beam: 1,
+  });
+  return out.data || { ok: false, error: 'http_' + out.status };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   let cfg = loadConfig(args.config) || {};
@@ -168,14 +185,35 @@ async function main() {
     }
   };
 
+  if (args.asrWav) {
+    const asr = await transcribeWavFile(host, token, args.asrWav);
+    if (!asr?.ok) {
+      console.error('[satellite] TinyASR 转写失败:', asr?.error || 'unknown');
+      process.exit(1);
+    }
+    console.log(`[satellite:asr] (${asr.elapsedMs || 0}ms · ${asr.backend || 'tinyasr-wasm'}) ${asr.text}`);
+    process.exit(0);
+  }
+
   await sendBeat();
   const timer = setInterval(() => void sendBeat(), args.intervalMs);
-  console.log(`[satellite] 已连接 ${host}，输入文字回车即可对话（Ctrl+C 退出）。`);
+  console.log(`[satellite] 已连接 ${host}，输入文字回车对话，或 /voice <wav路径> 调用 TinyASR 转写并发送（Ctrl+C 退出）。`);
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   rl.on('line', async (line) => {
-    const text = line.trim();
-    if (!text) return;
+    const raw = line.trim();
+    if (!raw) return;
+    let text = raw;
+    if (raw.startsWith('/voice ')) {
+      const wavPath = raw.slice(7).trim().replace(/^["']|["']$/g, '');
+      const asr = await transcribeWavFile(host, token, wavPath).catch((err) => ({ ok: false, error: String(err) }));
+      if (!asr?.ok || !asr.text) {
+        console.log(`[satellite:asr] 失败: ${asr?.error || 'empty_text'}`);
+        return;
+      }
+      console.log(`[satellite:asr] (${asr.elapsedMs || 0}ms) ${asr.text}`);
+      text = asr.text;
+    }
     const out = await postClient(host, token, { action: 'chat', text }).catch((err) => ({ status: 0, data: { reply: String(err) } }));
     const reply = out.data?.reply || '';
     console.log(`TARS> ${reply}`);

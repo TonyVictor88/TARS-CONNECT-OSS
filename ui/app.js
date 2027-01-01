@@ -340,31 +340,32 @@ const HELP_SECTIONS = ['quick', 'gate', 'schema', 'install', 'settings'];
 const NAV_SUPPRESSED = new Set([
   'settings', 'contract',
   'console', 'guardian', 'monitor',
-  'anywhere', 'wd-tagger',
+  'minicpm-omni', 'anywhere', 'wd-tagger',
   'entity', 'knowledge',
   'bridge', 'handoff',
   'low-power', 'mood', 'timeline',
   'marketplace', 'satellite',
 ]);
 
-/* Hub 家族映射：将 28 插件收拢为 9 个主入口，子页通过页内 .hub-subtabs 动态挂载原插件 ui.js（零删改、零断链）。 */
+/* Hub 家族映射：将多插件收拢为主入口，子页通过页内现代化分段导航 .hub-subtabs 动态挂载原插件 ui.js（零删改、零断链）。 */
 const HUB_FAMILIES = {
   archive: [
-    { id: 'archive', label: '槽位与快照' },
-    { id: 'entity', label: '人物卡与基线' },
-    { id: 'knowledge', label: '知识库与梗本' },
-    { id: 'archive/memory', moduleId: 'archive', virtualSection: 'memory', label: '记忆与覆盖' },
+    { id: 'archive', label: '槽位快照' },
+    { id: 'entity', label: '人物基线' },
+    { id: 'knowledge', label: '知识库' },
+    { id: 'archive/memory', moduleId: 'archive', virtualSection: 'memory', label: '记忆覆盖' },
   ],
   overview: [
-    { id: 'overview', label: '总览大盘' },
-    { id: 'console', label: '控制台日志' },
-    { id: 'guardian', label: '看守守护' },
-    { id: 'monitor', label: '运行监看' },
+    { id: 'overview', label: '总览' },
+    { id: 'console', label: '日志' },
+    { id: 'guardian', label: '看守' },
+    { id: 'monitor', label: '监看' },
   ],
   see: [
-    { id: 'see', label: '浮窗与陪看' },
+    { id: 'see', label: '浮窗陪看' },
+    { id: 'minicpm-omni', label: '全模态直连' },
     { id: 'anywhere', label: '远程手机' },
-    { id: 'wd-tagger', label: 'WD 图签器' },
+    { id: 'wd-tagger', label: '图签器' },
   ],
   vivian: [
     { id: 'vivian', label: 'DSH 运行面' },
@@ -372,10 +373,10 @@ const HUB_FAMILIES = {
     { id: 'handoff', label: '双端切换' },
   ],
   gate: [
-    { id: 'gate', label: '动作闸与熔断' },
+    { id: 'gate', label: '动作闸' },
     { id: 'low-power', label: '态势感知' },
-    { id: 'mood', label: '情绪统计' },
-    { id: 'timeline', label: '事件时间线' },
+    { id: 'mood', label: '情绪' },
+    { id: 'timeline', label: '时间线' },
   ],
   plugins: [
     { id: 'plugins', label: '已装插件' },

@@ -1,0 +1,111 @@
+{
+  "contract": "v1",
+  "id": "minicpm-omni",
+  "name": "全模态陪伴",
+  "version": "1.0.0",
+  "kind": "builtin",
+  "origin": "new",
+  "stage": "now",
+  "order": 10,
+  "defaultEnabled": true,
+  "icon": "heart",
+  "description": "MiniCPM-o 5.5 独立全双工桌面陪伴插件（自治 GPU 1 引擎生命周期、性能参数调优、音色克隆与 TARS 信息中枢双向互通）",
+  "references": [
+    {
+      "name": "OpenBMB / CPM-o-Desktop",
+      "category": "伴侣",
+      "license": "Apache-2.0",
+      "repo": "https://github.com/OpenBMB/CPM-o-Desktop",
+      "note": "OmniAgent-Flow 前后台双环与 AgentBus 异步解耦架构参考"
+    },
+    {
+      "name": "OpenBMB / llama.cpp-omni",
+      "category": "引擎",
+      "license": "MIT",
+      "repo": "https://github.com/OpenBMB/llama.cpp-omni",
+      "note": "llama-omni-server 原生全双工视觉+音频+TTS+Token2Wav 推理后端"
+    }
+  ],
+  "updatePolicy": "manual",
+  "deps": [],
+  "featureIds": [],
+  "permissions": [
+    "api:register:get",
+    "api:register:post",
+    "ui:render"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/minicpm-omni/status",
+      "readOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/minicpm-omni/events",
+      "readOnly": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/minicpm-omni/config",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/minicpm-omni/server",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/minicpm-omni/session",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/minicpm-omni/frame",
+      "readOnly": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/minicpm-omni/notify",
+      "readOnly": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "server-start",
+      "family": "minicpm-omni",
+      "label": "启动引擎",
+      "style": "primary",
+      "method": "POST",
+      "path": "/api/minicpm-omni/server",
+      "body": {
+        "action": "start"
+      },
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "启动中…"
+    },
+    {
+      "id": "server-stop",
+      "family": "minicpm-omni",
+      "label": "停止并释放显存",
+      "style": "ghost",
+      "method": "POST",
+      "path": "/api/minicpm-omni/server",
+      "body": {
+        "action": "stop"
+      },
+      "enableWhen": "always",
+      "multi": "single",
+      "busyLabel": "释放中…"
+    }
+  ],
+  "ui": {
+    "entry": "ui.js"
+  },
+  "composition": [
+    "native",
+    "cli"
+  ]
+}

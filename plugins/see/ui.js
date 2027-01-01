@@ -3571,9 +3571,18 @@ function buildLiveHudDock(ui, ctx, state) {
       }
     }
     const asrOk = Boolean(hudState.probes.asr && hudState.probes.asr.reachable);
-    asrBadge.textContent = asrOk ? 'ASR 就绪' : 'ASR 离线';
+    const asrBackendVal = (c && c.asrBackend) || '-';
+    if (asrBackendVal === 'tinyasr-wasm') {
+      asrBadge.textContent = asrOk ? 'TinyASR 就绪' : 'TinyASR 缺模型';
+      asrBadge.setAttribute('data-tars-tip', '语音识别：TinyASR 本地 WASM（35.5MB · 零显存）');
+    } else {
+      asrBadge.textContent = asrOk ? 'ASR 就绪' : 'ASR 离线';
+      asrBadge.setAttribute('data-tars-tip', `语音识别：${asrBackendVal}（${(c && c.asrEndpoint) || '-'}）`);
+    }
     asrBadge.style.color = asrOk ? 'var(--ok)' : 'var(--fg-3)';
-    asrBadge.setAttribute('data-tars-tip', `语音识别：${(c && c.asrBackend) || '-'}（${(c && c.asrEndpoint) || '-'}）`);
+    if (c && c.asrBackend && typeof asrBackendSelect !== 'undefined' && asrBackendSelect && asrBackendSelect.value !== c.asrBackend) {
+      asrBackendSelect.value = c.asrBackend;
+    }
 
     const ttsOk = Boolean(hudState.probes.tts && hudState.probes.tts.reachable);
     const eff = hudState.effectiveTts;
@@ -4172,7 +4181,36 @@ function buildLiveHudDock(ui, ctx, state) {
   });
   cursorModeWrap.append(ui.el('span', null, '鼠标控制'), cursorModeSelect);
   cursorModeWrap.setAttribute('data-tars-tip', '她的鼠标：操作后弹回原位不抢指针；我的鼠标：直接移动真实指针不弹回（游戏/拖拽/悬停更稳定），Vivian 也可按需自行切换');
-  optsRow.append(voiceWrap, brainRouteWrap, followWrap, captionSizeWrap, resetPosBtn, cuaWrap, cursorModeWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
+  const asrBackendWrap = ui.el('label');
+  asrBackendWrap.style.cssText = 'display:inline-flex;align-items:center;gap:5px;font-family:var(--font-mono);font-size:11px;color:var(--fg-2);';
+  const asrBackendSelect = ui.el('select');
+  asrBackendSelect.className = 'nav-grp-select';
+  asrBackendSelect.style.cssText = 'height:24px;padding:0 20px 0 6px;border:1px solid var(--line-strong);background:var(--surface);color:var(--fg);font-family:var(--font-mono);font-size:11px;';
+  [
+    ['sherpa-onnx-sensevoice', 'SenseVoice (:6006)'],
+    ['tinyasr-wasm', 'TinyASR（本地 WASM · 36MB）'],
+    ['browser-webspeech', '浏览器原生语音'],
+    ['whisper-cpp', 'Whisper.cpp HTTP'],
+  ].forEach(([v, lbl]) => {
+    const o = ui.el('option', null, lbl);
+    o.value = v;
+    asrBackendSelect.appendChild(o);
+  });
+  asrBackendSelect.addEventListener('change', async () => {
+    const prev = (hudState.config && hudState.config.asrBackend) || 'sherpa-onnx-sensevoice';
+    const next = asrBackendSelect.value;
+    const res = await saveHudPatch({ asrBackend: next });
+    if (res && res.ok) {
+      setNote(msgEl, true, next === 'tinyasr-wasm'
+        ? '已切换为 TinyASR（本地 WASM · 35.5MB 零显存）。'
+        : `已切换语音识别后端：${next}`);
+      await loadAudioDevices();
+    } else {
+      asrBackendSelect.value = prev;
+    }
+  });
+  asrBackendWrap.append(ui.el('span', null, '语音识别'), asrBackendSelect);
+  optsRow.append(voiceWrap, asrBackendWrap, brainRouteWrap, followWrap, captionSizeWrap, resetPosBtn, cuaWrap, cursorModeWrap, virtualCursorCtl.lbl, mirrorWatchCtl.lbl, overlayAudioCtl.lbl);
 
   /* --- 音频设备选择（收纳进设置抽屉） --- */
   const devPanel = ui.el('div');
@@ -4186,9 +4224,10 @@ function buildLiveHudDock(ui, ctx, state) {
   async function runAsrService(action, btnEl) {
     const labelMap = { start: '启动', stop: '停止', restart: '重启' };
     const lbl = labelMap[action] || action;
-    devStatus.textContent = `正在${lbl} :6006…`;
+    const isTiny = hudState.config && hudState.config.asrBackend === 'tinyasr-wasm';
+    devStatus.textContent = isTiny ? `TinyASR ${lbl}中…` : `正在${lbl} :6006…`;
     devStatus.style.color = 'var(--fg-2)';
-    setNote(msgEl, null, `正在${lbl} SenseVoice 语音识别 (:6006)…`);
+    setNote(msgEl, null, isTiny ? `正在${lbl} TinyASR 本地 WASM…` : `正在${lbl} SenseVoice 语音识别 (:6006)…`);
     const res = await postWithWriteGate(ctx, {
       pluginId: 'see', family: 'see', action: 'hud-asr-service',
       url: '/api/see/hud/asr-service', body: { action },
@@ -4201,7 +4240,9 @@ function buildLiveHudDock(ui, ctx, state) {
       const detail = (res.data && (res.data.detail || res.data.error)) || res.detail || res.error || `语音引擎${lbl}失败`;
       setNote(msgEl, false, String(detail));
     } else {
-      const okTxt = action === 'stop' ? 'SenseVoice :6006 已停止。' : `SenseVoice :6006 已${lbl}并在线。`;
+      const okTxt = isTiny
+        ? (action === 'stop' ? 'TinyASR 为进程内按需引擎，已切换待命。' : 'TinyASR 本地 WASM 已预热就绪。')
+        : (action === 'stop' ? 'SenseVoice :6006 已停止。' : `SenseVoice :6006 已${lbl}并在线。`);
       setNote(msgEl, true, okTxt);
     }
     await loadAudioDevices();

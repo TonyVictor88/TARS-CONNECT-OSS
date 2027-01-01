@@ -28,6 +28,7 @@ import { createLumineController, parseTakeoverMode, type DualGpuSnapshot, type L
 import { normalizePerceptEvent, validateActionIntent, type EmbodimentAction } from '../../server/data/local/embodiment-bus.ts';
 import { buildAvatarFrame } from '../../server/core/avatar-protocol.ts';
 import { createPassiveTimelineStore } from '../../server/core/passive-timeline.ts';
+import { createTinyAsrEngine, TINYASR_ASSET_NAMES } from '../../server/core/tinyasr-engine.ts';
 import {
   createLiveHudBus,
   DEFAULT_LIVE_HUD_CONFIG,
@@ -1815,7 +1816,16 @@ export default {
       const [asrProbe, ttsProbe, overlay, activeBrain] = await Promise.all([
         snap.config.asrBackend === 'browser-webspeech'
           ? Promise.resolve({ reachable: true, status: 200, detail: 'browser_native' })
-          : probeHudEndpoint(snap.config.asrEndpoint),
+          : snap.config.asrBackend === 'tinyasr-wasm'
+            ? (() => {
+              const st = tinyAsr.getStatus();
+              return Promise.resolve({
+                reachable: st.available,
+                status: st.available ? 200 : 503,
+                detail: st.ready ? 'tinyasr_ready' : st.available ? 'tinyasr_available' : 'tinyasr_assets_missing',
+              });
+            })()
+            : probeHudEndpoint(snap.config.asrEndpoint),
         snap.config.ttsBackend === 'browser-speech'
           ? Promise.resolve({ reachable: true, status: 200, detail: 'browser_native' })
           : probeHudEndpoint(effectiveTts.endpoint),
@@ -1869,8 +1879,12 @@ export default {
         preferences,
         endpoint: cfg.asrEndpoint,
       };
-      if (cfg.asrBackend === 'browser-webspeech' || !cfg.asrEndpoint) {
-        return ctx.json(res, 200, { ...emptyPayload, reason: 'browser_webspeech_mode' });
+      if (cfg.asrBackend === 'browser-webspeech' || cfg.asrBackend === 'tinyasr-wasm' || !cfg.asrEndpoint) {
+        return ctx.json(res, 200, {
+          ...emptyPayload,
+          reason: cfg.asrBackend === 'tinyasr-wasm' ? 'tinyasr_wasm_mode' : 'browser_webspeech_mode',
+          tinyAsr: cfg.asrBackend === 'tinyasr-wasm' ? tinyAsr.getStatus() : undefined,
+        });
       }
       const ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(), 2500);
@@ -1919,7 +1933,7 @@ export default {
           let sidecarSynced = false;
           let sidecarError: string | null = null;
           let sidecarState: Record<string, unknown> | null = null;
-          if (updated.config.asrBackend !== 'browser-webspeech' && updated.config.asrEndpoint) {
+          if (updated.config.asrBackend !== 'browser-webspeech' && updated.config.asrBackend !== 'tinyasr-wasm' && updated.config.asrEndpoint) {
             const ctl = new AbortController();
             const timer = setTimeout(() => ctl.abort(), 4000);
             try {
@@ -2155,6 +2169,20 @@ export default {
         handler: async ({ body }) => {
           const action = String(body?.action || '').trim().toLowerCase();
           const cfg = hudBus.getSnapshot().config;
+          if (cfg.asrBackend === 'tinyasr-wasm') {
+            if (action === 'stop') {
+              return ctx.json(res, 200, { ok: true, action: 'stop', running: false, backend: 'tinyasr-wasm', tinyAsr: tinyAsr.getStatus() });
+            }
+            if (action === 'start' || action === 'restart') {
+              try {
+                await tinyAsr.warmup();
+                return ctx.json(res, 200, { ok: true, action, running: true, backend: 'tinyasr-wasm', tinyAsr: tinyAsr.getStatus() });
+              } catch (err) {
+                return ctx.json(res, 500, { ok: false, error: 'tinyasr_warmup_failed', detail: err instanceof Error ? err.message : String(err) });
+              }
+            }
+            return ctx.json(res, 400, { ok: false, error: 'invalid_action' });
+          }
           const endpoint = cfg.asrEndpoint || 'http://127.0.0.1:6006';
           if (action === 'stop') {
             const r = await stopAsrSidecar(endpoint);
@@ -5661,6 +5689,18 @@ export default {
           if (buf.length === 0 || buf.length > 8 * 1024 * 1024) {
             return ctx.json(res, 400, { ok: false, error: 'audio_size_invalid' });
           }
+          if (cfg.asrBackend === 'tinyasr-wasm') {
+            try {
+              const out = await tinyAsr.transcribeWav(buf, { lang: 'zh-Hans', beam: 1 });
+              return ctx.json(res, 200, out);
+            } catch (err) {
+              return ctx.json(res, 503, {
+                ok: false,
+                error: err instanceof Error ? err.message : 'tinyasr_failed',
+                backend: 'tinyasr-wasm',
+              });
+            }
+          }
           const targetPath = cfg.asrBackend === 'whisper-cpp' ? '/inference' : '/v1/audio/transcriptions';
           const form = new FormData();
           form.append('file', new Blob([new Uint8Array(buf)], { type: 'audio/wav' }), 'utterance.wav');
@@ -5688,6 +5728,57 @@ export default {
 
     // Standard Avatar Broadcast Protocol (VMC / Live2D / VRM ready) + Passive Desktop Timeline (opt-in local only)
     const seeRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const tinyAsr = createTinyAsrEngine({ repoRoot: seeRepoRoot });
+    ctx.addRoute('GET', '/api/asr/tinyasr/status', async (_req, res) => {
+      ctx.json(res, 200, tinyAsr.getStatus());
+    }, { readOnly: true, timeoutMs: 4000 });
+    for (const assetName of TINYASR_ASSET_NAMES) {
+      ctx.addRoute('GET', `/api/asr/tinyasr/assets/${assetName}`, async (_req, res) => {
+        const lookup = tinyAsr.getAssetPath(assetName);
+        if (!lookup.ok || !lookup.filePath) {
+          return ctx.json(res, 404, { ok: false, error: lookup.error || 'asset_not_found' });
+        }
+        try {
+          const data = readFileSync(lookup.filePath);
+          res.writeHead(200, {
+            'Content-Type': lookup.contentType || 'application/octet-stream',
+            'Content-Length': data.length,
+            'Cache-Control': 'public, max-age=86400',
+          });
+          res.end(data);
+        } catch {
+          ctx.json(res, 500, { ok: false, error: 'asset_read_failed' });
+        }
+      }, { readOnly: true, timeoutMs: 15_000 });
+    }
+    ctx.addRoute('POST', '/api/asr/tinyasr/transcribe', async (req, res) => {
+      await handleWrite(req, res, {
+        pluginId: 'see',
+        tokenFamily: 'see',
+        allowedActions: ['transcribe', 'tinyasr-transcribe', 'hud-utterance'],
+        actionFrom: 'pathTail',
+        handler: async ({ body }) => {
+          const audioB64 = typeof body?.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+          if (!audioB64) return ctx.json(res, 400, { ok: false, error: 'audio_empty' });
+          const buf = Buffer.from(audioB64, 'base64');
+          if (buf.length === 0 || buf.length > 8 * 1024 * 1024) {
+            return ctx.json(res, 400, { ok: false, error: 'audio_size_invalid' });
+          }
+          const lang = typeof body?.lang === 'string' ? body.lang : 'zh-Hans';
+          const beam = Number.isInteger(body?.beam) ? Number(body.beam) : 1;
+          try {
+            const out = await tinyAsr.transcribeWav(buf, { lang, beam });
+            ctx.json(res, 200, out);
+          } catch (err) {
+            ctx.json(res, 503, {
+              ok: false,
+              error: err instanceof Error ? err.message : 'tinyasr_failed',
+              backend: 'tinyasr-wasm',
+            });
+          }
+        },
+      });
+    }, { readOnly: false, timeoutMs: 30_000, delegateTokenGate: true });
     const passiveTimeline = createPassiveTimelineStore({
       filePath: path.join(seeRepoRoot, 'user-data', 'passive-timeline.jsonl'),
       configPath: path.join(seeRepoRoot, 'user-data', 'passive-timeline.config.json'),

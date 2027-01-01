@@ -197,16 +197,36 @@
     }
   }
 
-  function startVoice() {
+  let activeRecorder = null;
+  let voiceBusy = false;
+
+  async function transcribeViaHost(wavBase64) {
+    if (!token || !wavBase64) return null;
+    const r = await fetch('/api/satellite/client', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + token,
+      },
+      body: JSON.stringify({ action: 'transcribe', audioBase64: wavBase64, lang: 'zh-Hans', beam: 1 }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j && j.ok) return j;
+    return null;
+  }
+
+  function startBrowserSpeechFallback() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
-      metaEl.textContent = '当前浏览器不支持 SpeechRecognition。';
+      metaEl.textContent = '当前环境不支持麦克风或 SpeechRecognition（局域网 HTTP 请改用 HTTPS/localhost）。';
+      applyMood('idle');
       return;
     }
     const rec = new SR();
     rec.lang = 'zh-CN';
     rec.interimResults = false;
     applyMood('listening');
+    metaEl.textContent = '正在用浏览器语音识别…';
     rec.onresult = (ev) => {
       const text = ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : '';
       if (text) {
@@ -216,13 +236,81 @@
     };
     rec.onerror = () => {
       applyMood('idle');
+      metaEl.textContent = '浏览器语音识别失败。';
     };
     rec.start();
   }
 
+  async function toggleVoice() {
+    if (voiceBusy) return;
+    if (activeRecorder) {
+      voiceBusy = true;
+      const rec = activeRecorder;
+      activeRecorder = null;
+      btnVoice.textContent = '识别中…';
+      metaEl.textContent = 'TinyASR 本地转写中…';
+      try {
+        const tiny = window.TarsTinyAsr;
+        if (tiny && tiny.isSupported()) {
+          const out = await rec.stopAndTranscribe({ lang: 'zh-Hans', beam: 1 });
+          if (out && out.text) {
+            msgInput.value = out.text;
+            metaEl.textContent = 'TinyASR WASM · ' + (out.elapsedMs || 0) + 'ms';
+            await sendChat();
+          } else {
+            metaEl.textContent = '未检测到清晰语音。';
+            applyMood('idle');
+          }
+        } else {
+          const wav = await rec.stopAsWavBase64();
+          const out = await transcribeViaHost(wav.wavBase64);
+          if (out && out.text) {
+            msgInput.value = out.text;
+            metaEl.textContent = '主脑 TinyASR · ' + (out.elapsedMs || 0) + 'ms';
+            await sendChat();
+          } else {
+            metaEl.textContent = '服务端语音转写失败。';
+            applyMood('idle');
+          }
+        }
+      } catch (err) {
+        metaEl.textContent = '语音识别失败: ' + String(err && err.message ? err.message : err);
+        applyMood('idle');
+      } finally {
+        btnVoice.textContent = '语音';
+        voiceBusy = false;
+      }
+      return;
+    }
+
+    const tiny = window.TarsTinyAsr;
+    if (tiny && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
+      voiceBusy = true;
+      try {
+        if (tiny.isSupported()) {
+          metaEl.textContent = '正在准备 TinyASR 本地模型…';
+          await tiny.load((msg) => { metaEl.textContent = msg; });
+        }
+        activeRecorder = await tiny.startRecorder();
+        btnVoice.textContent = '停止';
+        applyMood('listening');
+        metaEl.textContent = tiny.isSupported()
+          ? '录音中（TinyASR 本地 WASM），再点「停止」识别并发送'
+          : '录音中（将由主脑 TinyASR 转写），再点「停止」';
+        return;
+      } catch (err) {
+        metaEl.textContent = '本地录音不可用，尝试回退浏览器语音…';
+        void err;
+      } finally {
+        voiceBusy = false;
+      }
+    }
+    startBrowserSpeechFallback();
+  }
+
   btnPair.addEventListener('click', () => void doPair());
   btnSend.addEventListener('click', () => void sendChat());
-  btnVoice.addEventListener('click', startVoice);
+  btnVoice.addEventListener('click', () => void toggleVoice());
   btnReset.addEventListener('click', () => {
     token = '';
     try { localStorage.removeItem(TOKEN_KEY); } catch (err) { void err; }

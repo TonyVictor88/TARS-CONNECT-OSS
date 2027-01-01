@@ -948,6 +948,79 @@ export default {
 
     const sendBtn = touch(pseudoButton(ui, '[发送]', 'opt-btn is-primary', () => { void sendText(st, input.value); }));
 
+    /* TinyASR 本地 WASM 语音输入按钮（网页端零显存、零后端依赖；按需加载 35.5MB 模型）。 */
+    let chatVoiceRec = null;
+    let chatVoiceBusy = false;
+    const voiceBtn = touch(pseudoButton(ui, '[语音]', 'opt-btn is-ghost', async () => {
+      if (chatVoiceBusy) return;
+      if (chatVoiceRec) {
+        chatVoiceBusy = true;
+        const rec = chatVoiceRec;
+        chatVoiceRec = null;
+        voiceBtn.textContent = '[识别中…]';
+        voiceBtn.classList.remove('is-primary');
+        voiceBtn.classList.add('is-ghost');
+        setStatus(st, 'TinyASR 本地转写中…');
+        try {
+          const out = await rec.stopAndTranscribe({ lang: 'zh-Hans', beam: 1 });
+          if (out && out.text) {
+            input.value = input.value ? input.value.trimEnd() + ' ' + out.text : out.text;
+            input.focus();
+            setStatus(st, 'TinyASR 识别完成 (' + (out.elapsedMs || 0) + 'ms)');
+          } else {
+            setStatus(st, '未检测到清晰语音');
+          }
+        } catch (err) {
+          setStatus(st, 'TinyASR 识别失败：' + (err && err.message ? err.message : '未知错误'));
+        } finally {
+          voiceBtn.textContent = '[语音]';
+          chatVoiceBusy = false;
+        }
+        return;
+      }
+
+      const tiny = window.TarsTinyAsr;
+      if (!tiny || !tiny.isSupported()) {
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SR) {
+          setStatus(st, '当前环境不支持 TinyASR WASM 或 SpeechRecognition');
+          return;
+        }
+        const rec = new SR();
+        rec.lang = 'zh-CN';
+        rec.interimResults = false;
+        setStatus(st, '正在使用浏览器语音识别…');
+        rec.onresult = (ev) => {
+          const txt = ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : '';
+          if (txt) {
+            input.value = input.value ? input.value.trimEnd() + ' ' + txt : txt;
+            input.focus();
+            setStatus(st, '浏览器语音识别完成');
+          }
+        };
+        rec.onerror = () => {
+          setStatus(st, '浏览器语音识别失败');
+        };
+        rec.start();
+        return;
+      }
+
+      chatVoiceBusy = true;
+      try {
+        await tiny.load((msg) => setStatus(st, msg));
+        chatVoiceRec = await tiny.startRecorder();
+        voiceBtn.textContent = '[停止录音]';
+        voiceBtn.classList.remove('is-ghost');
+        voiceBtn.classList.add('is-primary');
+        setStatus(st, '录音中（TinyASR 本地 WASM），再点「停止录音」转文字');
+      } catch (err) {
+        setStatus(st, '无法启动录音：' + (err && err.message ? err.message : '请检查麦克风权限'));
+      } finally {
+        chatVoiceBusy = false;
+      }
+    }));
+    voiceBtn.title = 'TinyASR 本地 WASM 语音识别（点击开始/停止录音）';
+
     /* W35-P3-A：「附带此刻看的屏」——发消息前自动附当前屏源提示（默认关，不改老行为）。 */
     const seeToggle = touch(pseudoButton(ui, '附带此刻看的屏', 'opt-btn is-ghost', () => {
       st.attachSee = !st.attachSee;
@@ -965,6 +1038,7 @@ export default {
     prompt.appendChild(glyph);
     prompt.appendChild(input);
     prompt.appendChild(seeToggle);
+    prompt.appendChild(voiceBtn);
     prompt.appendChild(sendBtn);
 
     const status = ui.el('div', 'tlx-status');

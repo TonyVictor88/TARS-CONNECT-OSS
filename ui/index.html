@@ -167,6 +167,8 @@
 
 <!-- 日志流 TUI 渲染器（经典脚本，先于插件 ui.js 执行；缺失时插件自动回退旧渲染） -->
 <script src="/tui-log.js?v=20261118d"></script>
+<!-- TinyASR 本地 WASM 语音识别客户端（仅在用户点语音按钮时按需拉取模型） -->
+<script src="/tinyasr-client.js?v=20270101a"></script>
 <!-- 二阶弹簧动效引擎由 app.js 顶部 `import ... from '/motion.js'` 直接加载，无需在此重复挂载。 -->
 <script type="module" src="/app.js?v=20261226c"></script>
 </body>

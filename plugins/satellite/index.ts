@@ -9,6 +9,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handleWrite } from '../../server/plugins/write-gate.ts';
 import { createSatelliteHub, type SatellitePermissions } from '../../server/core/satellite-hub.ts';
 import { createPassiveTimelineStore } from '../../server/core/passive-timeline.ts';
+import { createTinyAsrEngine } from '../../server/core/tinyasr-engine.ts';
 import { bridgeApi } from '../../server/data/local/bridge-client.ts';
 import { OpenAICompatRuntime } from '../../server/runtime/openai-compat-runtime.ts';
 import { readPersistedLiteRuntimeConfig } from '../../server/runtime/builtin-brains.ts';
@@ -125,6 +126,7 @@ export default {
       storePath: SATELLITES_FILE,
       timeline,
     });
+    const tinyAsr = createTinyAsrEngine({ repoRoot: REPO_ROOT });
 
     ctx.addRoute('GET', '/api/satellite/status', async (_req, res) => {
       const ips = discoverLanAddresses();
@@ -263,6 +265,36 @@ export default {
           mimeType: typeof body.mimeType === 'string' ? body.mimeType : 'image/jpeg',
         });
         ctx.json(res, pushed.ok ? 200 : 403, pushed);
+        return;
+      }
+
+      if (action === 'transcribe') {
+        if (!sat.permissions.chat) {
+          ctx.json(res, 403, { ok: false, error: 'chat_forbidden' });
+          return;
+        }
+        const audioB64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+        if (!audioB64) {
+          ctx.json(res, 400, { ok: false, error: 'audio_empty' });
+          return;
+        }
+        try {
+          const buf = Buffer.from(audioB64, 'base64');
+          if (buf.length === 0 || buf.length > 8 * 1024 * 1024) {
+            ctx.json(res, 400, { ok: false, error: 'audio_size_invalid' });
+            return;
+          }
+          const lang = typeof body.lang === 'string' ? body.lang : 'zh-Hans';
+          const beam = Number.isInteger(body.beam) ? Number(body.beam) : 1;
+          const out = await tinyAsr.transcribeWav(buf, { lang, beam });
+          ctx.json(res, 200, out);
+        } catch (err) {
+          ctx.json(res, 503, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'tinyasr_failed',
+            backend: 'tinyasr-wasm',
+          });
+        }
         return;
       }
 
